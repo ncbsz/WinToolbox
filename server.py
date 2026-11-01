@@ -20,8 +20,10 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, unquote
@@ -41,15 +43,110 @@ else:
     APP_DIR = ROOT
 
 WEB = os.path.join(ROOT, "web")
-DATA = os.path.join(APP_DIR, "data")
-BACKUP = os.path.join(APP_DIR, "backup")
 RULES_FILE = os.path.join(ROOT, "rules.json")
+
+# --------------------------------------------------------------------------
+# 运行时数据（配置 / 备份 / 状态 / 日志）：**全部**收进程序目录下的
+# `WinToolbox_Data\`，内部再按用途分类。早先这些东西散在程序根目录
+# （`settings.json` / `backup\` / `data\` / `gpu_alias_backup.json`），
+# 用户既分不清哪个是配置、哪个是备份，也没法整体备份或搬走。
+# 旧布局由 `migrate_legacy_layout()` 在启动时自动搬进来（见 app.main()）。
+# --------------------------------------------------------------------------
+DATA_ROOT = os.path.join(APP_DIR, "WinToolbox_Data")
+CFG_DIR = os.path.join(DATA_ROOT, "config")            # 用户配置
+BACKUP = os.path.join(DATA_ROOT, "backup")             # 备份总目录
+DATA = os.path.join(DATA_ROOT, "state")                # 运行状态快照
+LOG_DIR = os.path.join(DATA_ROOT, "log")               # 日志
+# backup\ 下的分类
+BK_REGISTRY = os.path.join(BACKUP, "registry")         # 删注册表项前导出的 .reg
+BK_PROFILE = os.path.join(BACKUP, "profile")           # 配置档案 / 导入前快照
+BK_CONTEXT = os.path.join(BACKUP, "context_menu")      # 右键菜单原始记录
+BK_GPU = os.path.join(BACKUP, "gpu")                   # 显卡改名前的原名备份
+
 JOURNAL = os.path.join(DATA, "journal.json")
 
-for d in (DATA, BACKUP):
-    os.makedirs(d, exist_ok=True)
+# 分类在**首次导入时就全部建好** —— 用户打开 WinToolbox_Data\ 能直接看到
+# 「哪里放什么」，而不是用到一个冒一个。
+for _d in (CFG_DIR, BACKUP, DATA, LOG_DIR,
+           BK_REGISTRY, BK_PROFILE, BK_CONTEXT, BK_GPU):
+    try:
+        os.makedirs(_d, exist_ok=True)
+    except OSError:
+        pass                                   # 只读介质等：别让 import 直接炸
 if not os.path.isdir(WEB):
     os.makedirs(WEB, exist_ok=True)
+
+
+def migrate_legacy_layout():
+    """把 1.4 及更早版本散在程序根目录的数据搬进 `WinToolbox_Data\\`。
+
+    旧布局：`<程序目录>\\settings.json`、`gpu_alias_backup.json`、
+            `backup\\{uninstall\\*.reg, policy_*.reg, *.json}`、
+            `data\\{journal.json, defender_orig.json, update_check.log}`
+
+    三条硬规则：
+      · **只搬不删** —— 目标已存在就跳过（绝不覆盖用户已有的更新数据）；
+      · **逐项容错** —— 某一项失败不影响其余项，失败信息原样返回；
+      · **空壳才收** —— 旧目录搬空后才删，还有内容就原样留着。
+
+    幂等：跑第二次时源已不存在，什么都不做。返回 `(搬了几项, [错误说明])`。
+    """
+    moved, errs = 0, []
+    plan = [(os.path.join(APP_DIR, "settings.json"),
+             os.path.join(CFG_DIR, "settings.json")),
+            (os.path.join(APP_DIR, "gpu_alias_backup.json"),
+             os.path.join(BK_GPU, "gpu_alias_backup.json"))]
+
+    legacy_backup = os.path.join(APP_DIR, "backup")
+    legacy_data = os.path.join(APP_DIR, "data")
+    try:
+        if os.path.isdir(legacy_backup):
+            for nm in os.listdir(legacy_backup):
+                src = os.path.join(legacy_backup, nm)
+                if os.path.isdir(src):
+                    # 旧结构下只可能有一个子目录：backup\uninstall\
+                    if nm.lower() != "uninstall":
+                        continue
+                    for f in os.listdir(src):
+                        plan.append((os.path.join(src, f),
+                                     os.path.join(BK_REGISTRY, f)))
+                    continue
+                low = nm.lower()
+                if low.endswith(".reg"):
+                    dst = os.path.join(BK_REGISTRY, nm)
+                elif low == "context_menu.json":
+                    dst = os.path.join(BK_CONTEXT, nm)
+                else:
+                    dst = os.path.join(BK_PROFILE, nm)
+                plan.append((src, dst))
+        if os.path.isdir(legacy_data):
+            for nm in os.listdir(legacy_data):
+                src = os.path.join(legacy_data, nm)
+                if not os.path.isfile(src):
+                    continue
+                dst_dir = LOG_DIR if nm.lower().endswith(".log") else DATA
+                plan.append((src, os.path.join(dst_dir, nm)))
+    except OSError as e:
+        errs.append("枚举旧目录失败：%s" % e)
+
+    for src, dst in plan:
+        try:
+            if not os.path.exists(src) or os.path.exists(dst):
+                continue
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.move(src, dst)
+            moved += 1
+        except Exception as e:
+            errs.append("%s → %s：%s" % (src, dst, e))
+
+    # 搬空的旧目录才收掉（还留着东西就原样保留，绝不连带删除用户数据）
+    for d in (os.path.join(legacy_backup, "uninstall"), legacy_backup, legacy_data):
+        try:
+            if os.path.isdir(d) and not os.listdir(d):
+                os.rmdir(d)
+        except OSError:
+            pass
+    return moved, errs
 
 HOST, PORT = "127.0.0.1", 8760
 HIVE = {"HKLM": 0x80000002, "HKCU": 0x80000001, "HKCR": 0x80000000, "HKU": 0x80000003,
@@ -649,14 +746,26 @@ def monitors():
             except OSError:
                 continue
             for inst in insts:
+                base = root + "\\" + sub + "\\" + inst
                 try:
-                    with winreg.OpenKey(
-                            winreg.HKEY_LOCAL_MACHINE,
-                            root + "\\" + sub + "\\" + inst + "\\Device Parameters",
-                            0, winreg.KEY_READ) as dp:
+                    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                                        base + "\\Device Parameters", 0,
+                                        winreg.KEY_READ) as dp:
                         raw = winreg.QueryValueEx(dp, "EDID")[0]
                 except OSError:
                     continue
+                # ⚠️ Windows 会给「非活跃 / 历史残留」的显示实例分配一个**全零伪
+                # ContainerID**（{00000000-0000-0000-ffff-…}）。笔记本内置屏每次
+                # 重装显卡驱动都会多留一份，不去掉就会显示成"三块一模一样的屏"。
+                ghost = False
+                try:
+                    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base, 0,
+                                        winreg.KEY_READ) as bk:
+                        cid = str(winreg.QueryValueEx(bk, "ContainerID")[0])
+                    ghost = cid.lower().strip("{}").startswith(
+                        "00000000-0000-0000-ffff-")
+                except OSError:
+                    pass
                 info = _edid_parse(bytes(raw))
                 if not info:
                     continue
@@ -666,8 +775,17 @@ def monitors():
                 if key in seen:
                     continue
                 seen.add(key)
+                info["_ghost"] = ghost
                 info["_score"] = _monitor_score(info)
                 out.append(info)
+
+    # 剔除伪容器实例（同一块屏的历史残留）。但**全部**都是伪容器时（个别机型 /
+    # 虚拟机）就不过滤 —— 宁可多显示一条，也不能一块屏都不剩。
+    real = [m for m in out if not m.get("_ghost")]
+    if real:
+        out = real
+    for m in out:
+        m.pop("_ghost", None)
 
     # 排序：先"像真屏"的（型号名正常 / 厂商可识别 / 尺寸在面板常见区间），
     # 再按尺寸从大到小 —— 虚拟显示器驱动常伪造 EDID（型号写成 HDMI2.0、尺寸离谱），
@@ -675,6 +793,61 @@ def monitors():
     out.sort(key=lambda x: (-x.pop("_score", 0), -(x["inch"] or 0)))
     if out:                     # 读不到 EDID 就别缓存空结果（外接屏可能稍后才枚举到）
         _MONITORS["v"] = out
+    return out
+
+
+def monitor_ghosts():
+    """列出 `Enum\\DISPLAY` 下的**伪容器残留实例**（ContainerID 全零）。
+
+    这些是同一块屏在重装显卡驱动 / 换接口后留下的历史记录 —— Windows 自己已经
+    不再使用（`monitors()` 会把它们剔除），但会一直累积。
+
+    ⚠️ **只读，不删**：`HKLM\\SYSTEM\\CurrentControlSet\\Enum` 是 SYSTEM 拥有的
+    受保护树，Administrators 连 `DELETE` / `WRITE_DAC` 都拿不到（实测 err5），
+    要删必须先改 ACL 拿所有权 —— 风险远大于收益（改坏了会导致显示枚举异常）。
+    正确的清理途径是设备管理器「查看 → 显示隐藏的设备」后卸载灰色图标。
+
+    返回 `[{"branch","instance","path","name","inch"}]`。
+    """
+    out = []
+    if winreg is None:
+        return out
+    root = r"SYSTEM\CurrentControlSet\Enum\DISPLAY"
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, root, 0, winreg.KEY_READ) as rk:
+            subs = [winreg.EnumKey(rk, i) for i in range(winreg.QueryInfoKey(rk)[0])]
+    except OSError:
+        return out
+    for sub in subs:
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, root + "\\" + sub, 0,
+                                winreg.KEY_READ) as sk:
+                insts = [winreg.EnumKey(sk, i)
+                         for i in range(winreg.QueryInfoKey(sk)[0])]
+        except OSError:
+            continue
+        for inst in insts:
+            path = root + "\\" + sub + "\\" + inst
+            try:
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path, 0,
+                                    winreg.KEY_READ) as k:
+                    cid = str(winreg.QueryValueEx(k, "ContainerID")[0])
+            except OSError:
+                continue
+            if not cid.lower().strip("{}").startswith("00000000-0000-0000-ffff-"):
+                continue
+            info = {}
+            try:
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                                    path + "\\Device Parameters", 0,
+                                    winreg.KEY_READ) as dp:
+                    info = _edid_parse(bytes(winreg.QueryValueEx(dp, "EDID")[0])) or {}
+            except OSError:
+                pass
+            out.append({"branch": sub, "instance": inst,
+                        "path": "HKLM\\" + path,
+                        "name": info.get("name") or "—",
+                        "inch": info.get("inch") or 0})
     return out
 
 
@@ -2534,9 +2707,9 @@ def residual_clean(files, regs):
             msgs.append("失败：%s\\%s（%s）" % (hive, path, str(e)[:80]))
     if backups:
         msgs.append("注册表已备份 %d 个 .reg 文件 → %s（双击可还原）"
-                    % (len(backups), os.path.join(BACKUP, "uninstall")))
+                    % (len(backups), BK_REGISTRY))
     return {"ok": ok, "msg": msgs, "backups": backups,
-            "backup_dir": os.path.join(BACKUP, "uninstall") if backups else ""}
+            "backup_dir": BK_REGISTRY if backups else ""}
 
 
 # ==========================================================================
@@ -3194,7 +3367,7 @@ def _reg_backup(hive, sub, stamp):
     root = _HIVE_KEYS.get(hive)
     if winreg is None or not name or not sub or root is None:
         return ""
-    d = os.path.join(BACKUP, "uninstall")
+    d = BK_REGISTRY
     try:
         os.makedirs(d, exist_ok=True)
         with winreg.OpenKey(root, sub, 0, winreg.KEY_READ) as k:
@@ -4429,6 +4602,16 @@ def _svc_start_value(name):
         return None
 
 
+# 禁用后**立刻**会让系统不可用的核心服务（RPC / DCOM / 会话管理 / 电源 / 即插即用 /
+# 事件日志 / WMI）。批量禁用时最怕误伤这一类 —— 一旦被禁，桌面会起不来，
+# 而这个工具本身也依赖 WMI 和事件日志，等于把自己也关掉了。
+CRITICAL_SERVICES = frozenset({
+    "rpcss", "dcomlaunch", "rpceptmapper", "lsm", "power", "plugplay",
+    "brokerinfrastructure", "systemeventsbroker", "eventlog", "winmgmt",
+    "schedule", "themes", "samss", "nsi", "profsvc",
+})
+
+
 def set_service(name, action):
     """启停服务 / 改启动类型。
 
@@ -5515,15 +5698,20 @@ GITEE_API = "https://gitee.com/api/v5/repos/%s/releases/latest"
 
 
 def gitee_repo():
-    """Gitee 镜像仓库名（settings.json 的 update_gitee_repo 优先于常量）。"""
-    try:
-        p = os.path.join(APP_DIR, "settings.json")
-        with open(p, "r", encoding="utf-8") as f:
-            v = str(json.load(f).get("update_gitee_repo") or "").strip().strip("/")
-        if v:
-            return v
-    except Exception:
-        pass
+    """Gitee 镜像仓库名（settings.json 的 update_gitee_repo 优先于常量）。
+
+    读新位置（`WinToolbox_Data\\config\\settings.json`），**同时兼容 1.4 的旧位置**
+    —— 迁移失败（只读介质等）时设置仍然生效，不能因为搬家把用户配置读丢。
+    """
+    for p in (os.path.join(CFG_DIR, "settings.json"),
+              os.path.join(APP_DIR, "settings.json")):
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                v = str(json.load(f).get("update_gitee_repo") or "").strip().strip("/")
+            if v:
+                return v
+        except Exception:
+            continue
     return GITEE_REPO.strip().strip("/")
 
 # 本机常见代理端口。「浏览器能上 GitHub、本程序不能」绝大多数是代理只配给了浏览器，
@@ -5544,14 +5732,14 @@ def _ver_tuple(v):
 
 
 def _net_log(line):
-    """检查更新的过程写进 data/update_check.log（只留最近 200 行）。
+    """检查更新的过程写进 WinToolbox_Data\\log\\update_check.log（只留最近 200 行）。
 
     exe 是无控制台的 GUI，出错时用户只能看到「网络不可达」—— 有了这个日志，
     任何一次失败都能直接翻出是哪一层出的问题。
     """
     try:
-        os.makedirs(DATA, exist_ok=True)
-        p = os.path.join(DATA, "update_check.log")
+        os.makedirs(LOG_DIR, exist_ok=True)
+        p = os.path.join(LOG_DIR, "update_check.log")
         old = []
         if os.path.exists(p):
             with open(p, "r", encoding="utf-8", errors="replace") as f:
@@ -5762,9 +5950,35 @@ def net_diagnose():
     def add(name, ok, detail):
         steps.append({"name": name, "ok": ok, "detail": detail})
 
+    # ⚠️ PowerShell 的**单引号不插值**。早先这里写的是
+    #    `ForEach-Object { '$($_.Name)|$($_.LinkSpeed)|...' }` —— 于是原样打印出
+    #    表达式本身，界面上「网卡状态」的详情永远是一串 `$($_.Name)|...`，
+    #    也就是「名字读不到文字」。**必须用双引号**才会展开变量。
     rc, out = ps("Get-NetAdapter | Where-Object Status -eq 'Up' | "
-                 "ForEach-Object { '$($_.Name)|$($_.LinkSpeed)|$($_.InterfaceDescription)' }")
-    adapters = [l.strip() for l in out.splitlines() if "|" in l]
+                 'ForEach-Object { "$($_.Name)|$($_.LinkSpeed)|$($_.InterfaceDescription)" }')
+    adapters = []
+    for _l in (out or "").splitlines():
+        _l = _l.strip()
+        if "|" not in _l:
+            continue
+        _p = _l.split("|")
+        _nm = _p[0].strip()
+        if not _nm:
+            continue
+        _txt = _nm
+        _spd = _p[1].strip() if len(_p) > 1 else ""
+        if _spd:
+            try:                              # LinkSpeed 是 bps 数字，转成好读的单位
+                _bps = int(_spd)
+                _txt += "（%s）" % ("%.1f Gbps" % (_bps / 1e9) if _bps >= 1e9 else
+                                    "%.0f Mbps" % (_bps / 1e6) if _bps >= 1e6 else
+                                    "%d bps" % _bps)
+            except ValueError:
+                _txt += "（%s）" % _spd
+        _desc = _p[2].strip() if len(_p) > 2 else ""
+        if _desc and _desc.lower() != _nm.lower():
+            _txt += " " + _desc       # 型号：Intel(R) Ethernet Connection 之类
+        adapters.append(_txt)
     add("网卡状态", bool(adapters),
         ("; ".join(adapters) if adapters else "未检测到已连接(Up)的网卡"))
 
@@ -6724,24 +6938,40 @@ def dir_size(path, cap=200000, min_age_hours=0):
 
     清理侧按文件年龄过滤，所以统计侧也必须过滤 —— 否则预览的体积与实际删掉的
     对不上，用户会以为工具算错了。
+
+    ⚠️ 用 `os.scandir` 递归，**不**用 `os.walk` + `os.path.getsize`：Windows 的
+    `DirEntry.stat()` 直接读目录项里已缓存的属性，不必为每个文件再单独走一次
+    系统调用。实测 `wu_cache`（1.7 GB / 上万文件）：19.4s → 4s 左右，
+    垃圾扫描整轮从 50s 降到可接受范围。
     """
     total = 0
     n = 0
     if not path or not os.path.isdir(path):
         return 0, 0
     cutoff = _age_cutoff(min_age_hours)
-    for dp, dn, fn in os.walk(path):
-        for f in fn:
-            try:
-                fp = os.path.join(dp, f)
-                if cutoff is not None and not _file_old_enough(fp, cutoff):
-                    continue
-                total += os.path.getsize(fp)
-                n += 1
-            except OSError:
-                pass
-            if n > cap:
-                return total, n
+
+    def _walk(p):
+        nonlocal total, n
+        try:
+            with os.scandir(p) as it:
+                for e in it:
+                    if n > cap:
+                        return
+                    try:
+                        if e.is_dir(follow_symlinks=False):
+                            _walk(e.path)
+                            continue
+                        st = e.stat(follow_symlinks=False)
+                    except OSError:
+                        continue        # 读不到就跳过（不猜大小）
+                    if cutoff is not None and st.st_mtime > cutoff:
+                        continue
+                    total += st.st_size
+                    n += 1
+        except OSError:
+            pass                        # 子目录无权限/已消失：跳过，不影响其它目录
+
+    _walk(path)
     return total, n
 
 
@@ -8464,13 +8694,16 @@ def parse_reg_file(path):
 def reg_backups_list(cap=60):
     """列出可还原的 .reg 备份（策略清理 + 卸载残留清理产生的）。"""
     out = []
-    for d, kind in ((os.path.join(BACKUP, "uninstall"), "卸载残留备份"),
-                    (BACKUP, "策略备份")):
+    # BK_REGISTRY 是 1.5 起的新落点；BACKUP 根再扫一遍是为了**兼容 1.4 残留**
+    # （旧版把 policy_*.reg 直接写在 backup\ 下）以及用户手工放进去的 .reg。
+    # 两处都在 BACKUP 子树内，还原时的路径校验（防穿越）依然成立。
+    for d in (BK_REGISTRY, BACKUP):
         if not os.path.isdir(d):
             continue
         for nm in os.listdir(d):
             if not nm.lower().endswith(".reg"):
                 continue
+            kind = "策略备份" if nm.startswith("policy_") else "注册表删除备份"
             fp = os.path.join(d, nm)
             try:
                 st = os.stat(fp)
@@ -8482,6 +8715,18 @@ def reg_backups_list(cap=60):
                                                time.localtime(st.st_mtime))})
     out.sort(key=lambda x: x["mtime"], reverse=True)
     return out[:cap]
+
+
+def reg_backups_any():
+    """有没有可还原的 .reg 备份（`registry\\` 新落点与 `backup\\` 根都算）。"""
+    for d in (BK_REGISTRY, BACKUP):
+        try:
+            if os.path.isdir(d) and any(f.lower().endswith(".reg")
+                                        for f in os.listdir(d)):
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def reg_backup_restore(path):
@@ -8843,8 +9088,8 @@ def profile_backup_current(settings, ver=""):
     照 TweakHub 的做法：先能回来，再改东西。
     """
     try:
-        os.makedirs(BACKUP, exist_ok=True)
-        out = os.path.join(BACKUP, "profile_before_import_%s.json"
+        os.makedirs(BK_PROFILE, exist_ok=True)
+        out = os.path.join(BK_PROFILE, "profile_before_import_%s.json"
                            % time.strftime("%Y%m%d_%H%M%S"))
         with open(out, "w", encoding="utf-8") as f:
             json.dump(profile_build(settings, ver), f, ensure_ascii=False, indent=1)
@@ -8928,7 +9173,7 @@ CM_SCOPES = (("文件", r"*\shellex\ContextMenuHandlers"),
              ("文件夹背景", r"Directory\Background\shellex\ContextMenuHandlers"),
              ("驱动器", r"Drive\shellex\ContextMenuHandlers"))
 CM_STORE = r"Software\WinToolbox\DisabledContextMenu"
-CM_RECORD = os.path.join(BACKUP, "context_menu.json")
+CM_RECORD = os.path.join(BK_CONTEXT, "context_menu.json")
 _WINROOT = os.environ.get("SystemRoot", r"C:\Windows").lower()
 
 
@@ -9016,7 +9261,7 @@ def context_menu_disable(items):
                      "time": time.strftime("%Y-%m-%d %H:%M:%S")})
         done.append({"path": path, "ok": True, "note": "已禁用（可在本页还原）"})
     try:
-        os.makedirs(BACKUP, exist_ok=True)
+        os.makedirs(BK_CONTEXT, exist_ok=True)
         with open(CM_RECORD, "w", encoding="utf-8") as f:
             json.dump(recs, f, ensure_ascii=False, indent=1)
     except OSError:
@@ -9878,17 +10123,17 @@ def policies_scan():
 
 
 def policies_fix(paths):
-    """清除策略残留：每个键先 reg export 备份到 BACKUP 目录，**备份成功才删**。"""
+    """清除策略残留：每个键先 reg export 备份到 registry 备份目录，**备份成功才删**。"""
     stamp = time.strftime("%Y%m%d_%H%M%S")
     results = []
     backups = []
     try:
-        os.makedirs(BACKUP, exist_ok=True)
+        os.makedirs(BK_REGISTRY, exist_ok=True)
     except OSError:
         pass
     for p in paths:
         safe = p.replace("\\", "_")
-        outfile = os.path.join(BACKUP, "policy_%s_%s.reg" % (safe, stamp))
+        outfile = os.path.join(BK_REGISTRY, "policy_%s_%s.reg" % (safe, stamp))
         brc, _bout = run(["reg", "export", p, outfile, "/y"])
         if brc != 0 or not os.path.exists(outfile):
             # 备份没成功就绝不删：策略键一删就没法对照原始值还原了
@@ -10365,7 +10610,7 @@ def power_plan_scan_dirs():
             cands.append(p)
         cands.append(os.path.join(home, nm))          # 未重定向时的常规位置
     cands += [APP_DIR, os.path.join(APP_DIR, "tools"),
-              os.path.join(APP_DIR, "assets"), os.path.join(APP_DIR, "data")]
+              os.path.join(APP_DIR, "assets"), DATA_ROOT]
     out = []
     for c in cands:
         if not c:
@@ -10450,18 +10695,96 @@ def power_plan_import_pow(path, activate=True):
         return {"ok": False, "msg": "只支持 .pow 电源计划文件"}
     if not os.path.isfile(p):
         return {"ok": False, "msg": "文件不存在：%s" % p}
+    # 预检：.pow 里带的 GUID 是否已在系统里 —— Windows **不允许同一个 GUID 导入两次**，
+    # 而这种情况最常见的表现就是"一直导入失败"却看不出原因（必须先删掉再导）。
+    _fake_guid = None
+    try:
+        with open(p, "rb") as f:
+            _head = f.read(8192).decode("latin-1", "replace")
+        _m0 = _GUID_RE.search(_head)
+        if _m0:
+            _g0 = _m0.group(1)
+            # ⚠️ 第三方"调机器包"里的 .pow 常被人改过：计划 GUID 填成
+            # `11111111-1111-1111-1111-111111111111` 这种**占位符**。Windows 不接受
+            # 非法 GUID，表现是 powercfg 报"已成功导入"但 -list 里永远查不到 ——
+            # 用户只会看到"一直导入失败"，根本猜不到是文件被改过。
+            if len(set(_g0.replace("-", "").lower())) <= 2:
+                _fake_guid = _g0
+            else:
+                _exist = next((x for x in cpu_plans()
+                               if (x.get("guid") or "").lower() == _g0.lower()), None)
+                if _exist is not None:
+                    return {"ok": False, "guid": _g0,
+                            "msg": "这个 .pow 里的计划已经在系统里了（「%s」）。"
+                                   "Windows 不允许同一个计划导入两次 —— "
+                                   "想重新导入，先在列表里删掉它。"
+                                   % (_exist.get("name") or _g0)}
+    except Exception:
+        pass
+    # 伪 GUID 自动修复：换成随机 UUID 写一份临时副本（**原文件不碰**）再导入
+    _tmp_pow = None
+    if _fake_guid:
+        try:
+            _new = str(uuid.uuid4())
+            _tmp_pow = os.path.join(tempfile.gettempdir(),
+                                    "wtb_powfix_%s.pow" % _new[:8])
+            with open(p, "rb") as _fi:
+                _data = _fi.read()
+            with open(_tmp_pow, "wb") as _fo:
+                _fo.write(_data.replace(_fake_guid.encode("ascii"),
+                                        _new.encode("ascii")))
+            p = _tmp_pow
+        except Exception:
+            return {"ok": False,
+                    "msg": "这个 .pow 的计划 ID 是占位符（%s），Windows 不接受；"
+                           "自动修复失败：%s" % (_fake_guid, "写入临时文件出错")}
     rc, out = run(["powercfg", "-import", p], timeout=60)
+    if _tmp_pow:
+        try:
+            os.remove(_tmp_pow)
+        except Exception:
+            pass
     m = _GUID_RE.search(out or "")
     if rc != 0 or not m:
-        return {"ok": False, "guid": "",
-                "msg": "导入失败：%s" % ((out or "").strip()[:150]
-                                       or "powercfg 未返回方案 GUID")}
+        _err = (out or "").strip()
+        low = _err.lower()
+        # 把 powercfg 的原始错误翻译成"该怎么办"，否则用户只看到一句 0x522 无从下手
+        if "0x522" in _err or "特权" in _err or "privilege" in low:
+            _hint = ("权限不足（0x522）：导入 .pow 必须管理员权限。"
+                     "请右键程序 →「以管理员身份运行」后重试。")
+        elif "已存在" in _err or "already exist" in low:
+            _hint = "该计划已存在（同一 GUID 不能导入两次），先在列表里删掉再导入。"
+        elif "格式" in _err or "invalid" in low or "损坏" in _err:
+            _hint = "文件不是有效的 .pow 电源计划（可能已损坏或不是 powercfg 导出的）。"
+        else:
+            _hint = _err[:160] or "powercfg 没有返回方案 GUID（导入未生效）"
+        return {"ok": False, "guid": "", "msg": "导入失败：%s" % _hint}
     guid = m.group(1)
-    rec = next((x for x in cpu_plans()
-                if (x.get("guid") or "").lower() == guid.lower()), None)
+    # 回读验证：`powercfg -import` 返回后，系统写列表、厂商控制中心同步都可能慢半拍 ——
+    # **必须重试**。只读一次就判失败会出现"明明导入成功却报失败"的假阴性。
+    rec = None
+    for _i in range(6):
+        rec = next((x for x in cpu_plans()
+                    if (x.get("guid") or "").lower() == guid.lower()), None)
+        if rec is not None:
+            break
+        time.sleep(0.4)
     if rec is None:
+        if not is_admin():
+            # 非管理员下 `powercfg -import` 会"谎报成功"：rc=0 还打印 GUID，但列表里没有
+            _why = ("当前不是管理员 —— powercfg 会谎报成功（返回 0 并打印 GUID，实际没导入）。"
+                    "请右键程序「以管理员身份运行」后重试。")
+        else:
+            _names = "、".join((p.get("name") or p.get("guid")) for p in cpu_plans()[:12])
+            _why = ("已重试 6 次仍未出现在列表里（当前系统计划：%s）。\n\n"
+                    "常见原因：\n"
+                    "① 厂商控制中心（Armoury Crate / MyASUS / 游戏加加等）接管了电源计划，"
+                    "导入后立刻被改回去；\n"
+                    "② 这个 .pow 的 GUID 与已有计划冲突 —— Windows 不新增、只报成功。\n\n"
+                    "建议：先退出厂商控制中心再导入；仍失败就先删掉同名计划。\n\n"
+                    "powercfg 原始输出：%s" % (_names, (out or "").strip()[:220]))
         return {"ok": False, "guid": guid,
-                "msg": "导入后回读验证失败：系统未列出该计划（可能被系统拒绝）"}
+                "msg": "导入后回读验证失败：%s" % _why}
     name = rec.get("name") or guid
     res = {"ok": True, "guid": guid, "name": name, "active": False,
            "msg": "已导入并回读验证：%s" % name}
@@ -11027,7 +11350,7 @@ GPU_ALIAS_GROUPS = [
     ]),
 ]
 GPU_ALIAS_PRESETS = [n for _grp, _names in GPU_ALIAS_GROUPS for n in _names]
-_GPU_BACKUP_FILE = os.path.join(APP_DIR, "gpu_alias_backup.json")
+_GPU_BACKUP_FILE = os.path.join(BK_GPU, "gpu_alias_backup.json")
 
 
 def _gpu_backup_load():

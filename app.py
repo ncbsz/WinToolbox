@@ -25,7 +25,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (QPainter, QColor, QPen, QFont, QIcon, QPixmap, QPolygonF,
                            QBrush, QRegion, QPainterPath, QAction, QRadialGradient,
-                           QLinearGradient)
+                           QLinearGradient, QShortcut, QKeySequence)
 from urllib.parse import quote
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QFrame, QLabel, QPushButton, QVBoxLayout,
@@ -37,12 +37,23 @@ from PySide6.QtWidgets import (
     QGraphicsOpacityEffect, QInputDialog,
 )
 
+import ecoqos
 import server as S
 import theme as T
 from ui_widgets import NumberTween, BarTween, Sparkline, HueBar, page_active, restyle, _cls, _set, _rich_text_lines, _rich_text_height, fit_label
+# 界面基础件（进度 / 格式化 / 淡入）已拆到 ui_kit.py —— 调用方零改动
+from ui_kit import (ProgressSpin, running, fade_in, fmt_bytes, fmt_uptime,
+                    fmt_temp, fmt_ghz, short_cpu_name, short_hw_name, gpu_short,
+                    is_dgpu, fmt_mbps, fmt_rate, fmt_linkspeed, fmt_pct,
+                    card, pill, notice,
+                    SortItem, fill_table, picked_key, picked_keys,
+                    select_all_button, _sort_num, btn,
+                    make_table, style_menu, COL_MIN_W, COL_PAD, set_row_menu_hook,
+                    # 下面三个是 regress 直接调用的（列宽自适应专项断言）
+                    _autofit_column, _autofit_all, _fit_window)
 
 APP_NAME = "WinToolbox"
-APP_VER = "1.4"
+APP_VER = "1.5"
 AUTHOR = "xixidan"
 GITHUB_URL = "https://github.com/ncbsz/WinToolbox"
 IS_ADMIN = S.is_admin()
@@ -61,15 +72,20 @@ CAT_ICON = {"system": "⚙", "personal": "🎨", "privacy": "🛡", "security": 
 # ==========================================================================
 # 设置持久化（退出自动保存 / 启动自动恢复 / 手动导入导出）
 # ==========================================================================
-SETTINGS_FILE = os.path.join(S.APP_DIR, "settings.json")
+SETTINGS_FILE = os.path.join(S.CFG_DIR, "settings.json")
+# 1.4 及更早版本把设置放在程序根目录；`migrate_legacy_layout()` 会搬过来，
+# 万一搬失败（只读介质等）这里仍能读到旧文件 —— 绝不能因为搬家丢了配置。
+LEGACY_SETTINGS_FILE = os.path.join(S.APP_DIR, "settings.json")
 
 
 def settings_load():
-    try:
-        with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return {}
+    for p in (SETTINGS_FILE, LEGACY_SETTINGS_FILE):
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            continue
+    return {}
 
 
 def settings_save(data):
@@ -567,206 +583,47 @@ class Tasks:
         return Tasks.run(parent, fn, _finish, on_fail, *a, **kw)
 
 
-class ProgressSpin:
-    """把**后台线程**写的进度文本打到主窗口 spinner 上。
+def batch_run(page, tasks, label="处理", on_done=None):
+    """串行执行一批操作，带「正在 3/8：xxx」进度，完成后回调汇总。
 
-    ⚠️ 不让 worker 直接碰 Qt —— 跨线程动控件是最隐蔽的一类崩溃。
-    做法：worker 只往一个 dict 写字符串（GIL 下单值读写安全），
-    主线程用 120ms 的 QTimer 读出来显示（`busy()` 只改一个 QLabel）。
-    定时器随操作结束立刻 stop，不常驻。
+    `tasks` = `[(显示名, 无参可调用)]`，可调用返回 `(ok, msg)`。
+    单条失败**不中断整批**（一条坏了不该把后面全停掉），失败原因逐条带回。
+    进度走 `ProgressSpin`（worker 只写 dict，120ms 后主线程刷 —— 不跨线程碰控件）。
     """
+    state = {}
+    spin = ProgressSpin(page.win, state, "正在%s…" % label)
+    total = len(tasks)
 
-    def __init__(self, win, state, initial="处理中…"):
-        self.win, self.state = win, state
-        # ⚠️ 初始文案也要写进 state —— 否则 120ms 后的第一次 tick 会拿空 state
-        #    把用户刚看到的「正在关闭 Defender…」覆盖成光秃秃的「处理中…」。
-        state.setdefault("msg", initial)
-        self._t = QTimer(win)
-        self._t.setInterval(120)
-        self._t.timeout.connect(self._tick)
-        try:
-            win.busy(initial)
-        except RuntimeError:
-            pass
-        self._t.start()
+    def work():
+        out = []
+        for i, (name, fn) in enumerate(tasks, 1):
+            state["msg"] = "正在%s %d/%d：%s" % (label, i, total, name)
+            try:
+                res = fn()
+                # ⚠️ 宽容三种返回形状：`(ok, msg)` / `dict{"ok","msg"}` / `bool`。
+                # server 里这几套接口风格本来就不统一（`set_service` 返回元组、
+                # `set_startup_enabled` 返回 dict），硬解包会
+                # `ValueError: too many values to unpack (expected 2)` —— 2026-10-18
+                # 用户批量禁用启动项时就是这么全挂的。
+                if isinstance(res, dict):
+                    ok, msg = bool(res.get("ok")), res.get("msg") or ""
+                elif isinstance(res, tuple):
+                    ok = bool(res[0]) if res else False
+                    msg = (res[1] if len(res) > 1 else "") or ""
+                else:
+                    ok, msg = bool(res), ""
+            except Exception as e:        # 单条异常也要记进汇总，别整批炸掉
+                ok, msg = False, "%s: %s" % (type(e).__name__, e)
+            out.append((name, ok, msg))
+        return out
 
-    def _tick(self):
-        try:
-            self.win.busy(self.state.get("msg") or "处理中…")
-        except RuntimeError:
-            self.stop()          # 窗口已销毁
+    def done(res):
+        spin.stop()
+        if on_done:
+            on_done(res)
 
-    def stop(self):
-        try:
-            self._t.stop()
-            self.win.idle()
-        except RuntimeError:
-            pass
-
-
-# ==========================================================================
-# 小工具
-# ==========================================================================
-# ==========================================================================
-# 轻量动效：数值补间 / 进度条补间 / 入场淡入
-#
-# 只动「数值」与「透明度」—— 这两类属性不触发 relayout。每秒刷新的面板里，
-# 任何引起重新布局的动画都会掉帧，流畅感的来源是数值平滑，而不是元素乱飞。
-# ==========================================================================
-
-
-def fade_in(widget, delay_ms=0, dur=320):
-    """入场淡入。错峰调用即得到一次编排好的入场序列。
-
-    动画结束会摘掉 opacity effect —— 常驻 effect 会让子控件走离屏合成，
-    文字抗锯齿变糊，且每秒刷新的面板会白白多一层合成开销。
-    """
-    eff = QGraphicsOpacityEffect(widget)
-    eff.setOpacity(0.0)
-    widget.setGraphicsEffect(eff)
-    a = QPropertyAnimation(eff, b"opacity", widget)
-    a.setDuration(dur)
-    a.setStartValue(0.0)
-    a.setEndValue(1.0)
-    a.setEasingCurve(QEasingCurve.OutCubic)
-    a.finished.connect(lambda w=widget: w.setGraphicsEffect(None))
-    if delay_ms:
-        QTimer.singleShot(delay_ms, a.start)
-    else:
-        a.start()
-    widget._fade_anim = a          # 保引用，否则动画被 GC 会中断
-    return a
-
-
-def fmt_bytes(n):
-    n = float(n or 0)
-    for u in ("B", "KB", "MB", "GB", "TB"):
-        if n < 1024 or u == "TB":
-            return ("%d %s" % (n, u)) if u == "B" else ("%.1f %s" % (n, u))
-        n /= 1024.0
-
-
-def fmt_uptime(sec):
-    # 读不到（None）/ 负数一律显示「—」，不要让一个字段把整张卡片带崩
-    try:
-        sec = int(sec)
-    except (TypeError, ValueError):
-        return "—"
-    if sec < 0:
-        return "—"
-    d, r = divmod(sec, 86400)
-    h, r = divmod(r, 3600)
-    m = r // 60
-    return ("%d 天 " % d if d else "") + "%d 小时 %d 分" % (h, m)
-
-
-def fmt_temp(v):
-    return ("%.0f°C" % v) if v is not None else "不支持"
-
-
-def fmt_ghz(mhz):
-    """MHz → '3.10 GHz'（不足 1000 时按 MHz 显示，读不到时 '—'）。"""
-    try:
-        mhz = float(mhz)
-    except (TypeError, ValueError):
-        return "—"
-    if mhz <= 0:
-        return "—"
-    return ("%.2f GHz" % (mhz / 1000.0)) if mhz >= 1000 else ("%.0f MHz" % mhz)
-
-
-# ---------------- 硬件名简称（主指标条一行放得下的具体信息） ----------------
-def short_cpu_name(n):
-    """'12th Gen Intel(R) Core(TM) i5-12500H' → 'i5-12500H'。
-
-    保留有辨识力的型号段，去掉代际/厂商/Core 等前缀与 'CPU @ 2.50GHz' 尾巴。
-    """
-    s = re.sub(r"\((?:R|TM|C)\)", "", n or "")
-    s = re.sub(r"^\s*\d+(?:th|st|nd|rd)\s+Gen\s+", "", s, flags=re.I)
-    s = re.sub(r"^(?:Intel|AMD)\s+", "", s, flags=re.I)
-    s = re.sub(r"^Core\s+", "", s, flags=re.I)
-    s = re.sub(r"\s+CPU\s*@.*$", "", s, flags=re.I)
-    s = re.sub(r"\s+", " ", s).strip()
-    return s if len(s) <= 26 else s[:25] + "…"
-
-
-def short_hw_name(n, limit=24):
-    """硬件名通用简称：去 (R)/(TM)、压空格，过长截断（显卡 / 网卡共用）。"""
-    s = re.sub(r"\((?:R|TM|C)\)", "", n or "")
-    s = re.sub(r"\s+", " ", s).strip()
-    return s if len(s) <= limit else s[:limit - 1] + "…"
-
-
-def gpu_short(n):
-    """显卡简称：去掉 NVIDIA GeForce / AMD Radeon 这类厂商前缀。
-
-    指标条那一行窄，「RTX 3050 Laptop」比「NVIDIA GeForce RTX 3050 Laptop」好读；
-    全名在悬停提示里。
-    """
-    s = (n or "").strip()
-    for pre in ("NVIDIA GeForce ", "NVIDIA ", "AMD Radeon ", "AMD ", "Intel(R) ",
-                "Intel "):
-        if s.startswith(pre):
-            s = s[len(pre):].strip()
-            break
-    return short_hw_name(s)
-
-
-def is_dgpu(n):
-    """名称启发式判断独显：N 卡全是独显；Intel 只有 Arc 是独显；
-    AMD 看 RX / 数字型号（APU 核显叫「Radeon 680M」/「Radeon(TM) Graphics」）。"""
-    s = (n or "").lower()
-    if "nvidia" in s or "geforce" in s or "quadro" in s:
-        return True
-    if "intel" in s:
-        return "arc" in s
-    if "radeon" in s or "amd" in s:
-        return bool(re.search(r"\b(rx|vega|vii|fury)\b", s)
-                    or re.search(r"\bhd\s*\d{4}\b", s)
-                    or re.search(r"\br[5-9]\s*\d{3}", s))
-    return False
-
-
-def fmt_mbps(v):
-    """读写 / 收发速率：MB/s。"""
-    if v is None:
-        return "—"
-    if v < 0.01:
-        return "0.0 MB/s"
-    if v >= 1024:
-        return "%.2f GB/s" % (v / 1024.0)
-    return "%.1f MB/s" % v
-
-
-def fmt_rate(v):
-    """网络速率：Mbps（性能计数器原生的比特速率单位）。"""
-    if v is None:
-        return "—"
-    v = float(v)
-    if v < 0.01:
-        return "0.00 Mbps"
-    if v >= 1000:
-        return "%.2f Gbps" % (v / 1000.0)
-    if v >= 10:
-        return "%.1f Mbps" % v
-    return "%.2f Mbps" % v
-
-
-def fmt_linkspeed(mbps):
-    """网卡协商速率：1000 Mbps -> 1.0 Gbps。"""
-    try:
-        v = float(mbps)
-    except Exception:
-        return "未知"
-    if v <= 0:
-        return "未知"
-    if v >= 1000:
-        return "%.1f Gbps" % (v / 1000.0)
-    return "%.0f Mbps" % v
-
-
-def fmt_pct(v):
-    return ("%.0f%%" % v) if v is not None else "—"
+    Tasks.run(page, work, done,
+              on_fail=lambda m: (spin.stop(), warn(page, "%s失败" % label, m))[1])
 
 
 def _msg_pair(a, b, default_title):
@@ -1140,28 +997,6 @@ class ServiceDialog(QDialog):
              "粘贴（Ctrl+V）到列表里按首字母即可定位。" % self.name)
 
 
-def card(title=None, right=None):
-    f = QFrame()
-    f.setObjectName("Card")
-    v = QVBoxLayout(f)
-    v.setContentsMargins(16, 14, 16, 14)
-    v.setSpacing(10)
-    if title:
-        h = QHBoxLayout()
-        h.setSpacing(8)
-        lb = QLabel(title)
-        lb.setObjectName("CardTitle")
-        lb.setWordWrap(True)
-        # 标题占满剩余宽度（stretch=1）而不是"贴着 sizeHint 再顶一个弹簧"：
-        # 自动换行的 QLabel 的 sizeHint 会按启发式给一个偏窄的宽度，于是
-        # 「大小核调度（Intel 混合架构）」这类稍长的标题会莫名折成两行。
-        h.addWidget(lb, 1)
-        if right is not None:
-            h.addWidget(right)
-        v.addLayout(h)
-    return f, v
-
-
 # ==========================================================================
 # 字体度量校正：QSS 的 font-size 不会刷新 QFontMetrics 的布局缓存，
 # 导致 QLabel 的 sizeHint 偏小、文字被裁。应用 QSS 后调用本函数修正。
@@ -1199,33 +1034,6 @@ def fit_labels(root):
             pass
 
 
-def pill(text, kind="", parent=None):
-    lb = QLabel(text, parent)
-    lb.setObjectName({"ok": "PillOk", "warn": "PillWarn", "err": "PillErr",
-                      "blue": "PillBlue", "cpu": "PillCpu", "mem": "PillMem",
-                      "gpu": "PillGpu", "disk": "PillDisk",
-                      "net": "PillNet"}.get(kind, "Pill"))
-    # pill 内容会动态变化，禁止被压扁导致文字省略号
-    lb.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
-    return lb
-
-
-def notice(text, kind="info"):
-    lb = QLabel(text)
-    lb.setWordWrap(True)
-    lb.setObjectName({"info": "Notice", "warn": "NoticeWarn",
-                      "err": "NoticeErr", "ok": "NoticeOk"}.get(kind, "Notice"))
-    # ⚠️ QLabel 默认是 **垂直居中**。notice 有 12px 上下 padding，当布局给的
-    #    高度略大于文字所需时，文字会被居中 → 上下各多一截留白；不同 notice
-    #    行数不同、多出的量也不同，看起来就是「行距/留白不统一」。
-    #    固定成「左上」后，文字一律从 padding 之后开始，行距就一致了。
-    lb.setAlignment(Qt.AlignLeft | Qt.AlignTop)
-    return lb
-
-
-_GPU_TAG_RE = re.compile(r"<[^>]+>")
-
-
 def plain_name(text):
     """把用户可能粘进来的富文本标记去掉，只留纯文本名字。
 
@@ -1255,6 +1063,12 @@ def _profile_reg_count(tree):
     return n
 
 
+# ⚠️ 这个正则原先夹在 `notice` 与 `notice_html` 之间，搬 `notice` 到 ui_kit 时
+# 被连带切掉了 → `plain_name()` 立刻 NameError（显卡改名页一打开就崩）。
+# 模块级赋值**不在 `^def `/`^class ` 的边界里**，按符号切代码时必须单独确认。
+_GPU_TAG_RE = re.compile(r"<[^>]+>")
+
+
 def notice_html(text, kind="info", on_link=None):
     """像 `notice()` 一样，但支持**可点击的 `<a href>`**。
 
@@ -1270,148 +1084,26 @@ def notice_html(text, kind="info", on_link=None):
     return lb
 
 
-class SortItem(QTableWidgetItem):
-    """支持数值排序的单元格：填充时把可解析的数字存进 UserRole+1。
+def _table_tsv(table, rows=None, header=False):
+    """把表格内容转成 TSV（制表符分隔）—— 直接粘进 Excel / 记事本都对得上列。
 
-    "12.3 MB"、"30 ms"、"1,024 KB"、"97%"、"2025/6/1" 这类自带单位的值
-    都能按数值大小排，而不是按字符串排。
+    `rows` 为 None 表示整表；`header=True` 把表头也带上。
+    单元格里的制表符替换成空格（否则会多切一列），换行保留（Excel 会当单元格内换行）。
     """
-
-    def __lt__(self, other):
-        a = self.data(Qt.UserRole + 1)
-        b = other.data(Qt.UserRole + 1)
-        if a is not None and b is not None:
-            return a < b
-        # 注意：不能调 super().__lt__()——PySide6 会递归回调本重载导致栈溢出
-        return self.text() < other.text()
-
-
-def _sort_num(v):
-    """从单元格文本里提取可排序的数值；不是数值型内容返回 None。"""
-    if v is None:
-        return None
-    if isinstance(v, (int, float)):
-        return float(v)
-    s = str(v).strip().replace(",", "")
-    if not s:
-        return None
-    # 纯数字 / 日期（2025/6/1、20260601）
-    if re.match(r"^[\d./:\-]+$", s):
-        digits = re.sub(r"\D", "", s)
-        return float(digits) if digits else None
-    # 数字 + 单位（12.3 MB / 30 ms / 97% / 1.5 GB）
-    m = re.match(r"^([0-9]+(?:\.[0-9]+)?)\s*(KB|MB|GB|TB|MB/s|KB/s|ms|%|个)?$",
-                 s, re.I)
-    if not m:
-        return None
-    val = float(m.group(1))
-    unit = (m.group(2) or "").upper()
-    val *= {"KB": 1024, "MB": 1024 ** 2, "GB": 1024 ** 3, "TB": 1024 ** 4}.get(unit, 1)
-    return val
-
-
-def style_menu(menu, dark=False):
-    """统一菜单配色（否则深色主题下白字白底看不见）。"""
-    bg = T.get_color("PANEL", dark)
-    fg = T.get_color("TEXT", dark)
-    ln = T.get_color("LINE", dark)
-    menu.setStyleSheet(
-        "QMenu { background: %s; color: %s; border: 1px solid %s; padding: 4px; }"
-        "QMenu::item { color: %s; padding: 6px 22px 6px 14px; background: transparent; }"
-        "QMenu::item:selected { background: %s; color: %s; }"
-        "QMenu::item:disabled { color: %s; }"
-        "QMenu::separator { height: 1px; background: %s; margin: 4px 8px; }"
-        % (bg, fg, ln, fg, ln, fg, T.get_color("TEXT3", dark), ln))
-
-
-# ---------------- 表格列宽：可拖动 + 右键自动适应 ----------------
-COL_MIN_W = 56          # 列宽下限（防止拖到 0 宽后找不回来）
-COL_PAD = 18            # 按内容自适应时留的内边距
-
-
-def _autofit_column(table, col):
-    """把某一列调到「刚好放下内容」的宽度（含表头文字），并限制上下限。"""
-    if col < 0 or col >= table.columnCount():
-        return
-    table.resizeColumnToContents(col)
-    table.setColumnWidth(col, max(COL_MIN_W, min(table.columnWidth(col) + COL_PAD, 760)))
-
-
-def _autofit_all(table):
-    """所有列按内容自适应。"""
-    hh = table.horizontalHeader()
-    keep = hh.stretchLastSection()
-    hh.setStretchLastSection(False)     # 开启时会干扰按内容测量
-    for c in range(table.columnCount()):
-        _autofit_column(table, c)
-    hh.setStretchLastSection(keep)
-
-
-def _fit_window(table):
-    """先按内容量宽，再整体缩放，让列宽合计刚好填满可视区域。"""
-    n = table.columnCount()
-    avail = table.viewport().width()
-    if n == 0 or avail <= 0:
-        return
-    hh = table.horizontalHeader()
-    keep = hh.stretchLastSection()
-    hh.setStretchLastSection(False)
-    sizes = []
-    for c in range(n):
-        table.resizeColumnToContents(c)
-        sizes.append(max(COL_MIN_W, table.columnWidth(c) + COL_PAD))
-    total = float(sum(sizes))
-    if total <= 0:
-        hh.setStretchLastSection(keep)
-        return
-    scale = avail / total
-    for c, w in enumerate(sizes):
-        table.setColumnWidth(c, max(COL_MIN_W, int(w * scale)))
-    used = sum(table.columnWidth(c) for c in range(n))
-    if used < avail:                    # 取整误差补给末列
-        table.setColumnWidth(n - 1, table.columnWidth(n - 1) + (avail - used))
-    hh.setStretchLastSection(keep)
-
-
-def _column_menu(table, pos):
-    """表头右键：只放列调整项。
-
-    和资源管理器一致 —— 这套菜单**只在最上方的表头**上唤出，
-    点内容区不会再弹出「自动调整列宽」这类东西。
-    """
-    hh = table.horizontalHeader()
-    col = hh.logicalIndexAt(pos)
-    spot = hh.mapToGlobal(pos)
-    dark = bool(getattr(table.window(), "dark", False))
-    m = QMenu(table)
-    style_menu(m, dark)
-
-    a_this = m.addAction("自动调整此列宽度")
-    a_this.setEnabled(col >= 0)
-    a_all = m.addAction("自动调整所有列")
-    m.addSeparator()
-    a_fit = m.addAction("适应窗口宽度")
-    m.addSeparator()
-    a_movable = m.addAction("允许拖动调整列顺序")
-    a_movable.setCheckable(True)
-    a_movable.setChecked(hh.sectionsMovable())
-    a_stretch = m.addAction("末列自动填满剩余空间")
-    a_stretch.setCheckable(True)
-    a_stretch.setChecked(hh.stretchLastSection())
-
-    act = m.exec(spot)
-    if act is None:
-        return
-    if act is a_this:
-        _autofit_column(table, col)
-    elif act is a_all:
-        _autofit_all(table)
-    elif act is a_fit:
-        _fit_window(table)
-    elif act is a_movable:
-        hh.setSectionsMovable(a_movable.isChecked())
-    elif act is a_stretch:
-        hh.setStretchLastSection(a_stretch.isChecked())
+    cols = table.columnCount()
+    lines = []
+    if header:
+        lines.append("\t".join(
+            (table.horizontalHeaderItem(c).text()
+             if table.horizontalHeaderItem(c) else "")
+            for c in range(cols)))
+    for r in (range(table.rowCount()) if rows is None else rows):
+        cells = []
+        for c in range(cols):
+            it = table.item(r, c)
+            cells.append((it.text() if it is not None else "").replace("\t", " "))
+        lines.append("\t".join(cells))
+    return "\n".join(lines)
 
 
 def _row_menu(table, pos):
@@ -1444,13 +1136,25 @@ def _row_menu(table, pos):
         a_rev.setEnabled(bool(reveal))
         a_copy = m.addAction("复制路径")
         a_copy.setEnabled(bool(reveal))
+    # 复制表格内容：与路径无关，**任何表格都有**（34 个表全受益）
+    if m.actions():
+        m.addSeparator()
+    a_row = m.addAction("复制选中行")
+    _sel = table.selectionModel()
+    a_row.setEnabled(bool(_sel and _sel.selectedRows()))
+    a_all = m.addAction("复制整表（含表头）")
+    a_all.setEnabled(table.rowCount() > 0)
     if not m.actions():
         return                                   # 没有可做的动作就不弹空菜单
 
     act = m.exec(table.viewport().mapToGlobal(pos))
     if act is None:
         return
-    if act is a_rev:
+    if act is a_row:
+        copy_text(_table_tsv(table, sorted({i.row() for i in _sel.selectedRows()})))
+    elif act is a_all:
+        copy_text(_table_tsv(table, header=True))
+    elif act is a_rev:
         reveal = _row_reveal_path(table, pos)
         if not reveal_in_explorer(reveal):
             info(table.window(), "找不到该路径（可能已被删除）：\n%s" % reveal)
@@ -1458,35 +1162,9 @@ def _row_menu(table, pos):
         copy_text(_row_reveal_path(table, pos))
 
 
-def make_table(headers, stretch_first=True, wrap=True, sortable=False):
-    t = QTableWidget(0, len(headers))
-    t.setHorizontalHeaderLabels(headers)
-    t.verticalHeader().setVisible(False)
-    t.setSelectionBehavior(QAbstractItemView.SelectRows)
-    t.setEditTriggers(QAbstractItemView.NoEditTriggers)
-    t.setShowGrid(False)
-    t.setWordWrap(wrap)                    # 问题2：单元格自动换行
-    t.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
-    t.setMinimumHeight(160)
-    hh = t.horizontalHeader()
-    hh.setSectionResizeMode(QHeaderView.Interactive)   # 每一列都能拖动改宽
-    hh.setMinimumSectionSize(COL_MIN_W)                # 防止拖到看不见
-    hh.setStretchLastSection(True)                     # 末列吃掉剩余空间，其余列自由拖动
-    hh.setContextMenuPolicy(Qt.CustomContextMenu)
-    hh.customContextMenuRequested.connect(
-        lambda pos, tb=t: _column_menu(tb, pos))
-    # 内容区右键只给行操作（定位文件夹 / 复制路径 / 页面自定义）
-    t.setContextMenuPolicy(Qt.CustomContextMenu)
-    t.customContextMenuRequested.connect(
-        lambda pos, tb=t: _row_menu(tb, pos))
-    hh.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-    t.setSortingEnabled(sortable)          # 点表头按列排序
-    return t
+# 表格在 ui_kit.py 里，行右键菜单的实现留在这里 —— 启动时注入（解耦）
+set_row_menu_hook(_row_menu)
 
-
-# ---------------- 右键「定位文件夹」 ----------------
-# 每个表格注册一个「行 → 路径」解析器；右键某一行时菜单里就有「定位文件夹」。
-# 用弱引用字典：对话框/页面销毁后自动摘掉，不会因为注册器持有引用而泄漏。
 _REVEAL_GETTERS = weakref.WeakKeyDictionary()
 _ROW_MENUS = weakref.WeakKeyDictionary()
 # 标记「该表格的右键菜单完全由页面自己给」：不再追加通用的定位/复制路径，
@@ -1849,109 +1527,7 @@ def exe_from_cmd(cmd):
     return p if os.path.isfile(p) else ""
 
 
-def fill_table(table, rows, tooltips=None, icons=None, keys=None):
-    """填充表格。
-
-    `icons` — 可选，按行给第一列设置图标（元素为 QIcon 或 None）。
-    `keys`  — 可选，按行把「该行的唯一标识」存进第一列单元格的 UserRole。
-              表格一旦开启排序，行号就不再对应原始数据列表，取当前选中项
-              **必须**读 UserRole，不能用 currentRow() 当下标。
-    """
-    was_sorted = table.isSortingEnabled()
-    if was_sorted:
-        table.setSortingEnabled(False)     # 填充期间必须关掉，否则行会乱跳
-    table.setRowCount(0)
-    for r_i, r in enumerate(rows):
-        i = table.rowCount()
-        table.insertRow(i)
-        tallest = 20
-        for c, v in enumerate(r):
-            it = SortItem("" if v is None else str(v))
-            it.setFlags(it.flags() & ~Qt.ItemIsEditable)
-            num = _sort_num(v)
-            if num is not None:
-                it.setData(Qt.UserRole + 1, num)
-            it.setToolTip("" if v is None else str(v))   # 悬停可看全文
-            if (c == 0 and icons is not None and r_i < len(icons)
-                    and icons[r_i] is not None):
-                it.setIcon(icons[r_i])
-            if c == 0 and keys is not None and r_i < len(keys):
-                it.setData(Qt.UserRole, keys[r_i])
-            table.setItem(i, c, it)
-            tallest = max(tallest, it.sizeHint().height())
-        table.setRowHeight(i, max(30, min(tallest + 10, 120)))
-    if tooltips:
-        for i, tips in enumerate(tooltips):
-            for c, tip in enumerate(tips):
-                it = table.item(i, c)
-                if it is not None:
-                    it.setToolTip(str(tip))
-    if was_sorted:
-        table.setSortingEnabled(True)
-
-
-def picked_key(table, col=0):
-    """取当前选中行的标识（fill_table 的 keys 写进 UserRole 的那个值）。
-
-    表格开启排序后行号会重排，必须用这个而不是 currentRow() 当下标。
-    """
-    r = table.currentRow()
-    if r < 0:
-        return None
-    it = table.item(r, col)
-    return it.data(Qt.UserRole) if it is not None else None
-
-
-def btn(text, kind=None, on_click=None):
-    b = QPushButton(text)
-    if kind:
-        b.setObjectName(kind)
-    if on_click:
-        b.clicked.connect(on_click)
-    return b
-
-
-def select_all_button(table, on_changed=None, text="全选"):
-    """给「第 0 列是勾选框」的表格配一个全选/全不选切换按钮。
-
-    行为：有未勾选的就全选，已全选则清空；按钮文案与 tooltip 跟着状态走。
-    表格填完后调一次 `btn._refresh()` 让文案与计数对齐。
-    """
-    b = btn(text)
-
-    def _scan():
-        n = table.rowCount()
-        k = 0
-        for r in range(n):
-            it = table.item(r, 0)
-            if it is not None and (it.flags() & Qt.ItemIsUserCheckable) \
-                    and it.checkState() == Qt.Checked:
-                k += 1
-        return k, n
-
-    def _refresh():
-        k, n = _scan()
-        b.setEnabled(n > 0)
-        b.setText("全不选" if (n and k == n) else "全选")
-        b.setToolTip("已选 %d / %d 项" % (k, n))
-
-    def _toggle():
-        k, n = _scan()
-        target = Qt.Unchecked if (n and k == n) else Qt.Checked
-        was = table.blockSignals(True)
-        for r in range(n):
-            it = table.item(r, 0)
-            if it is not None and (it.flags() & Qt.ItemIsUserCheckable):
-                it.setCheckState(target)
-        table.blockSignals(was)          # 避免 N 次 itemChanged 回调
-        _refresh()
-        if on_changed:
-            on_changed()
-
-    b.clicked.connect(_toggle)
-    b._refresh = _refresh
-    _refresh()
-    return b
+# btn 已搬到 ui_kit.py（见文件顶部 import）
 
 
 class MultiPick:
@@ -3146,14 +2722,26 @@ class OverviewPage(Page):
             "%s\n%s" % (_bb.get("manufacturer") or "", _bb.get("product") or ""))
         self._set_detail("board", _bb.get("label") or "—")
 
-        # 显示器：真屏逐条列出；虚拟显示器（型号被伪造成 HDMI2.0 / DP 这类接口名）滤掉
+        # 显示器：真屏逐条列出；型号被伪造成 HDMI2.0 / DP 这类接口名的**虚拟屏**
+        # 不再静默丢弃 —— 末尾如实汇总一行。否则用户被投屏软件"多出来一块屏"困扰，
+        # 会以为是本工具读错了（实情是虚拟显示器驱动伪造了 EDID）。
         mons = d.get("monitors") or []
         self._mons = mons
-        real = [m for m in mons
-                if not (m.get("name") or "").strip().lower().startswith(
-                    ("hdmi", "dp", "dvi", "vga", "displayport", "generic"))]
-        self._set_detail("mon", "\n".join(
-            self._mon_line(m) for m in (real or mons[:1])) or "—")
+
+        def _is_virtual(m):
+            return (m.get("name") or "").strip().lower().startswith(
+                ("hdmi", "dp", "dvi", "vga", "displayport", "generic"))
+
+        real = [m for m in mons if not _is_virtual(m)]
+        fake = [m for m in mons if _is_virtual(m)]
+        _lines = [self._mon_line(m) for m in (real or mons[:1])]
+        if fake:
+            _lines.append("另有 %d 个虚拟显示设备：%s" % (
+                len(fake),
+                "、".join("%s%s" % (m.get("name") or "?",
+                                    (" %s 英寸" % m["inch"]) if m.get("inch") else "")
+                         for m in fake[:3])))
+        self._set_detail("mon", "\n".join(_lines) or "—")
 
         self._mem_mods = d.get("modules") or []
         self._vram = d.get("vram") or {}
@@ -3348,9 +2936,23 @@ class OptimizePage(Page):
         self.sel = {}
         self.current_cat = None       # None=大类列表, 否则=分类key
 
-        root = QVBoxLayout(self)
+        # 整页滚动：1366×768 / 150% 缩放时，顶部那几张卡会把下面的规则列表
+        # 压得只剩一条缝（实测窗口 630 高时列表直接看不见）。
+        # 这里把**整个页面**放进一个滚动区，内部的 cat/item 列表不再单独滚动
+        # （高度随内容），全页只有一个滚轮，滚动条归属也不会互相打架。
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        self.page_scroll = QScrollArea()
+        self.page_scroll.setWidgetResizable(True)
+        self.page_scroll.setFrameShape(QFrame.NoFrame)
+        self.page_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.page_body = QWidget()
+        root = QVBoxLayout(self.page_body)
         root.setContentsMargins(20, 18, 20, 18)
         root.setSpacing(12)
+        self.page_scroll.setWidget(self.page_body)
+        outer.addWidget(self.page_scroll)
 
         # 面包屑
         self.crumb = QHBoxLayout()
@@ -3432,6 +3034,46 @@ class OptimizePage(Page):
         self.toggle_row.addWidget(f_def, 1)
         root.addLayout(self.toggle_row)
 
+        # ---- 关闭效率模式（任务管理器里的绿色叶子）----
+        # EcoQoS 由内核调度器 + 电源管理器实现，**没有专门的"效率模式服务"可停** ——
+        # 所以分两层做，顺序不能反：
+        #   ① 先解除进程级限速（立即见效，叶子当场消失）
+        #   ② 再写 HKLM 关掉全局电源节流（重启后生效，之后系统不再当限速目标）
+        f_eco, v_eco = card("关闭效率模式")
+        v_eco.addWidget(notice(
+            "任务管理器里进程名前的<b>绿色叶子</b>就是 Windows 11 的<b>效率模式</b>"
+            "（EcoQoS）：系统给它降频省电，代价是 CPU 优先级被压、响应变慢。<br>"
+            "「解除并彻底关闭」<b>先</b>解进程级（立即生效）、"
+            "<b>再</b>关全局电源节流（重启后生效）。", "info"))
+        # 一行放完：药丸 + 全局状态 + 动作按钮 —— 竖向省两行，规则列表才露得出来
+        hb_eco = QHBoxLayout()
+        hb_eco.setSpacing(10)
+        self.eco_pill = pill("未扫描", "")
+        hb_eco.addWidget(self.eco_pill)
+        self.eco_glob = QLabel("全局节流：未扫描")
+        self.eco_glob.setObjectName("Muted3")
+        hb_eco.addWidget(self.eco_glob)
+        hb_eco.addStretch(1)
+        self.btn_eco_scan = btn("扫描", on_click=self.eco_scan)
+        self.btn_eco_kill = btn("解除并彻底关闭", "Danger", on_click=self.eco_kill)
+        self.btn_eco_kill.setEnabled(self.win.admin_mode)
+        self.btn_eco_kill.setVisible(False)
+        # 撤回入口：只有全局节流**真的被关掉**时才出现（否则是误导）
+        self.btn_eco_restore = btn("恢复全局节流", on_click=self.eco_restore)
+        self.btn_eco_restore.setEnabled(self.win.admin_mode)
+        self.btn_eco_restore.setVisible(False)
+        hb_eco.addWidget(self.btn_eco_scan)
+        hb_eco.addWidget(self.btn_eco_kill)
+        hb_eco.addWidget(self.btn_eco_restore)
+        v_eco.addLayout(hb_eco)
+        self.eco_table = make_table(["进程", "PID", "状态"])
+        self.eco_table.setMinimumHeight(110)
+        self.eco_table.setMaximumHeight(170)
+        self.eco_table.setVisible(False)      # 扫到才展开 —— 没数据时别占一块空表
+        v_eco.addWidget(self.eco_table)
+        self.eco_rows = []
+        root.addWidget(f_eco)
+
         self.policy_note = notice("", "warn")
         root.addWidget(self.policy_note)
 
@@ -3472,28 +3114,25 @@ class OptimizePage(Page):
         sl.addStretch(1)
         root.addWidget(self.safe_row)
 
-        # 大类区
-        self.cat_scroll = QScrollArea()
-        self.cat_scroll.setWidgetResizable(True)
-        self.cat_scroll.setFrameShape(QFrame.NoFrame)
-        cat_holder = QWidget()
-        self.cat_grid = QGridLayout(cat_holder)
+        # 大类区：**用普通 QWidget 而不是 QScrollArea**
+        # QScrollArea 放进纵向布局时高度不会随内容长高（sizeHint 是固定的 ~192px），
+        # 一旦自己关掉滚动条，内容就被直接裁掉。滚动统一交给外层 page_scroll。
+        self.cat_holder = QWidget()
+        self.cat_grid = QGridLayout(self.cat_holder)
         self.cat_grid.setContentsMargins(0, 0, 0, 0)
         self.cat_grid.setSpacing(12)
-        self.cat_scroll.setWidget(cat_holder)
-        root.addWidget(self.cat_scroll, 1)
+        self.cat_scroll = self.cat_holder        # 名字保留，调用方零改动
+        root.addWidget(self.cat_holder)
 
-        # 小类区
-        self.item_scroll = QScrollArea()
-        self.item_scroll.setWidgetResizable(True)
-        self.item_scroll.setFrameShape(QFrame.NoFrame)
+        # 小类区（同上）
         self.holder = QWidget()
         self.hl = QVBoxLayout(self.holder)
         self.hl.setContentsMargins(0, 0, 0, 0)
         self.hl.setSpacing(12)
-        self.item_scroll.setWidget(self.holder)
+        self.item_scroll = self.holder           # 名字保留，调用方零改动
         self.item_scroll.setVisible(False)
-        root.addWidget(self.item_scroll, 1)
+        root.addWidget(self.holder)
+        root.addStretch(1)          # 内容不满一屏时顶部对齐，不纵向摊开
 
     def refresh(self):
         def got(rules):
@@ -3777,6 +3416,119 @@ class OptimizePage(Page):
                   on_fail=lambda m: (spin.stop(),
                                      warn(self, "操作失败", m))[1])
 
+    # ---------- 关闭效率模式（EcoQoS / 绿色叶子） ----------
+    def eco_scan(self):
+        self.win.busy("正在扫描效率模式…")
+        Tasks.run(self, ecoqos.ecoqos_scan, self._eco_got,
+                  on_fail=lambda m: (self.win.idle(), warn(self, m))[1])
+
+    def _eco_got(self, r):
+        self.win.idle()
+        r = r or {}
+        rows = r.get("rows") or []
+        unread = r.get("unreadable") or 0
+        self.eco_rows = rows
+        self.eco_table.setVisible(bool(rows))
+        fill_table(self.eco_table, [[x["exe"], str(x["pid"]),
+                                     "限速中（0x%X）" % x["state"]] for x in rows])
+        self.eco_table.setColumnWidth(1, 70)
+        self.eco_table.setColumnWidth(2, 120)
+        p = self.eco_pill
+        if rows:
+            p.setText("%d 个进程被限速" % len(rows))
+            p.setObjectName("PillWarn")
+        else:
+            # 「读不到状态」要如实说 —— 权限不足 / 进程已退出不等于"没开效率模式"
+            p.setText("没有进程处于效率模式" if not unread
+                      else "没找到（另有 %d 个读不到状态）" % unread)
+            p.setObjectName("PillOk")
+        p.style().unpolish(p)
+        p.style().polish(p)
+        self.btn_eco_kill.setVisible(bool(rows))
+        self.btn_eco_scan.setText("重新扫描")
+        self._refresh_eco_glob()
+
+    def _refresh_eco_glob(self):
+        """刷新「全局电源节流」标签 + 撤回按钮的显隐（三态，读不到要说清）。"""
+        off = ecoqos.throttling_off_state()
+        # 文案要短：这一行和药丸挤在一起，说长了会把按钮顶出去
+        self.eco_glob.setText(
+            "全局节流：读取失败" if off is None else
+            "全局节流：已关闭（重启生效）" if off else
+            "全局节流：未关闭")
+        self.btn_eco_restore.setVisible(bool(off))
+
+    def eco_restore(self):
+        """把全局节流改回 Windows 默认（可逆：写 0，不删键）。"""
+        if not self.win.admin_mode:
+            return self.win._warn_readonly()
+        if not confirm(self, "恢复全局节流",
+                       "将把 PowerThrottlingOff 改回 0（恢复 Windows 默认的电源节流），"
+                       "重启后生效。\n\n已经解除的进程不会因此立刻被重新限速。",
+                       danger=True):
+            return
+        self.win.busy("正在恢复…")
+        Tasks.run(self, lambda: ecoqos.throttling_off_set(False), self._eco_restored,
+                  on_fail=lambda m: (self.win.idle(), warn(self, m))[1])
+
+    def _eco_restored(self, r):
+        ok, msg = r
+        self.win.idle()
+        self._refresh_eco_glob()
+        (info if ok else warn)(self, msg)
+
+    def eco_kill(self):
+        if not self.win.admin_mode:
+            return self.win._warn_readonly()
+        if not self.eco_rows:
+            return info(self, "请先扫描。")
+        if not confirm(self, "解除效率模式",
+                       "将按顺序做两步：\n\n"
+                       "① 解除 %d 个进程的效率模式 —— 立即生效\n"
+                       "② 关闭全局电源节流（写 HKLM\\SYSTEM\\CurrentControlSet\\"
+                       "Control\\Power\\PowerThrottling）—— 重启后生效，"
+                       "之后系统不再给进程自动加叶子\n\n"
+                       "第 ② 步会改动系统设置，可随时点「恢复全局节流」撤回。"
+                       % len(self.eco_rows), danger=True):
+            return
+        rows = list(self.eco_rows)
+        self.win.busy("正在解除…")
+
+        def work():
+            # 顺序是硬要求：系统级放在进程级之后（用户指定），
+            # 这样即使注册表那步失败，进程也已经当场解除了。
+            got = ecoqos.ecoqos_disable_many(rows)
+            reg_ok, reg_msg = ecoqos.throttling_off_set(True)
+            return {"proc": got, "reg_ok": reg_ok, "reg_msg": reg_msg}
+
+        Tasks.run(self, work, self._eco_kill_done,
+                  on_fail=lambda m: (self.win.idle(), warn(self, "解除失败", m))[1])
+
+    def _eco_kill_done(self, r):
+        # 铁律：改完必须回读复核 —— 再扫一遍，看真正还剩几个被限
+        rest = ecoqos.ecoqos_scan()
+        self._eco_got(rest)
+        self.win.idle()
+        got = r["proc"]
+        lines = ["① 进程级：已解除 %d / %d 个（立即生效）"
+                 % (got["ok"], got["total"])]
+        if got["fail"]:
+            lines.append("   失败 %d 个：%s" % (
+                len(got["fail"]),
+                "、".join("%s（%s）" % (x["exe"], x["err"][:28])
+                         for x in got["fail"][:4])))
+        lines.append("② 系统级：%s" % r["reg_msg"])
+        lines.append("")
+        lines.append("回读复核：当前仍有 %d 个进程处于效率模式%s"
+                     % (rest["total"],
+                        "（有些会被系统立刻重新加上，再点一次即可）"
+                        if rest["total"] else " ✅ 已全部解除"))
+        text = "\n".join(lines)
+        if r["reg_ok"]:
+            info(self, text)
+        else:
+            warn(self, "进程已解除，但注册表那一步没成功", text)
+
     def on_exit(self):
         self.save_state()
 
@@ -3866,8 +3618,8 @@ class OptimizePage(Page):
             self.cat_grid.setRowStretch(_r, 0)
         self.cat_grid.setRowStretch(_rows, 1)
         # QSS 改字号后不会刷新字体度量缓存，布局需两轮才稳定 → 双次校正
-        QTimer.singleShot(0, lambda: fit_labels(self.cat_scroll.widget() or self))
-        QTimer.singleShot(120, lambda: fit_labels(self.cat_scroll.widget() or self))
+        QTimer.singleShot(0, lambda: fit_labels(self.cat_holder))
+        QTimer.singleShot(120, lambda: fit_labels(self.cat_holder))
 
     def open_category(self, cat):
         self.current_cat = cat
@@ -4518,15 +4270,25 @@ class SoftwarePage(Page):
             if isinstance(_r, dict):
                 _snap["dirs"] = int(_r.get("install_dirs") or 0)
                 _snap["files"] = int(_r.get("install_files") or 0)
-            if interactive:
-                self.info_lb.setText("正在等待卸载程序关闭…（请在它自己的窗口里完成操作）")
-                self.win.busy("等待卸载程序关闭…")
-            else:
-                self.info_lb.setText("正在静默卸载，请稍候…（不会弹界面）")
-                self.win.busy("正在静默卸载…")
+            # ⚠️ 卸载是**外部程序在跑**，拿不到真实百分比（进度条在它自己的窗口里；
+            # 静默卸载连窗口都没有）。但至少要让「还在动」可见 —— server 的
+            # `on_wait(已等待秒数, 是否还活着)` 会定期回调，这里刷到状态栏，
+            # 每 120ms 重绘一次，用户能看到秒数在跳，而不是以为卡死了。
+            _state = {}
+            _spin = ProgressSpin(self.win, _state,
+                                 "正在等待卸载程序关闭…" if interactive
+                                 else "正在静默卸载…")
+            self.info_lb.setText(
+                "正在等待卸载程序关闭…（请在它自己的窗口里完成操作）" if interactive
+                else "正在静默卸载，请稍候…（不会弹界面）")
+
+            def _on_wait(secs, alive):
+                _state["msg"] = "%s…（已 %d 秒%s）" % (
+                    "等待卸载程序关闭" if interactive else "正在静默卸载",
+                    secs, "" if alive else "，可能已转到子进程")
 
             def done(r):
-                self.win.idle()
+                _spin.stop()
                 r = r or {}
                 mode = r.get("mode") or ("completed" if r.get("ok") else "timeout")
                 secs = r.get("secs", 0)
@@ -4575,7 +4337,7 @@ class SoftwarePage(Page):
                 _dirs = []
             Tasks.run(self, lambda: S.uninstall_software(
                 it.get("key", ""), cmd, install_dirs=_dirs,
-                quiet=(not interactive)), done)
+                quiet=(not interactive), on_wait=_on_wait), done)
 
         self.info_lb.setText("正在记录卸载前状态…")
         Tasks.run(self,
@@ -4650,12 +4412,23 @@ class SoftwarePage(Page):
             warn(self, "无法打开 Microsoft Store。")
 
     def _scan_residual(self, it):
-        self.win.busy("正在扫描残留…")
+        # 同上：扫描耗时随机器差异很大（要在磁盘里找同名文件），先用「已 N 秒」
+        # 让人看见还在跑，而不是盯着一个不动的「正在扫描…」
+        _state = {}
+        _spin = ProgressSpin(self.win, _state, "正在扫描残留…")
+        _t0 = time.time()
+        _tick = QTimer(self)
+        _tick.setInterval(500)
+        _tick.timeout.connect(
+            lambda: _state.__setitem__(
+                "msg", "正在扫描残留…（已 %d 秒）" % int(time.time() - _t0)))
+        _tick.start()
         self.info_lb.setText("正在扫描残余文件与注册表项…")
         base = S.snapshot_get(it.get("key", ""), it["name"])
 
         def got(r):
-            self.win.idle()
+            _tick.stop()
+            _spin.stop()
             n = len((r or {}).get("files") or []) + len((r or {}).get("reg") or [])
             self.info_lb.setText(("发现 %d 项残留，等待处理…" % n) if n
                                  else "未发现残留，系统很干净。")
@@ -4678,10 +4451,10 @@ class SoftwarePage(Page):
         与服务 / **安装根下的空壳目录**（无证据链可依，靠"完全不含文件"判定，
         标为低置信由用户确认）。
         """
-        self.win.busy("正在扫描全机卸载残留（孤儿条目 / 失效快捷方式 / "
-                      "孤儿服务 / 空残留目录）…")
+        _stop = running(self, "正在扫描全机卸载残留（孤儿条目/失效快捷方式/孤儿服务）")
+
         def _orphan_got(r):
-            self.win.idle()
+            _stop()
             dlg = ResidualDialog(self, "全机扫描", r, on_done=self.reload)
             dlg.exec()
             dlg.deleteLater()      # 同上：用完即走
@@ -4690,7 +4463,7 @@ class SoftwarePage(Page):
             should_stop=self.ctl_orphan.stop_flag),
                   _orphan_got,
                   ctl=self.ctl_orphan,
-                  on_fail=lambda m: (self.win.idle(), warn(self, "扫描失败：" + m))[1])
+                  on_fail=lambda m: (_stop(), warn(self, "扫描失败：" + m))[1])
 
 
 class ResidualDialog(QDialog):
@@ -4731,7 +4504,7 @@ class ResidualDialog(QDialog):
 
         head = QLabel("找到 %d 个文件/目录（约 %s）、%d 个注册表 / 凭据 / 计划任务项。\n"
                       "删除前自动留退路：文件移入回收站（可还原），注册表导出 .reg "
-                      "备份到 backup\\uninstall。"
+                      "备份到 WinToolbox_Data\\backup\\registry。"
                       % (len(files), fmt_bytes(total), len(regs)))
         head.setObjectName("Muted")
         head.setWordWrap(True)
@@ -4815,7 +4588,7 @@ class ResidualDialog(QDialog):
         hb.addStretch(1)
         self.btn_backup = btn("打开备份文件夹", on_click=self._open_backup)
         self.btn_backup.setEnabled(
-            os.path.isdir(os.path.join(S.BACKUP, "uninstall")))
+            S.reg_backups_any())
         hb.addWidget(self.btn_backup)
         self.btn_del = btn("删除所选", "Danger", on_click=self._clean)
         self.btn_del.setEnabled(bool(files or regs))
@@ -4984,7 +4757,8 @@ class ResidualDialog(QDialog):
         if not confirm(self, "确认删除",
                        "即将处理 %d 个文件/目录 和 %d 个注册表项。\n\n"
                        "· 文件会移入回收站（可还原）；回收站不可用时才永久删除\n"
-                       "· 注册表项删除前会自动导出 .reg 备份到 backup\\uninstall\n"
+                       "· 注册表项删除前会自动导出 .reg 备份到 "
+                       "WinToolbox_Data\\backup\\registry\n"
                        "· 系统目录（C:\\Users、C:\\ProgramData 等）会被直接拒绝\n\n"
                        "确认后逐条处理，随时可以中止。"
                        % (len(files), len(regs)), danger=True):
@@ -5051,21 +4825,31 @@ class ResidualDialog(QDialog):
         self.prog.setValue(self.prog.maximum())
         if self._backups:
             self._log("注册表已备份 %d 个 .reg → %s（双击 .reg 即可还原）"
-                      % (len(self._backups), os.path.join(S.BACKUP, "uninstall")), True)
+                      % (len(self._backups), S.BK_REGISTRY), True)
         self._log("完成：%d 项成功，%d 项失败 / 被拒。"
                   % (self._ok_n, self._fail_n), self._fail_n == 0)
         self.lb_prog.setText("已全部处理完毕")
         self.lb_sel.setText("处理完成：成功 %d · 失败 %d" % (self._ok_n, self._fail_n))
         self.btn_close.setText("完成")
         self.btn_backup.setEnabled(
-            os.path.isdir(os.path.join(S.BACKUP, "uninstall")))
+            S.reg_backups_any())
         if self.on_done:
             self.on_done()               # 让底下的列表先刷新
 
     def _open_backup(self):
-        d = os.path.join(S.BACKUP, "uninstall")
-        if not os.path.isdir(d):
-            return info(self, "还没有备份目录 —— 删除注册表项之后才会生成。")
+        """打开操作备份文件夹。
+
+        新落点是 `backup\\registry\\`；只有在**旧位置才有残留**时（1.4 打包版
+        直接在 `backup\\` 下写过 policy_*.reg）退回打开 `backup\\` 根。
+        """
+        if not S.reg_backups_any():
+            return info(self, "还没有备份 —— 删除注册表项之后才会生成。")
+        d = S.BK_REGISTRY
+        try:
+            if not any(f.lower().endswith(".reg") for f in os.listdir(d)):
+                d = S.BACKUP
+        except OSError:
+            d = S.BACKUP
         try:
             os.startfile(d)              # noqa: 打开资源管理器定位备份
         except OSError as e:
@@ -5549,8 +5333,22 @@ class PowerPage(Page):
         root.addLayout(row_t)
 
         # ---- 2. 计划列表（右键：删除 / 修改）----
-        f2, v2 = card("电源计划列表", right=btn("刷新", on_click=self.reload))
+        # ⚠️ 删除原先**只在右键菜单**里 —— 界面上找不到，就被当成"只能添加不能删除"。
+        # 这里给一个显式入口（复用 delete_plan 的全部检查与二次确认）。
+        _hdr2 = QWidget(); _h2 = QHBoxLayout(_hdr2)
+        _h2.setContentsMargins(0, 0, 0, 0); _h2.setSpacing(6)
+        _h2.addWidget(btn("刷新", on_click=self.reload))
+        _h2.addWidget(btn("删除所选", "Danger", on_click=self.delete_selected_plan))
+        f2, v2 = card("电源计划列表", right=_hdr2)
         self.plan_table = make_table(["计划名称", "状态", "计划 GUID"], sortable=True)
+        # ⚠️ 当前生效的 GUID 可能是"系统隐藏计划"（如 Windows 高性能 8c5e7fda 被
+        # 厂商隐藏 / 或厂商用 overlay 管理）—— 它不在 -list 里，表格里就没有任何
+        # 一行标"当前生效"，用户会误以为"软件偷偷把计划切走了"。必须明说。
+        self.lb_hidden_act = QLabel("")
+        self.lb_hidden_act.setObjectName("NoticeWarn")
+        self.lb_hidden_act.setWordWrap(True)
+        self.lb_hidden_act.setVisible(False)
+        v2.addWidget(self.lb_hidden_act)
         self.plan_table.setMaximumHeight(196)
         attach_row_menu(self.plan_table, self._plan_menu, standalone=True)
         v2.addWidget(self.plan_table)
@@ -5733,6 +5531,23 @@ class PowerPage(Page):
         fill_table(self.plan_table, rows, keys=keys)
         self.plan_table.setColumnWidth(0, 260)
         self.plan_table.setColumnWidth(1, 90)
+        # 隐藏计划正在生效 → 明确告诉用户（别让他以为软件动了他的计划）
+        try:
+            _act = (S._active_scheme() or "").lower()
+        except Exception:
+            _act = ""
+        _vis = {(p.get("guid") or "").lower() for p in self._plans}
+        if _act and _act not in _vis:
+            _nm = {"8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c": "高性能",
+                   "381b4222-f694-41f0-9685-ff5bb260df2e": "平衡",
+                   "a1841308-3541-4fab-bc81-f71556f20b4a": "节能"}.get(_act, _act)
+            self.lb_hidden_act.setText(
+                "⚠️ 当前生效的是<b>系统隐藏计划</b>「%s」（%s）—— 它不在上面的列表里，"
+                "厂商控制中心常用这种方式管理电源。要切回厂商计划：在列表里选中它，"
+                "点「设为当前计划」。" % (_nm, _act))
+            self.lb_hidden_act.setVisible(True)
+        else:
+            self.lb_hidden_act.setVisible(False)
 
     def _plan_by_guid(self, guid):
         for p in self._plans:
@@ -5818,6 +5633,15 @@ class PowerPage(Page):
         a_cp.triggered.connect(lambda: copy_text(p.get("guid") or ""))
         a_cpn = menu.addAction("复制计划名称")
         a_cpn.triggered.connect(lambda: copy_text(p.get("name") or ""))
+
+    def delete_selected_plan(self):
+        """删除列表里选中的计划（右键菜单之外的显式入口，复用同一套检查）。"""
+        g = picked_key(self.plan_table)
+        p = self._plan_by_guid(g) if g else None
+        if p is None:
+            return info(self, "先选中一个计划",
+                        "在上面的列表里点一行，再点「删除所选」。")
+        self.delete_plan(p)
 
     def delete_plan(self, p):
         if not self.win.admin_mode:
@@ -5951,7 +5775,9 @@ class PowerPage(Page):
             return
         tip = ("该系统模板在多数机器上处于隐藏状态，会先用 Windows 官方模板"
                "复制一份再启用。" if kind == "ultimate"
-               else "会把它设为当前生效的电源计划。")
+               else "会把它设为当前生效的电源计划。"
+                    "\n\n⚠️ 如果你现在用的是厂商控制中心管理的计划，"
+                    "启用后会被切走 —— 想回去就在下方列表选中它，点「设为当前计划」。")
         if not confirm(self, "切换电源计划", "即将启用「%s」。\n\n%s" % (label, tip)):
             return
         if not self.win.admin_mode:
@@ -6542,10 +6368,43 @@ class UwpPanel(Page):
         self._do_remove(sel, prov)
 
     def _do_remove(self, sel, prov):
-        self.win.busy("正在卸载 %d 个应用…" % len(sel))
-        Tasks.run(self, lambda: S.remove_uwp_apps(sel, provisioned=prov),
-                  lambda r: (self.win.idle(), self._remove_done(r))[1],
-                  on_fail=lambda m: (self.win.idle(), warn(self, "卸载失败", m))[1])
+        """逐个卸载（不再一次性丢给 PowerShell）—— 这样才能显示「正在卸载 2/5：xxx」。
+
+        代价是每个应用各起一次 PowerShell（约 2~4 秒），换的是能看到进度与逐条结果；
+        一次批量丢进去虽然快，但整个过程中界面只有一句静态文字，用户会以为卡死。
+        """
+        if not sel:
+            return
+        batch_run(self, [
+            (a["title"], (lambda a=a: self._rm_one(a, prov))) for a in sel
+        ], "卸载", on_done=self._remove_many_done)
+
+    @staticmethod
+    def _rm_one(a, prov):
+        """卸载一个应用；`remove_uwp_apps` 内部已做回读复核，这里只翻译结果。"""
+        r = S.remove_uwp_apps([a], provisioned=prov) or {}
+        if r.get("ok"):
+            return True, ""
+        bits = [(f.get("err") or "")[:80] for f in (r.get("failed") or [])[:1]]
+        bits += ["预置移除失败：" + (f.get("err") or "")[:60]
+                 for f in (r.get("prov_failed") or [])[:1]]
+        if r.get("still"):
+            bits.append("仍在系统里")
+        return False, "；".join(b for b in bits if b) or (r.get("msg") or "未完成")
+
+    def _remove_many_done(self, res):
+        okn = sum(1 for _n, ok, _m in res if ok)
+        fails = [(n, m) for n, ok, m in res if not ok]
+        self.sess_invalidate("uwp")
+        self.refresh()
+        lines = ["已卸载 %d / %d 个" % (okn, len(res))]
+        if fails:
+            lines += ["", "失败 %d 个：" % len(fails)]
+            lines += ["· %s —— %s" % (n, m) for n, m in fails[:8]]
+            if len(fails) > 8:
+                lines.append("… 另有 %d 个" % (len(fails) - 8))
+        (warn(self, "部分卸载失败", "\n".join(lines)) if fails
+         else info(self, "卸载完成", "\n".join(lines)))
 
     def reinstall_all(self):
         """重新安装已注册的应用：全部商店应用重新注册（修复用）。"""
@@ -6568,22 +6427,6 @@ class UwpPanel(Page):
         self.sess_invalidate("uwp")
         self.refresh()
         info(self, r.get("msg") or "完成")
-
-    def _remove_done(self, r):
-        r = r or {}
-        self.sess_invalidate("uwp")
-        self.refresh()                      # 先刷新，再弹提示（模态会阻塞事件循环）
-        lines = [r.get("msg") or ""]
-        for f in (r.get("failed") or [])[:6]:
-            lines.append("· %s：%s" % (f.get("package", "?"), (f.get("err") or "")[:80]))
-        for f in (r.get("prov_failed") or [])[:3]:
-            lines.append("· 预置移除失败：%s（%s）"
-                         % (f.get("package", "?"), (f.get("err") or "")[:60]))
-        body = "\n".join(x for x in lines if x)
-        if r.get("ok"):
-            info(self, "卸载完成", body)
-        else:
-            warn(self, "卸载未全部完成", body)
 
     # ---------- 右键 ----------
     def _app_menu(self, menu, table, row):
@@ -6884,7 +6727,7 @@ class InstallMonitorPanel(Page):
         if not confirm(self, "清理新增项",
                        "将清理这次安装新增的 %d 个文件/目录、%d 个注册表键。\n\n"
                        "文件移入回收站（可还原），注册表删除前导出 .reg 备份到 "
-                       "backup\\uninstall。\n\n⚠️ 请确认这些确实是这次安装带来的 —— "
+                       "WinToolbox_Data\\backup\\registry。\n\n⚠️ 请确认这些确实是这次安装带来的 —— "
                        "勾错的项会连带影响原有程序。"
                        % (len(files), len(regs)), danger=True):
             return
@@ -6945,7 +6788,7 @@ class StartupPage(Page):
         self.s_n = pill("0 项", "")
         b1.addWidget(self.s_n)
         l1.addLayout(b1)
-        self.t1 = make_table(["名称", "发布者", "状态", "位置", "命令"], sortable=True)
+        self.t1 = make_table(["名称", "发布者", "状态", "位置", "命令"], sortable=True, multi=True)
         attach_reveal(self.t1, self._reveal_startup)
         attach_row_menu(self.t1, self._startup_menu, standalone=True)
         l1.addWidget(self.t1, 1)
@@ -6969,7 +6812,7 @@ class StartupPage(Page):
             self.svc_btns.append(b)
             b2.addWidget(b)
         l2.addLayout(b2)
-        self.t2 = make_table(["服务名", "显示名", "状态", "启动类型"], sortable=True)
+        self.t2 = make_table(["服务名", "显示名", "状态", "启动类型"], sortable=True, multi=True)
         attach_reveal(self.t2, self._reveal_service)
         attach_row_menu(self.t2, self._service_menu, standalone=True)
         l2.addWidget(self.t2, 1)
@@ -6993,7 +6836,7 @@ class StartupPage(Page):
             self.task_btns.append(b)
             b3.addWidget(b)
         l3.addLayout(b3)
-        self.t3 = make_table(["任务名", "路径", "状态"], sortable=True)
+        self.t3 = make_table(["任务名", "路径", "状态"], sortable=True, multi=True)
         attach_reveal(self.t3, self._reveal_task)
         l3.addWidget(self.t3, 1)
         self.tabs.addTab(w3, "计划任务")
@@ -7104,56 +6947,113 @@ class StartupPage(Page):
             self.t1.setColumnWidth(c, w)
 
     def startup_switch(self, on):
-        """启用 / 禁用所选启动项（写 StartupApproved 标志，不删条目）。"""
+        """启用 / 禁用**所选**启动项（写 StartupApproved 标志，不删条目）。
+
+        支持多选：Ctrl 点选 / Shift 连选，一次处理一批（之前只处理当前行）。
+        """
         if not self.win.admin_mode:
             return self.win._warn_readonly()
-        idx = picked_key(self.t1)
-        if not isinstance(idx, int) or not (0 <= idx < len(self.startup)):
-            return info(self, "请先选择一个启动项。")
-        x = self.startup[idx]
-        if not x.get("managed"):
-            return info(self, "该项不支持启用/禁用",
-                        "「%s」位于 RunOnce（只运行一次）键下，Windows 不维护它的启停状态。"
-                        "不需要的话请用「移除所选」。" % x["name"])
-        if bool(x.get("enabled")) == bool(on):
-            return info(self, "该项已经是「%s」状态。" % ("启用" if on else "禁用"))
+        idxs = picked_keys(self.t1)
+        if not idxs:
+            return info(self, "请先选择启动项（可按住 Ctrl / Shift 多选）。")
+        picked = [self.startup[i] for i in idxs if 0 <= i < len(self.startup)]
         act = "启用" if on else "禁用"
-        tip = ("它会恢复随系统启动。" if on else
-               "它仍会留在列表里（显示「已禁用」），随时可以再启用，不会删除任何东西。")
-        if not confirm(self, "%s启动项" % act, "确定%s「%s」？\n\n%s" % (act, x["name"], tip)):
+        # 分三类：RunOnce 不支持启停 / 已经是目标状态 / 真正要动的
+        bad = [x for x in picked if not x.get("managed")]
+        todo = [x for x in picked
+                if x.get("managed") and bool(x.get("enabled")) != bool(on)]
+        same = len(picked) - len(bad) - len(todo)
+        if not todo:
+            return info(self, "没有需要%s的项。" % act,
+                        "· 已经是「%s」：%d 项\n· 位于 RunOnce（不支持启停）：%d 项"
+                        % (act, same, len(bad)))
+        tip = ("它们会恢复随系统启动。" if on else
+               "它们仍会留在列表里（显示「已禁用」），随时可以再启用，不会删除任何东西。")
+        names = "\n".join("· " + x["name"] for x in todo[:12])
+        more = ("\n… 另有 %d 项" % (len(todo) - 12)) if len(todo) > 12 else ""
+        extra = ""
+        if same:
+            extra += "\n（%d 项已经是「%s」，会跳过）" % (same, act)
+        if bad:
+            extra += "\n（%d 项在 RunOnce，不支持启停，会跳过）" % len(bad)
+        if not confirm(self, "%s %d 个启动项" % (act, len(todo)),
+                       "将%s以下 %d 项：\n\n%s%s\n\n%s%s"
+                       % (act, len(todo), names, more, tip, extra)):
             return
-        self.win.busy("正在%s…" % act)
-        Tasks.run(self, lambda: S.set_startup_enabled(
-                      x["hive"], x["path"], x["name"], x.get("folder", False), on),
-                  lambda r: (self.win.idle(), self._after_switch(r, act))[1],
-                  on_fail=lambda m: (self.win.idle(), warn(self, "%s失败" % act, m))[1])
+        def _mk(x):
+            def fn():
+                r = S.set_startup_enabled(x["hive"], x["path"], x["name"],
+                                          x.get("folder", False), on)
+                if isinstance(r, dict):       # 这个接口返回 dict，不是 (ok, msg)
+                    return bool(r.get("ok")), r.get("msg") or ""
+                return bool(r), ""
+            return fn
 
-    def _after_switch(self, r, act):
-        r = r or {}
-        self.reload()                 # 先启动刷新，再弹提示（模态框会阻塞事件循环）
-        if r.get("ok"):
-            info(self, "已%s" % act, r.get("msg") or "")
-        else:
-            warn(self, "%s失败" % act, r.get("msg") or "操作未完成。")
+        batch_run(self, [(x["name"], _mk(x)) for x in todo], act,
+                  on_done=lambda res: self._after_switch_many(res, act))
+
+    def _after_switch_many(self, res, act):
+        """批量启停后的汇总：先刷新列表，再一次性报成功/失败（模态框会挡事件循环）。"""
+        self.reload()
+        okn = sum(1 for _n, ok, _m in res if ok)
+        fails = [(n, m) for n, ok, m in res if not ok]
+        lines = ["成功 %d / %d 项" % (okn, len(res))]
+        if fails:
+            lines += ["", "失败 %d 项：" % len(fails)]
+            lines += ["· %s —— %s" % (n, m) for n, m in fails[:8]]
+            if len(fails) > 8:
+                lines.append("… 另有 %d 项" % (len(fails) - 8))
+        (warn(self, "部分%s失败" % act, "\n".join(lines)) if fails
+         else info(self, "已%s %d 项" % (act, okn), "\n".join(lines)))
 
     def remove_startup(self):
-        """彻底删除自启动条目（仅注册表项；文件夹项请手动处理）。"""
+        """彻底删除自启动条目（仅注册表项；启动文件夹的项请手动处理）。
+
+        支持多选。删除**不可逆**，所以列清单 + danger 确认。
+        """
         if not self.win.admin_mode:
             return self.win._warn_readonly()
-        idx = picked_key(self.t1)
-        if not isinstance(idx, int) or not (0 <= idx < len(self.startup)):
-            return info(self, "请先选择一个启动项。")
-        x = self.startup[idx]
-        if x.get("folder"):
+        idxs = picked_keys(self.t1)
+        if not idxs:
+            return info(self, "请先选择启动项（可按住 Ctrl / Shift 多选）。")
+        picked = [self.startup[i] for i in idxs if 0 <= i < len(self.startup)]
+        folder = [x for x in picked if x.get("folder")]
+        todo = [x for x in picked if not x.get("folder")]
+        if not todo:
             return info(self, "启动文件夹中的项请手动处理",
-                        "它位于：\n%s\n\n只想关掉自启的话，用右键「禁用」更安全。" % x.get("path"))
-        if not confirm(self, "移除启动项",
-                       "删除 %s 的自启动注册表项？\n\n"
-                       "删除后该项不再出现在列表里。若只是想关掉自启，"
-                       "请改用「禁用所选」（条目会保留）。" % x["name"], danger=True):
+                        "它们位于：\n%s\n\n只想关掉自启的话，用「禁用所选」更安全。"
+                        % "\n".join(x.get("path") or "" for x in folder[:5]))
+        names = "\n".join("· " + x["name"] for x in todo[:12])
+        more = ("\n… 另有 %d 项" % (len(todo) - 12)) if len(todo) > 12 else ""
+        extra = ("\n（%d 项在启动文件夹里，不支持移除，会跳过）" % len(folder)) if folder else ""
+        if not confirm(self, "移除 %d 个启动项" % len(todo),
+                       "删除以下 %d 项的自启动注册表项？\n\n%s%s\n\n"
+                       "删除后它们不再出现在列表里（**不可撤销**）。"
+                       "若只是想关掉自启，请改用「禁用所选」（条目会保留）。%s"
+                       % (len(todo), names, more, extra), danger=True):
             return
-        Tasks.run(self, lambda: S.reg_delete(x["hive"] + "\\" + x["path"], x["name"]),
-                  lambda r: (self.reload(), info(self, "已移除", x["name"]))[0])
+
+        def _mk(x):
+            def fn():
+                r = S.reg_delete(x["hive"] + "\\" + x["path"], x["name"])
+                if isinstance(r, dict):
+                    return bool(r.get("ok")), r.get("msg") or ""
+                return bool(r), ""
+            return fn
+
+        batch_run(self, [(x["name"], _mk(x)) for x in todo], "移除",
+                  on_done=self._after_remove_many)
+
+    def _after_remove_many(self, res):
+        self.reload()
+        okn = sum(1 for _n, ok, _m in res if ok)
+        fails = [(n, m) for n, ok, m in res if not ok]
+        lines = ["已移除 %d / %d 项" % (okn, len(res))]
+        if fails:
+            lines += ["", "失败 %d 项：" % len(fails)]
+            lines += ["· %s —— %s" % (n, m) for n, m in fails[:8]]
+        (warn(self, "部分移除失败", "\n".join(lines)) if fails
+         else info(self, "已移除 %d 项" % okn, "\n".join(lines)))
 
     def _startup_menu(self, menu, table, row):
         """启动项右键菜单（对齐任务管理器）：启用/禁用 · 打开位置 · 定位服务/注册表 · 搜索 · 属性。"""
@@ -7255,25 +7155,51 @@ class StartupPage(Page):
         return (s.get("exe") or "") if s else ""
 
     def svc(self, action, name=None):
+        """服务启/停/禁用。给了 `name` 就只处理它（右键菜单），否则处理**所有选中行**。"""
         if not self.win.admin_mode:
             return self.win._warn_readonly()
-        name = name or picked_key(self.t2)   # 排序后行号会变，服务名存在单元格里
-        if not name:
-            return info(self, "请先选择一个服务。")
-        if action == "disable" and not confirm(self, "禁用服务",
-                                               "确定禁用 %s？可能影响依赖它的功能。" % name,
-                                               danger=True):
+        names = [name] if name else picked_keys(self.t2)   # 排序后行号会变，靠 UserRole
+        names = [n for n in (names or []) if n]
+        if not names:
+            return info(self, "请先选择服务（可按住 Ctrl / Shift 多选）。")
+        act = {"start": "启动", "stop": "停止", "disable": "禁用",
+               "enable": "启用", "manual": "改手动"}.get(action, "操作")
+        # 核心服务禁用**立刻**让系统不可用（桌面起不来；本工具自己也依赖 WMI 与事件日志）
+        # → 直接拦掉。批量禁用最怕误伤这一类，宁可少做也不能把机器搞砖。
+        skipped = []
+        if action == "disable":
+            crit = getattr(S, "CRITICAL_SERVICES", frozenset())
+            skipped = [n for n in names if n.lower() in crit]
+            names = [n for n in names if n.lower() not in crit]
+            if not names:
+                return info(self, "这些都是核心服务，不能禁用",
+                            "禁用后会立刻导致系统不可用（桌面起不来、"
+                            "本工具依赖的 WMI / 事件日志也会停）：\n\n%s"
+                            % "\n".join("· " + c for c in skipped))
+        if action == "disable" and not confirm(
+                self, "禁用 %d 个服务" % len(names),
+                "确定禁用以下服务？可能影响依赖它们的功能。\n\n%s%s%s"
+                % ("\n".join("· " + n for n in names[:12]),
+                   ("\n… 另有 %d 个" % (len(names) - 12)) if len(names) > 12 else "",
+                   ("\n\n（%d 个核心服务已自动跳过：%s）"
+                    % (len(skipped), "、".join(skipped[:6]))) if skipped else ""),
+                danger=True):
             return
+        batch_run(self, [(n, (lambda n=n: S.set_service(n, action))) for n in names],
+                  act, on_done=lambda res: self._after_svc_many(res, act))
 
-        def done(res):
-            ok, note = res
-            self.reload()
-            if not ok:
-                warn(self, note or "操作失败")
-        self.win.busy("正在操作服务…")
-        Tasks.run(self, lambda: S.set_service(name, action),
-                  lambda res: (self.win.idle(), done(res))[1],
-                  on_fail=lambda m: (self.win.idle(), warn(self, m))[1])
+    def _after_svc_many(self, res, act):
+        self.reload()
+        okn = sum(1 for _n, ok, _m in res if ok)
+        fails = [(n, m) for n, ok, m in res if not ok]
+        lines = ["成功 %d / %d 项" % (okn, len(res))]
+        if fails:
+            lines += ["", "失败 %d 项：" % len(fails)]
+            lines += ["· %s —— %s" % (n, m) for n, m in fails[:8]]
+            if len(fails) > 8:
+                lines.append("… 另有 %d 项" % (len(fails) - 8))
+        (warn(self, "部分%s失败" % act, "\n".join(lines)) if fails
+         else info(self, "已%s %d 项" % (act, okn), "\n".join(lines)))
 
     # ==================== 计划任务 ====================
     def _got_tasks(self, lst):
@@ -7311,30 +7237,38 @@ class StartupPage(Page):
         return ""
 
     def task(self, action):
-        """启用 / 禁用计划任务。"""
+        """启用 / 禁用**所选**计划任务（支持 Ctrl / Shift 多选）。"""
         if not self.win.admin_mode:
             return self.win._warn_readonly()
-        full = picked_key(self.t3)          # 排序后行号会变，全路径存在单元格里
-        if not full:
-            return info(self, "请先选择一个计划任务。")
+        fulls = [f for f in picked_keys(self.t3) if f]   # 排序后行号会变，全路径在 UserRole
+        if not fulls:
+            return info(self, "请先选择计划任务（可按住 Ctrl / Shift 多选）。")
+        act = "启用" if action == "enable" else "禁用"
         if action == "disable" and not confirm(
-                self, "禁用计划任务",
-                "确定禁用？\n\n%s\n\n依赖它的功能（系统更新、驱动检查、备份等）"
-                "将不再自动运行；随时可在本页重新启用。" % full, danger=True):
+                self, "禁用 %d 个计划任务" % len(fulls),
+                "确定禁用以下任务？依赖它们的功能（系统更新、驱动检查、备份等）"
+                "将不再自动运行；随时可在本页重新启用。\n\n%s%s"
+                % ("\n".join("· " + f.rsplit("\\", 1)[-1] for f in fulls[:12]),
+                   ("\n… 另有 %d 个" % (len(fulls) - 12)) if len(fulls) > 12 else ""),
+                danger=True):
             return
-        self.win.busy("正在操作计划任务…")
-        def _on_task(res):
-            self.win.idle()
-            self.reload()
-            # `set_task` 内部已做**回读复核**，返回的 msg 是实测结果而不是
-            # 「命令返回成功」—— 直接转述它，别自己编一句「已提交」。
-            ok, msg = res[0], (res[1] or "")
-            if ok:
-                info(self, msg or "操作完成")
-            else:
-                warn(self, msg or "操作失败")
-        Tasks.run(self, lambda: S.set_task(full, action == "enable"), _on_task,
-                  on_fail=lambda m: (self.win.idle(), warn(self, m))[1])
+        batch_run(self, [(f.rsplit("\\", 1)[-1] or f,
+                          (lambda f=f: S.set_task(f, action == "enable")))
+                         for f in fulls],
+                  act, on_done=lambda res: self._after_task_many(res, act))
+
+    def _after_task_many(self, res, act):
+        self.reload()
+        okn = sum(1 for _n, ok, _m in res if ok)
+        fails = [(n, m) for n, ok, m in res if not ok]
+        lines = ["成功 %d / %d 项" % (okn, len(res))]
+        if fails:
+            lines += ["", "失败 %d 项：" % len(fails)]
+            lines += ["· %s —— %s" % (n, m) for n, m in fails[:8]]
+            if len(fails) > 8:
+                lines.append("… 另有 %d 项" % (len(fails) - 8))
+        (warn(self, "部分%s失败" % act, "\n".join(lines)) if fails
+         else info(self, "已%s %d 项" % (act, okn), "\n".join(lines)))
 
 
 # ==========================================================================
@@ -8597,15 +8531,15 @@ class DiskToolsPage(Page):
             if not drive:
                 return info(self, "请先选择要查找的磁盘。")
             roots = [drive]
-        self.win.busy("正在整盘查找重复文件（可能要几分钟）…" if mode == "drive"
-                      else "正在查找重复文件（文件多时需几十秒）…")
+        _stop = running(self, "正在整盘查找重复文件（可能要几分钟）" if mode == "drive"
+                        else "正在查找重复文件")
         self.tb_dup.setRowCount(0)
         self.dup_rows = []
         min_size = self.cb_dup_size.currentData()
         deep = self.ck_dup_hash.isChecked()
 
         def done(groups):
-            self.win.idle()
+            _stop()
             self.dup_rows = []
             t = self.tb_dup
             t.blockSignals(True)
@@ -8665,7 +8599,8 @@ class DiskToolsPage(Page):
         Tasks.run(self, lambda: S.duplicate_files_scan(
             roots=roots, min_size=min_size, deep=deep,
             should_stop=self.ctl_dup.stop_flag),
-                  done, ctl=self.ctl_dup, on_fail=lambda m: (self.win.idle(), warn(self, "扫描失败", m))[1])
+                  done, ctl=self.ctl_dup,
+                  on_fail=lambda m: (_stop(), warn(self, "扫描失败", m))[1])
 
     def _dup_sel(self):
         n = 0
@@ -9827,7 +9762,8 @@ class RegistryToolsPage(Page):
         v.addLayout(bar)
         v.addWidget(notice(
             "禁用<b>不是删除</b>：整棵子树会先搬到 <code>HKCU\\Software\\WinToolbox\\"
-            "DisabledContextMenu</code> 备份区并记录到 <code>backup\\context_menu.json</code>，"
+            "DisabledContextMenu</code> 备份区并记录到 <code>WinToolbox_Data\\backup\\"
+            "context_menu\\context_menu.json</code>，"
             "随时可在下面「已禁用」区一键还原。<br>"
             "系统自带项默认不显示 —— 禁用它们没有意义。", "info"))
         f, box = card("已启用的右键菜单项")
@@ -10434,6 +10370,32 @@ class SysToolsPage(Page):
                             "Authenticode 校验：「签名无效」说明文件在签名后被改动过。",
                             "info"))
         self.tabs.addTab(w4, "文件校验")
+
+        # ---------- 页签 4：驱动包（只读） ----------
+        w5 = QWidget(); v5 = QVBoxLayout(w5)
+        v5.setContentsMargins(0, 10, 0, 0); v5.setSpacing(10)
+        r5 = QHBoxLayout(); r5.setSpacing(8)
+        self.btn_drv_scan = btn("扫描驱动包", "Primary", on_click=self.scan_drv)
+        r5.addWidget(self.btn_drv_scan)
+        self.cb_drv_cls = QComboBox()
+        self.cb_drv_cls.addItem("全部类名", "")
+        self.cb_drv_cls.currentIndexChanged.connect(lambda *_: self._fill_drv())
+        r5.addWidget(self.cb_drv_cls)
+        r5.addStretch(1)
+        self.drv_n = QLabel("")
+        self.drv_n.setObjectName("Muted3")
+        r5.addWidget(self.drv_n)
+        v5.addLayout(r5)
+        self.tb_drv = make_table(
+            ["发布名称", "原始名称", "提供程序", "类名", "版本", "签名者"],
+            sortable=True)
+        v5.addWidget(self.tb_drv, 1)
+        v5.addWidget(notice(
+            "本页<b>只读</b>：`pnputil /delete-driver` 删到正在用的显卡 / 存储驱动会直接黑屏"
+            "或进不去系统，而收益只是清掉几个用不上的 <code>oemXX.inf</code>。"
+            "要卸载驱动请走<b>设备管理器</b>。", "warn"))
+        self.tabs.addTab(w5, "驱动包")
+        self._drv = []
         self._loaded = set()
         self._fv_files = []
         self._on_tab()
@@ -10453,7 +10415,56 @@ class SysToolsPage(Page):
         elif i == 1 and 1 not in loaded:
             loaded.add(1)
             self.scan_ext()
+        elif i == 3 and 3 not in loaded:
+            loaded.add(3)
+            self.scan_drv()        # pnputil 1~2 秒，首次切到就扫，不用用户再点一次
         # 页签 2 = 文件校验：文件由用户自己添加，没有「扫描」这回事，不用懒加载
+
+    # ---------- 驱动包（只读） ----------
+    def scan_drv(self):
+        """枚举已安装驱动包（`pnputil /enum-drivers`，只读）。"""
+        self.drv_n.setText("正在枚举…")
+        self.win.busy("正在枚举驱动包…")
+
+        def work():
+            from services import drivers as D
+            return D.enum_drivers()
+
+        def done(items):
+            self.win.idle()
+            self._drv = items or []
+            if not self._drv:
+                # 说清为什么空 —— 别让人以为"本机没装驱动"
+                self.drv_n.setText("读取失败（pnputil 无输出）")
+                return
+            from services import drivers as D
+            self.cb_drv_cls.blockSignals(True)
+            self.cb_drv_cls.clear()
+            self.cb_drv_cls.addItem("全部类名", "")
+            for c, n in D.driver_summary(self._drv):
+                self.cb_drv_cls.addItem("%s（%d）" % (c, n), c)
+            self.cb_drv_cls.blockSignals(False)
+            self._fill_drv()
+
+        Tasks.run(self, work, done,
+                  on_fail=lambda m: (self.win.idle(), warn(self, "读取驱动包失败", m))[1])
+
+    def _fill_drv(self):
+        rows = getattr(self, "_drv", []) or []
+        want = (self.cb_drv_cls.currentData() or "") if hasattr(self, "cb_drv_cls") else ""
+        if want:
+            rows = [x for x in rows if (x.get("class_name") or "未知") == want]
+        fill_table(self.tb_drv, [[x.get("published") or "", x.get("original") or "",
+                                   x.get("provider") or "", x.get("class_name") or "",
+                                   x.get("version") or "", x.get("signer") or ""]
+                                 for x in rows])
+        self.tb_drv.setColumnWidth(0, 110)
+        self.tb_drv.setColumnWidth(1, 250)
+        self.tb_drv.setColumnWidth(2, 150)
+        self.tb_drv.setColumnWidth(3, 110)
+        self.tb_drv.setColumnWidth(4, 150)
+        total = len(getattr(self, "_drv", []) or [])
+        self.drv_n.setText("%d / %d 个" % (len(rows), total))
 
     # ---------- 程序组件 ----------
     def _reload_tab(self):
@@ -10946,6 +10957,7 @@ class SettingsPage(Page):
         hb_bk = QHBoxLayout()
         hb_bk.addWidget(btn("刷新列表", "Primary", on_click=self.load_backups))
         hb_bk.addWidget(btn("打开 backup 目录", on_click=self.open_backup_dir))
+        hb_bk.addWidget(btn("显示器残留实例", on_click=self.show_monitor_ghosts))
         hb_bk.addStretch(1)
         self.pill_bk = pill("—", self.win)
         hb_bk.addWidget(self.pill_bk)
@@ -11092,10 +11104,30 @@ class SettingsPage(Page):
         root.addWidget(f4)
 
         f3, v3 = card("关于")
+        # 系统报告：把只读探测结果导出成能发出去的文件（HTML 可打印成 PDF）
+        hb_rep = QHBoxLayout()
+        hb_rep.addWidget(btn("导出系统报告（HTML）",
+                             on_click=lambda: self.export_report("html")))
+        hb_rep.addWidget(btn("导出 Markdown",
+                             on_click=lambda: self.export_report("md")))
+        hb_rep.addWidget(btn("打开报告目录", on_click=self.open_reports_dir))
+        hb_rep.addStretch(1)
+        v3.addLayout(hb_rep)
+        # 命令行能力没有入口就没人知道 —— 这里给一行提示（详情见 --help）
+        _cli_tip = QLabel("命令行：`WinToolbox.exe --report [路径]` 导报告 · "
+                          "`--report-md` 出 Markdown · `--help` 看全部参数"
+                          "（不开窗口、不弹 UAC）")
+        _cli_tip.setObjectName("Muted3")
+        _cli_tip.setWordWrap(True)
+        _cli_tip.setTextFormat(Qt.PlainText)      # 反引号按原样显示，不当 HTML 吃
+        v3.addWidget(_cli_tip)
         rows = [("软件名称", APP_NAME), ("版本", "v%s" % APP_VER),
                 ("作者", "by：%s" % AUTHOR),
                 ("权限", "管理员 ✓" if IS_ADMIN else "普通（功能受限）"),
-                ("数据目录", S.APP_DIR),
+                ("数据目录", S.DATA_ROOT),
+                ("目录分类", "config 配置 · backup 备份（registry 注册表 / "
+                             "profile 档案 / context_menu 右键菜单 / gpu 显卡）· "
+                             "state 状态 · log 日志"),
                 ("功能来源", "参考同类工具的功能思路，全部重新实现，"
                              "未复用任何第三方代码")]
         g = QGridLayout(); g.setSpacing(8)
@@ -11118,6 +11150,7 @@ class SettingsPage(Page):
         hb.addWidget(btn("检查更新", on_click=self.on_check_update_now))
         hb.addWidget(btn("打开 GitHub 项目主页", "Primary",
                          on_click=lambda: self.open_github()))
+        hb.addWidget(btn("打开数据目录", on_click=self.open_data_dir))
         hb.addStretch(1)
         v3.addLayout(g)
         v3.addLayout(hb)
@@ -11330,9 +11363,87 @@ class SettingsPage(Page):
         Tasks.run(self, lambda: [S.reg_backup_restore(p) for p in paths], done,
                   on_fail=lambda m: (self.win.idle(), warn(self, "还原失败", m))[1])
 
+    def export_report(self, kind="html"):
+        """导出系统报告（**只读**探测，不写注册表、不停服务、不删文件）。"""
+        try:
+            from services import report as R
+        except Exception as e:
+            return warn(self, "无法加载报告模块", "%s: %s" % (type(e).__name__, e))
+        ext = ".md" if kind == "md" else ".html"
+        default = os.path.join(S.DATA_ROOT, "reports",
+                               "系统报告_%s%s" % (time.strftime("%Y%m%d_%H%M%S"), ext))
+        fn, _sel = QFileDialog.getSaveFileName(
+            self, "导出系统报告", default,
+            "Markdown (*.md)" if kind == "md" else "HTML (*.html)")
+        if not fn:
+            return
+        self.win.busy("正在收集系统信息…")
+
+        def work():
+            d = R.report_data()
+            text = R.report_md(d) if kind == "md" else R.report_html(d)
+            with open(fn, "w", encoding="utf-8") as f:
+                f.write(text)
+            return fn
+
+        def done(p):
+            self.win.idle()
+            # 导出完直接给「打开」选项 —— 省掉用户去资源管理器里找那一步
+            if confirm(self, "已导出",
+                       "%s\n\nHTML 可直接双击打开，也能用浏览器「打印 → 存为 PDF」。\n"
+                       "现在打开？" % p):
+                try:
+                    os.startfile(p)
+                except OSError as e:
+                    warn(self, "打不开这个文件", str(e))
+
+        Tasks.run(self, work, done,
+                  on_fail=lambda m: (self.win.idle(), warn(self, "导出失败", m))[1])
+
+    def open_reports_dir(self):
+        """打开报告目录（没有就先建）。"""
+        d = os.path.join(S.DATA_ROOT, "reports")
+        try:
+            os.makedirs(d, exist_ok=True)
+            os.startfile(d)
+        except OSError as e:
+            warn(self, "打开失败：%s" % e)
+
+    def show_monitor_ghosts(self):
+        """列出 Enum\\DISPLAY 下的伪容器残留实例（只读），并给出正确的清理途径。
+
+        ⚠️ **故意不提供删除**：`Enum` 树由 SYSTEM 拥有，Administrators 连
+        `DELETE` / `WRITE_DAC` 都拿不到（实测 err5），要删必须先改 ACL 拿所有权
+        —— 改坏了会让显示枚举异常，风险远大于收益。设备管理器才是正确途径。
+        """
+        ghosts = S.monitor_ghosts()
+        if not ghosts:
+            return info(self, "没有发现历史残留的显示设备实例 —— 系统里很干净。")
+        lines = ["· %s（%s 英寸）  %s\\%s"
+                 % (g["name"], g["inch"] or "?", g["branch"], g["instance"])
+                 for g in ghosts[:8]]
+        more = "" if len(ghosts) <= 8 else "\n… 另有 %d 条" % (len(ghosts) - 8)
+        info(self,
+             "发现 %d 个历史残留的显示设备实例（ContainerID 全零 = Windows 已不再使用；"
+             "本工具的显示器信息里也已经剔除，所以你看不到它们）：\n\n%s%s\n\n"
+             "本工具**不替你删**：Enum 树归 SYSTEM 所有，管理员连删除权限都拿不到，"
+             "必须先改 ACL 拿所有权 —— 改坏了会导致显示枚举异常，不值得。\n\n"
+             "正确做法（一次性清干净）：\n"
+             "① Win+X →「设备管理器」→ 菜单「查看」→ 勾选「显示隐藏的设备」\n"
+             "② 展开「监视器」，灰色/半透明的图标就是残留 → 右键「卸载设备」\n"
+             "③ 卸载完重启一次即可"
+             % (len(ghosts), "\n".join(lines), more))
+
     def open_backup_dir(self):
         try:
             os.startfile(S.BACKUP)                   # noqa: 打开资源管理器
+        except OSError as e:
+            warn(self, "打开失败：%s" % e)
+
+    def open_data_dir(self):
+        """打开统一数据目录（1.5 起：配置 / 备份 / 状态 / 日志全在里面）。"""
+        try:
+            os.startfile(S.DATA_ROOT)                # noqa: 打开资源管理器
         except OSError as e:
             warn(self, "打开失败：%s" % e)
 
@@ -11713,6 +11824,22 @@ class MainWindow(FramelessWindow):
     # ⚠️ 但它们**必须留在 NAV 里**：stack 的下标与 NAV 下标一一对应
     # （侧栏按钮 id → stack 页），`goto(key)` 也是按 NAV 找目标页的。
     # 所以做法是「保留在 NAV、建侧栏按钮时跳过」，而不是从 NAV 删掉。
+    # 侧栏分组标题：只在「该组第一项」前插一个小标题（不占按钮位、不进 QButtonGroup，
+    # 所以 NAV 下标与 stack 对齐、`len(group.buttons()) == NAV - HIDDEN` 都不受影响）。
+    # 目的：13 项平铺已经没有层级感，扫一眼看不出「这页属于哪类」。
+    # 注意：**必须按 NAV 的真实顺序**给组名，否则同一个标题会重复出现
+    # （内存与性能排在软件/启动之后，若也归「硬件」就会第二次出现「硬件」）。
+    NAV_GROUPS = {
+        "overview": "",            # 概览单独置顶，不加标题
+        "optimize": "优化",
+        "cputune": "硬件", "power": "硬件", "gpu": "硬件",
+        "software": "软件", "startup": "软件",
+        "performance": "性能",
+        "network": "网络", "dns": "网络",
+        "tools": "工具", "hub": "工具",
+        "settings": "",            # 设置单独置底
+    }
+
     HIDDEN_NAV = ("cleanup", "regtool", "systool", "policies")
     HUB_KEY = "hub"
     # 从隐藏页进去时侧栏高亮停在哪（否则会出现「没有任何一项高亮」的空状态）
@@ -11739,7 +11866,27 @@ class MainWindow(FramelessWindow):
         sg = QApplication.primaryScreen().availableGeometry()
         self._base_w = min(self._base_w_for(sg.width()), int(sg.width() * 0.86))
         self._base_h = min(self._base_h_for(sg.height()), int(sg.height() * 0.88))
-        self.resize(self._base_w, self._base_h)
+        # 优先用上次退出时的尺寸与位置（`_quit_now` 里存的）。⚠️ 位置必须落在**某个**
+        # 屏幕内 —— 换外接屏 / 改分辨率之后，旧坐标可能整块在画面外，恢复过去就找不着窗口。
+        _win = _st.get("window") or {}
+        try:
+            _w = int(_win.get("w") or 0)
+            _h = int(_win.get("h") or 0)
+            _x = int(_win.get("x") or 0)
+            _y = int(_win.get("y") or 0)
+        except (TypeError, ValueError):
+            _w = _h = _x = _y = 0
+        _restored = False
+        if _w >= 760 and _h >= 540:
+            self._base_w, self._base_h = _w, _h
+            self.resize(_w, _h)
+            _rect = QRect(_x, _y, _w, _h)
+            if any(_rect.intersects(s.availableGeometry())
+                   for s in QApplication.screens()):
+                self.move(_x, _y)
+            _restored = True
+        if not _restored:
+            self.resize(self._base_w, self._base_h)
         self.setMinimumSize(min(760, self._base_w), min(540, self._base_h))
         self.setWindowIcon(self._make_icon())
         self.settings = _st
@@ -11747,6 +11894,12 @@ class MainWindow(FramelessWindow):
         self._mon_paused = None   # None=未判定；窗口不可见时 True（后台监测已停）
         self._is_max = False
         self._init_tray()
+        # 快捷键：F5 = 真重读当前页（on_refresh → reload，不回放缓存）；
+        # Ctrl+F = 聚焦本页第一个可见搜索框；Esc = 二级页返回大类（其它页不抢 Esc，
+        # 免得和对话框 / 编辑框的 Esc 语义打架）
+        QShortcut(QKeySequence("F5"), self, activated=self.on_refresh)
+        QShortcut(QKeySequence("Ctrl+F"), self, activated=self._focus_search)
+        QShortcut(QKeySequence("Esc"), self, activated=self._esc_back)
 
         # 外壳（圆角卡片）
         shell = QFrame()
@@ -11820,8 +11973,17 @@ class MainWindow(FramelessWindow):
         self.stack = QStackedWidget()
         self.pages = {}
         self.scrolls = {}
+        self._page_cls = {}
+        _prev_g = None
         for i, (key, name, cls) in enumerate(self.NAV):
             if key not in self.HIDDEN_NAV:
+                # 分组标题只在组内首项前插一次；空标题的组（概览 / 设置）不插
+                _g = self.NAV_GROUPS.get(key) or ""
+                if _g and _g != _prev_g:
+                    _gl = QLabel(_g)
+                    _gl.setObjectName("NavGroup")
+                    nv.addWidget(_gl)
+                _prev_g = _g
                 b = QPushButton(name)
                 b.setObjectName("NavItem")
                 b.setCheckable(True)
@@ -11829,8 +11991,12 @@ class MainWindow(FramelessWindow):
                 # 按钮 id = NAV 下标（跳过隐藏项后 id 不连续，QButtonGroup 允许）
                 self.group.addButton(b, i)
                 nv.addWidget(b)
-            page = cls(self)
-            self.pages[key] = page
+            # ⚠️ **懒建**：17 个页面全在构造里 `cls(self)` 要 1.35s —— 这是启动 3s
+            # 的元凶（窗口要等所有页面的控件都建完才出现）。这里只占一个空滚动区、
+            # 记下类名，`goto()` 第一次切到该页时才实例化。
+            # `pages` 因此只含"进过的页"：`notify_changed` / `_quit_now` / 其它遍历
+            # 天然只作用于已加载页 —— 正是想要的语义（没打开过的页没有状态要刷/要存）。
+            self._page_cls[key] = cls
             # 每个页面套滚动区：窗口变小时内容保持自然尺寸，超出部分滚动，
             # 避免布局把标签压到 0 高度导致文字消失（窗口缩放适配的关键）
             sa = QScrollArea()
@@ -11841,7 +12007,6 @@ class MainWindow(FramelessWindow):
             # 关键：viewport 也要吃 QSS 背景，否则露出 Qt 默认浅灰
             sa.viewport().setObjectName("PageViewport")
             sa.viewport().setAttribute(Qt.WA_StyledBackground, True)
-            sa.setWidget(page)
             self.scrolls[key] = sa
             self.stack.addWidget(sa)
         nv.addStretch(1)
@@ -11864,6 +12029,15 @@ class MainWindow(FramelessWindow):
         tv.addWidget(self.btn_back_page)
         self.title_lb = QLabel("概览"); self.title_lb.setObjectName("PageTitle")
         tv.addWidget(self.title_lb); tv.addStretch(1)
+        # 全局操作进度条：卸载器 / 长扫描这类**给不出百分比**的外部过程，用不定模式
+        # （range 0,0，色块来回滚动）表示"真的在跑"；配合 spinner 里的秒数一起看。
+        # 只有静态文字时，用户会以为卡死 —— 这是本次反馈的核心。
+        self.pb_busy = QProgressBar()
+        self.pb_busy.setRange(0, 0)
+        self.pb_busy.setTextVisible(False)
+        self.pb_busy.setFixedSize(96, 6)
+        self.pb_busy.setVisible(False)
+        tv.addWidget(self.pb_busy)
         self.spinner = QLabel(""); self.spinner.setObjectName("Muted")
         tv.addWidget(self.spinner)
         self.pill_admin = pill("—", "")
@@ -11877,7 +12051,11 @@ class MainWindow(FramelessWindow):
 
         self._admin_label()
         self._apply_qss()
-        self.goto("overview")   # 每次打开都从概览页开始，不再恢复上次的页面
+        # 每次打开都从概览页开始（不恢复上次的页面）。
+        # ⚠️ 但别在 __init__ 里同步 goto：概览页的雷达图/仪表/sparkline 是重控件，
+        # 构建要 ~1.5s，全压在构造里 = 窗口 3 秒后才出现（实测 3.07s）。
+        # 放到事件循环第一拍 —— 窗口先出来，内容随后填上。
+        QTimer.singleShot(0, lambda: self.goto("overview"))
         # 预热系统信息（首次要起一次 PowerShell，约 1.8s）：进概览页时立刻有内容
         Tasks.run(self, S.sys_basic, lambda *_: None,
                   on_fail=lambda *_: None)  # 刻意静默：预热，结果本就丢弃
@@ -12219,6 +12397,10 @@ class MainWindow(FramelessWindow):
                     self.btn_back_page.setVisible(False)
                 break
         page = self.pages.get(key)
+        if page is None and key in self._page_cls:
+            page = self._page_cls[key](self)      # 懒建：首次进入才实例化
+            self.pages[key] = page
+            self.scrolls[key].setWidget(page)
         if page:
             def _show():
                 page.first_show()
@@ -12234,6 +12416,23 @@ class MainWindow(FramelessWindow):
         page = self.pages.get(self.NAV[self.stack.currentIndex()][0])
         if page:
             page.reload()          # 手动刷新 = 丢掉会话缓存，真的重读一遍
+
+    def _focus_search(self):
+        """Ctrl+F：聚焦当前页第一个可见的搜索框（没有就什么都不做）。"""
+        page = self.pages.get(self.NAV[self.stack.currentIndex()][0])
+        if page is None:
+            return
+        for le in page.findChildren(QLineEdit):
+            if le.isVisible() and le.isEnabled():
+                le.setFocus()
+                le.selectAll()
+                return
+
+    def _esc_back(self):
+        """Esc：从二级页返回所属大类。其它页不处理。"""
+        key = self.NAV[self.stack.currentIndex()][0]
+        if key in self.HUB_OF:
+            self.go_back()
 
     def notify_changed(self, *keys):
         """某页做了写操作后，让受影响的大类丢缓存重读系统状态。
@@ -12255,9 +12454,17 @@ class MainWindow(FramelessWindow):
 
     def busy(self, msg="处理中…"):
         self.spinner.setText("⏳ " + msg)
+        try:
+            self.pb_busy.setVisible(True)
+        except (AttributeError, RuntimeError):
+            pass            # 构造途中就被调用时控件还没建好
 
     def idle(self):
         self.spinner.setText("")
+        try:
+            self.pb_busy.setVisible(False)
+        except (AttributeError, RuntimeError):
+            pass
 
     # ---------- 退出时自动保存 / 最小化到托盘 ----------
     def changeEvent(self, e):
@@ -12412,7 +12619,12 @@ class MainWindow(FramelessWindow):
                 if hasattr(page, "on_exit"):
                     page.on_exit()
             self.settings.pop("last_page", None)   # 打开固定显示概览页
-            self.settings["window"] = {"w": self.width(), "h": self.height()}
+            # 最大化时 width/height 是整块屏幕尺寸，存下去下次会"看着像最大化"；
+            # 所以只在普通状态记录。x/y 也要存，否则每次都回到原位。
+            if not self.isMaximized():
+                self.settings["window"] = {
+                    "w": self.width(), "h": self.height(),
+                    "x": self.x(), "y": self.y()}
             settings_save(self.settings)
             if getattr(self, "tray", None):
                 self.tray.hide()
@@ -12421,7 +12633,83 @@ class MainWindow(FramelessWindow):
         super().closeEvent(e)
 
 
+CLI_HELP = """WinToolbox 命令行模式（不打开界面）
+
+  WinToolbox.exe --report [路径]      导出 HTML 系统报告
+  WinToolbox.exe --report-md [路径]   导出 Markdown 报告
+  WinToolbox.exe --help               显示这段帮助
+
+不写路径时默认存到数据目录的 reports\\ 下，文件名带时间戳。
+两个 --report* 可以同时给，各写一份。
+报告全部为只读探测：不写注册表、不停服务、不删文件。
+"""
+
+
+def _arg_value(argv, flag):
+    """取 `--flag value` 里的 value；没有或不以非 -- 开头则返回 None。"""
+    try:
+        i = argv.index(flag)
+    except ValueError:
+        return None
+    if i + 1 < len(argv) and not argv[i + 1].startswith("--"):
+        return argv[i + 1]
+    return None
+
+
+def cli_main(argv):
+    """命令行入口。返回 None = 不是 CLI 调用（继续走 GUI），否则返回退出码。
+
+    ⚠️ 必须在 `QApplication` 创建**之前**调用 —— 否则导个报告会先闪一个窗口、
+      甚至为了它去走提权流程。
+    """
+    flags = [a for a in (argv or []) if a.startswith("--")]
+    if not flags:
+        return None
+    if "--help" in flags or "-h" in flags:
+        print(CLI_HELP)
+        return 0
+    jobs = []
+    if "--report" in flags:
+        jobs.append(("--report", "html"))
+    if "--report-md" in flags:
+        jobs.append(("--report-md", "md"))
+    if not jobs:
+        print("未知参数：%s\n\n%s" % (" ".join(flags), CLI_HELP), file=sys.stderr)
+        return 2
+
+    try:
+        from services import report as R
+        data = R.report_data()
+    except Exception as e:
+        print("生成报告失败：%s: %s" % (type(e).__name__, e), file=sys.stderr)
+        return 1
+
+    for flag, kind in jobs:
+        try:
+            text = R.report_md(data) if kind == "md" else R.report_html(data)
+            ext = "." + kind
+            out = _arg_value(argv, flag) or os.path.join(
+                S.DATA_ROOT, "reports",
+                "系统报告_%s%s" % (time.strftime("%Y%m%d_%H%M%S"), ext))
+            d = os.path.dirname(os.path.abspath(out))
+            if d:
+                os.makedirs(d, exist_ok=True)
+            with open(out, "w", encoding="utf-8") as f:
+                f.write(text)
+            print(out)
+        except Exception as e:
+            print("写文件失败：%s: %s" % (type(e).__name__, e), file=sys.stderr)
+            return 1
+    return 0
+
+
 def main():
+    # ---- CLI 分支：必须在**任何 GUI 之前**处理 ----
+    # 导个报告不该弹窗口，也不该为了它去提权 / 读界面设置。
+    _rc = cli_main(sys.argv[1:])
+    if _rc is not None:
+        sys.exit(_rc)
+
     # high-DPI：PassThrough 让 dpr 保持真实值（如 150% → 1.5）。
     # 本应用的缩放模型是「手动缩放」：窗口尺寸与 QSS 字号都已按系统缩放（scale/font_base）
     # 预先放大，逻辑空间必须等于 物理/真实缩放 才能比例正确。
@@ -12455,12 +12743,25 @@ def main():
     settings = settings_load()
     dark = bool(settings.get("dark", False))
 
-    # ---- 阶段1：读取系统信息（分辨率 / DPI 缩放 / 系统字号） ----
+    # ---- 阶段1：把旧版散落在程序根目录的数据搬进 WinToolbox_Data ----
+    # 1.4 及更早把 settings.json / backup\ / data\ / gpu_alias_backup.json
+    # 直接摊在程序目录下。只搬不删、逐项容错、幂等；即便全部失败也照常启动
+    # （settings_load 仍会兼容读取旧位置，绝不会因为搬家把用户配置弄丢）。
+    try:
+        _moved, _merrs = S.migrate_legacy_layout()
+        if _moved:
+            print("[data] 已迁移 %d 项旧数据 → %s" % (_moved, S.DATA_ROOT))
+        for _e in _merrs[:3]:
+            print("[data] 迁移跳过：%s" % _e)
+    except Exception as _e:                   # 迁移永远不该拦住启动
+        print("[data] 迁移异常（已忽略）：%r" % _e)
+
+    # ---- 阶段2：读取系统信息（分辨率 / DPI 缩放 / 系统字号） ----
     sysinfo = probe_system_info(app)
     app.setStyleSheet(T.build_qss(dark, 1.0, sysinfo["font_base"]))
 
 
-    # ---- 阶段2：先算出主窗口尺寸，用同尺寸启动窗口展示加载过程 ----
+    # ---- 阶段3：先算出主窗口尺寸，用同尺寸启动窗口展示加载过程 ----
     # 窗口逻辑基准不乘系统缩放：QSS px 由 dpr 自动放大物理尺寸，再乘会双重放大
     # （2K+150% 下窗口占屏 86% 的"画面很大"即此造成）。_ratio 只约束小屏。
     sg = app.primaryScreen().availableGeometry()
@@ -12485,7 +12786,7 @@ def main():
                    sysinfo=sysinfo)
     splash.step(92, "正在加载功能页面…")
 
-    # ---- 阶段3：同尺寸无跳变切换到主窗口 ----
+    # ---- 阶段4：同尺寸无跳变切换到主窗口 ----
     w.show()
     splash.step(100, "启动完成")
     QApplication.processEvents()

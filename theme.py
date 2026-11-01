@@ -538,6 +538,12 @@ QLabel#CatName  {{ font-size: {f(13.5)}; font-weight: 600; background: transpare
 QLabel#CatSub   {{ font-size: {f(11.5)}; color: {P["TEXT3"]}; background: transparent; }}
 QLabel#CatArrow {{ font-size: {f(16)}; color: {P["TEXT3"]}; background: transparent; }}
 
+/* 侧栏分组标题：小号灰字，只做视觉分层，不可点击 */
+QLabel#NavGroup {{
+    color: {P["TEXT3"]}; font-size: {f(11)}; font-weight: 600;
+    padding: {s(9)} {s(4)} {s(1)} {s(13)}; letter-spacing: {s(1)};
+    min-height: {s(15)};
+}}
 /* nav buttons：选中态 = 左侧高亮竖条 + 主题色淡底（Fluent / 效果图写法） */
 QPushButton#NavItem {{
     text-align: left; padding: {s(9)} {s(12)} {s(9)} {s(13)};

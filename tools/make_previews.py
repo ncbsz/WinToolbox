@@ -34,10 +34,14 @@ PAGES = (("overview", "概览", 0),
          ("optimize", "系统优化", 0),
          ("cputune", "CPU调试", 0),
          ("power", "电源管理", 0),
+         ("gpu", "显卡伪装", 0),
          ("startup", "启动与服务", 0),
+         ("performance", "内存与性能", 0),
          ("software", "软件管理", 0),
          ("software", "预装应用", 1),
          ("software", "安装监视", 2),
+         ("network", "网络修复", 0),
+         ("dns", "DNS 检测", 0),
          ("tools", "磁盘工具", 0),
          ("tools", "重复文件查找", 1),
          ("tools", "磁盘占用扫描", 3),
@@ -45,6 +49,7 @@ PAGES = (("overview", "概览", 0),
          ("regtool", "注册表清理", 0),
          ("regtool", "备份与还原", 2),
          ("systool", "系统组件", 0),
+         ("policies", "策略诊断", 0),
          ("settings", "设置", 0))
 
 OUT_DIR = os.path.join(ROOT, "_preview")
@@ -52,8 +57,21 @@ OUT_DIR = os.path.join(ROOT, "_preview")
 WAIT = {"概览": 7.0, "系统优化": 6.0, "CPU调试": 6.0, "电源管理": 5.0,
         "启动与服务": 6.0, "软件管理": 6.0, "预装应用": 10.0,
         "设置": 3.0, "备份与还原": 3.0,
+        # 自动读数据的页给个基础等待，真正「等够」由 READY_WAITS 的判据兜底
+        "显卡伪装": 3.0, "内存与性能": 3.0,
+        # 纯静态页：进页面渲染完就够（网诊 / DNS / 策略诊断都要用户点按钮才开始）
+        "网络修复": 1.0, "DNS 检测": 1.0, "策略诊断": 1.0,
         # 新页没有 WAIT 会截到「读取中…」；hub 是静态页，1s 够
         "清理与诊断": 1.0}
+
+# 截图前的「就绪等待」：**只等，绝不代点任何按钮** —— 预览图拍的就是界面本来的
+# 样子（未诊断 / 未 Ping / 未扫描的初始状态），点了按钮反而是"另一个界面"。
+# 这里只解决一种情况：**数据是异步读回来**的页面，固定 WAIT 在慢机器上会截到空表。
+# key -> (就绪判据, 最多等几秒)；判据按条件轮询，不写死秒数。
+READY_WAITS = {
+    "显卡伪装": (lambda page: page.gpu_pick.count() > 0, 30.0),
+    "内存与性能": (lambda page: page.table.rowCount() > 0, 30.0),
+}
 
 
 def pump(qapp, sec):
@@ -135,6 +153,18 @@ def main():
                 if t is not None and tab < t.count():
                     t.setCurrentIndex(tab)
                     pump(qapp, WAIT.get(name, 5.0))
+            wait = READY_WAITS.get(name)
+            if wait is not None:
+                ready, limit = wait
+                page = w.pages.get(key)
+                if page is not None:
+                    t0 = time.time()
+                    while time.time() - t0 < limit:
+                        qapp.processEvents()
+                        if ready(page):
+                            break
+                        time.sleep(0.05)
+                    pump(qapp, 0.5)             # 等表格重绘完再抓
             path = os.path.join(OUT_DIR, "%s_%s.png" % (name, "深色" if dark else "浅色"))
             w.grab().save(path)
             made += 1

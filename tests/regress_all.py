@@ -522,8 +522,11 @@ def _click_all(btn):
 
 # --- 垃圾清理页 ---
 w.goto("cleanup")
+pump(1.2)      # goto 触发的延迟 refresh 会 _scan_token+1 把进行中的扫描作废，先让它落地
 cl.scan()
-wait_api(45)
+# ⚠️ 不能写死 wait_api(45)：扫描耗时随机器负载波动（本机实测 7~51 秒），
+# 45 秒会偶发超时 → 表格空 → 后面 5 条断言连环失败（2026-10-18 就是这么挂的）。
+wait_until(lambda: cl.table.rowCount() > 0, 150)
 k0, n0 = checked(cl.table)
 check("垃圾清理：表格有数据", lambda: need(n0 > 0, "无数据"))
 check("垃圾清理：全选按钮初始文案与状态一致", lambda: (

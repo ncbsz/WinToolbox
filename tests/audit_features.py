@@ -472,6 +472,10 @@ print("=" * 62)
 print("⑩ DNS 页：结果流式上屏 + 「域名」输入项")
 print("=" * 62)
 
+# ⚠️ 页面是按需构建的（`MainWindow.pages` 只在 goto 过后才有该 key），
+# ⑩⑪ 段要用 DNSPage，必须先显式切一次 —— 否则 `win.pages["dns"]` 直接 KeyError。
+win.goto("dns")
+pump(0.6)
 dn = win.pages["dns"]
 
 chk(hasattr(dn, "domain"), "DNSPage 保留 self.domain（域名输入框）")
@@ -765,7 +769,53 @@ chk("paused_long" in _src and "until.year >= 2099" in _src,
 # UI 文案：不能让 pill 显示成「已开启（已暂停）」这种自相矛盾的说法
 # ⚠️ `_cx_src`（app.py 源码）在这行之后才定义（第 15xx 行），
 #    所以这里现读一次，别依赖后面那个变量。
-_app_src = io.open(A.__file__, encoding="utf-8").read()
+# ---- 源码聚合：按「侧」加载，而不是单文件 ----
+# 为拆分 app.py / server.py 铺路（界面页会搬到 pages/、数据层会搬到 services/）。
+# 这样 97 + 80 处 `in` / `find` / `count` 断言无需逐条改，但**两侧仍然隔离**
+# —— app 侧断言不会因为 server 里恰好也有同名串而误通过。
+# 现在还没拆 → 等价于原来的单文件读取，零行为变化。
+def _read_many(files):
+    parts = []
+    for f in files:
+        try:
+            parts.append(io.open(f, encoding="utf-8").read())
+        except OSError:
+            pass
+    return "\n".join(parts)
+
+
+def _side_source(main_file, extra_files=(), subdirs=()):
+    root = os.path.dirname(main_file)
+    files = [main_file]
+    for x in extra_files:
+        p = os.path.join(root, x)
+        if os.path.isfile(p):
+            files.append(p)
+    for sub in subdirs:
+        d = os.path.join(root, sub)
+        if not os.path.isdir(d):
+            continue
+        files += sorted(os.path.join(d, x) for x in os.listdir(d)
+                        if x.endswith(".py"))
+    return _read_many(files)
+
+
+def _app_source():
+    """app 侧：app.py + ui_widgets.py + ui_kit.py + pages/*.py + widgets/*.py"""
+    return _side_source(A.__file__, ("ui_widgets.py", "ui_kit.py"),
+                        ("pages", "widgets"))
+
+
+def _sv_source():
+    """server 侧：server.py + services/*.py + backends/*.py"""
+    return _side_source(S.__file__, (), ("services", "backends"))
+
+
+_app_src = _app_source()
+# ⚠️ 「**不该**在 app.py 里出现」这类**负向断言**必须用单文件源码：
+# `_app_src` 是聚合的（含 ui_widgets.py），拿它判"有没有重复定义"会把已经搬走的
+# 符号又数一遍 → 误报（2026-10-18 拆分铺路时踩到）。
+_app_only = io.open(A.__file__, encoding="utf-8").read()
 _pu = _app_src[_app_src.find("def _paint_toggles"):
                 _app_src.find("def _toggle_done")]
 chk("已暂停到 %s" in _pu, "pill 在暂停态直说「已暂停到 …」")
@@ -1479,6 +1529,12 @@ chk("S.gpu_current_wmi_names" in _gpu_page_src, "核验按钮接到 gpu_current_
 chk("Enum" in _gpu_page_src,
     "卡片说明里点明设备管理器读的是 Enum 那一项（用户知道为什么以前没生效）")
 # --- UI ---
+# ⚠️ 页面是**懒建**的（`MainWindow.pages` 只有 goto 过才有 key）。下面几段直接
+# `win.pages[...]` 取值，所以必须显式切一遍 —— 不能依赖「前面的段碰巧进过该页」，
+# 否则段内顺序一变就 KeyError（2026-10-18 这里崩过）。
+for _k in ("cputune", "power", "gpu", "hub"):
+    win.goto(_k)
+pump(0.8)
 ct = win.pages["cputune"]
 win.goto("cputune")
 ct.refresh()
@@ -1640,9 +1696,17 @@ _deep = os.path.join(_td, "deep", "deeper", "deepest")
 os.makedirs(_deep, exist_ok=True)
 open(os.path.join(_deep, "too_deep.pow"), "wb").write(b"x")
 _found = S.power_plan_scan_pow([_td])
-chk([f["name"] for f in _found] == ["Unit Test Plan"],
-    "扫描到 .pow 且超深目录不再下探（%s）" % [f["name"] for f in _found])
-chk([f["name"] for f in S.power_plan_scan_pow([_deep])] == ["too_deep"],
+# ⚠️ 只检查**临时目录自己的**结果 —— 用户机器上本来就可能有 .pow（桌面被重定向到
+# D:\桌面 时，用户放的任何 .pow 都会被扫到），那是正常数据不是扫描器的错。
+_mine = [f for f in _found
+         if f.get("path", "").lower().startswith(_td.lower())]
+chk([f["name"] for f in _mine] == ["Unit Test Plan"],
+    "扫描到 .pow 且超深目录不再下探（临时目录内=%s，机器上另有 %d 个真实 .pow）"
+    % ([f["name"] for f in _mine], len(_found) - len(_mine)))
+_deep_found = S.power_plan_scan_pow([_deep])
+_mine_deep = [f for f in _deep_found
+              if f.get("path", "").lower().startswith(_deep.lower())]
+chk([f["name"] for f in _mine_deep] == ["too_deep"],
     "把深目录直接作为根时仍能扫到（深度限制按根算）")
 _dirs = S.power_plan_scan_dirs()
 chk(bool(_dirs) and all(os.path.isdir(d) for d in _dirs),
@@ -1761,7 +1825,7 @@ A.confirm = lambda *a, **k: False
 print()
 print("㉒ 清理前给「是否备份」提示（不再静默决定处置方式）")
 chk(hasattr(A, "confirm_ex"), "有 confirm_ex（带勾选的确认框）")
-_cx_src = io.open(A.__file__, encoding="utf-8").read()
+_cx_src = _app_source()
 _cx = _cx_src[_cx_src.find("def confirm_ex"):_cx_src.find("def _center_dialog")]
 chk("backup_label" in _cx and "setCheckBox" in _cx, "confirm_ex 用 QMessageBox 的勾选框")
 chk("return bool(confirm(parent, title, text, danger=danger)), False" in _cx,
@@ -1874,7 +1938,7 @@ chk(not os.path.exists(os.path.join(_root, "docs",
 
 print()
 print("㉔ 注册表清理：分小类扫描 + 分类清理")
-_sv_src = io.open(S.__file__, encoding="utf-8").read()
+_sv_src = _sv_source()
 chk(hasattr(S, "REG_CATEGORIES"), "有 REG_CATEGORIES（UI 按它给出勾选框）")
 _cats = S.REG_CATEGORIES
 chk(len(_cats) >= 12, "小类至少 12 个（现 %d 个）" % len(_cats))
@@ -2276,7 +2340,7 @@ print("㉗ 还原点删除：用对命令 + 哨兵互斥（两个真 bug）")
 # ⚠️ 还原点的实现在 **server.py**，不是 app.py —— `_cx_src` 是 app.py 的源码，
 #    拿它去 find("def remove_restore_point") 会返回 -1，然后切片从末尾往前取，
 #    断言就会莫名其妙地全 FAIL（切了别的类/别的文件）。
-_sv_src = io.open(S.__file__, encoding="utf-8").read()
+_sv_src = _sv_source()
 _i = _sv_src.find("def remove_restore_point")
 chk(_i > 0, "server.py 里有 remove_restore_point")
 _j = _sv_src.find("\ndef ", _i + 10)
@@ -2808,8 +2872,12 @@ chk("def _shell_exec" in _app_src, "_shell_exec 单独成函数（测试可安�
 # 根因：QLabel 默认 AlignVCenter，notice 有 12px 上下 padding，框比文字高时
 # 文字被居中 → 不同 notice 的留白/行距看起来不一致（用户报的「文字高度不统一」）。
 from PySide6.QtCore import Qt as _Qt                              # noqa: E402
-_notice_src = _app_src[_app_src.find("def notice("):
-                       _app_src.find("def notice_html")]
+# ⚠️ 别用「find(A) 到 find(B)」切段：`_app_src` 现在是**按侧聚合**的，
+# `notice` 在 ui_kit.py（末尾）、`notice_html` 在 app.py（前面）→ 切片反向得空串。
+# 统一用「到下一个同级 def」作终点。
+_i_nt = _app_src.find("def notice(")
+_j_nt = _app_src.find("\ndef ", _i_nt + 12)
+_notice_src = _app_src[_i_nt:_j_nt if _j_nt > _i_nt else _i_nt + 900]
 chk("Qt.AlignLeft | Qt.AlignTop" in _notice_src,
     "notice 固定「左上」对齐（否则文字在框里垂直居中 → 留白不一致）")
 _nb = A.notice("测试")
@@ -3003,8 +3071,8 @@ try:
         "app.X 与 ui_widgets.X 是同一对象（不是又复制了一份）")
     chk("from ui_widgets import" in _app_src, "app.py 顶部有 from ui_widgets import")
     _dup = [n for n in _names
-            if ("class %s(" % n) in _app_src.split("from ui_widgets import")[0]
-            or ("\ndef %s(" % n) in _app_src]
+            if ("class %s(" % n) in _app_only.split("from ui_widgets import")[0]
+            or ("\ndef %s(" % n) in _app_only]
     chk(not _dup, "被移出的符号在 app.py 里不再重复定义（重复=%s）" % _dup)
 
     # ⚠️ 关键守卫（2026-10-13 真踩过）：拆模块时**漏搬了某个依赖**
@@ -3044,18 +3112,403 @@ try:
 except Exception as _e:
     chk(False, "导入/解析 ui_widgets 失败：%r" % _e)
 
-# ---- ㊸ README 的 v1.4 段必须 ≤300 字（用户要求：保持精简） -----------------
+# ---- ㊸ README 的**当前/上一版本**段必须 ≤300 字（用户要求：保持精简） -----
+# 只守最近两个版本：v1.3 及更早是历史存档，不再回溯压缩。
 print()
-print("㊸ README v1.4 段篇幅")
+print("㊸ README 版本段篇幅")
 try:
     _rd = io.open(os.path.join(_root, "README.md"), encoding="utf-8").read()
-    _i4, _j4 = _rd.index("## v1.4"), _rd.index("## v1.3")
-    _n14 = len(re.sub(r"\s", "", _rd[_i4:_j4].replace("## v1.4", "", 1)))
-    chk(_n14 <= 300, "README 的 v1.4 段 ≤300 字（实际 %d）" % _n14)
-    chk(os.path.exists(os.path.join(_root, "docs", "更新日志-详版-v1.4.md")),
-        "v1.4 详细日志已归档到 docs/（压缩后细节没丢）")
+    for _v in ("v1.5", "v1.4"):
+        _i = _rd.index("## " + _v)
+        _j = _rd.index("## ", _i + 5)          # 下一个版本标题
+        _n = len(re.sub(r"\s", "", _rd[_i:_j].replace("## " + _v, "", 1)))
+        chk(_n <= 300, "README 的 %s 段 ≤300 字（实际 %d）" % (_v, _n))
+        _arc = os.path.join(_root, "docs", "更新日志-详版-%s.md" % _v)
+        chk(os.path.exists(_arc),
+            "%s 详细日志已归档到 docs/（压缩后细节没丢）" % _v)
 except Exception as _e:
     chk(False, "读 README 失败：%r" % _e)
+
+
+# ---- ㊹ 运行时数据统一收进 WinToolbox_Data\（1.5 起） ----------------------
+print()
+print("㊹ 运行时数据统一目录")
+chk(os.path.basename(S.DATA_ROOT) == "WinToolbox_Data",
+    "数据根目录名为 WinToolbox_Data（实际 %s）" % os.path.basename(S.DATA_ROOT))
+for _nm, _p in (("config", S.CFG_DIR), ("backup", S.BACKUP),
+                ("state", S.DATA), ("log", S.LOG_DIR)):
+    chk(os.path.dirname(_p) == S.DATA_ROOT and os.path.basename(_p) == _nm,
+        "%s\\ 在数据根下（实际 %s）" % (_nm, _p))
+for _nm, _p in (("registry", S.BK_REGISTRY), ("profile", S.BK_PROFILE),
+                ("context_menu", S.BK_CONTEXT), ("gpu", S.BK_GPU)):
+    chk(os.path.dirname(_p) == S.BACKUP and os.path.basename(_p) == _nm,
+        "backup\\%s\\ 按用途分开（实际 %s）" % (_nm, _p))
+chk(all(os.path.isdir(d) for d in (S.CFG_DIR, S.BACKUP, S.DATA, S.LOG_DIR,
+                                   S.BK_REGISTRY, S.BK_PROFILE,
+                                   S.BK_CONTEXT, S.BK_GPU)),
+    "8 个分类目录首次导入即建好（用户打开就能看清哪里放什么）")
+# 各落盘文件都必须在新根下 —— 再也不能散在程序目录
+for _fn, _p in (("JOURNAL", S.JOURNAL), ("CM_RECORD", S.CM_RECORD),
+                ("_DEF_SNAP", S._DEF_SNAP), ("_GPU_BACKUP_FILE", S._GPU_BACKUP_FILE)):
+    chk(os.path.abspath(_p).lower().startswith(os.path.abspath(S.DATA_ROOT).lower()),
+        "%s 落在数据根内（%s）" % (_fn, os.path.relpath(_p, S.DATA_ROOT)))
+chk(not os.path.abspath(S.JOURNAL).startswith(os.path.abspath(os.path.join(S.APP_DIR, "data"))),
+    "JOURNAL 不再指向旧的 data\\ 目录")
+# 迁移函数 + 启动时调用
+chk(callable(getattr(S, "migrate_legacy_layout", None)),
+    "server.migrate_legacy_layout 存在")
+_dr_seg = _sv_src[_sv_src.find("def migrate_legacy_layout"):
+                  _sv_src.find("\ndef ", _sv_src.find("def migrate_legacy_layout") + 30)]
+chk("只搬不删" in _dr_seg or "不覆盖" in _dr_seg,
+    "迁移遵守「目标已存在就跳过」（不覆盖用户更完整的数据）")
+chk('os.path.join(APP_DIR, "backup")' in _dr_seg and 'os.path.join(APP_DIR, "data")' in _dr_seg,
+    "迁移函数里认得旧布局 backup\\ / data\\")
+chk(_sv_src.count('os.path.join(APP_DIR, "backup")') == 1,
+    "旧的 backup\\ 路径只剩迁移函数一处（再无第二处散落写盘）")
+chk('os.path.join(CFG_DIR, "settings.json")' in _sv_src,
+    "server 端读 settings 也走 config\\（旧位置仅作兼容回退）")
+_main_seg = _app_src[_app_src.find("def main("):]
+chk("S.migrate_legacy_layout()" in _main_seg,
+    "main() 启动时调用迁移（老用户升级后自动搬家）")
+chk(_main_seg.find("S.migrate_legacy_layout()") < _main_seg.find("probe_system_info"),
+    "迁移排在读系统信息之前")
+chk('os.path.join(S.CFG_DIR, "settings.json")' in _app_src,
+    "SETTINGS_FILE 指向 config\\")
+chk("LEGACY_SETTINGS_FILE" in _app_src,
+    "settings_load 兼容旧位置（搬失败也不丢配置）")
+_ls_seg = _app_src[_app_src.find("def settings_load"):
+                   _app_src.find("def settings_save")]
+chk("LEGACY_SETTINGS_FILE" in _ls_seg,
+    "settings_load 真的会退到旧路径读")
+_gi = ""
+try:
+    _gi = io.open(os.path.join(_root, ".gitignore"), encoding="utf-8").read()
+except OSError:
+    pass
+chk("WinToolbox_Data/" in _gi, ".gitignore 忽略 WinToolbox_Data/（不进仓库/分发）")
+# 备份列举必须**同时**扫新落点与旧位置：1.4 打包版把 policy_*.reg 直接写在
+# backup\ 下，只扫 registry\ 会让老用户升级后看不到自己已有的备份。
+_rbl_seg = _sv_src[_sv_src.find("def reg_backups_list"):
+                  _sv_src.find("\ndef ", _sv_src.find("def reg_backups_list") + 25)]
+chk("for d in (BK_REGISTRY, BACKUP)" in _rbl_seg,
+    "reg_backups_list 同时扫 registry\\ 与 backup\\ 根（兼容 1.4 残留备份）")
+chk(callable(getattr(S, "reg_backups_any", None)),
+    "有 reg_backups_any()（UI 按钮按「真的有没有备份」置灰）")
+
+# ---- ㊺ PowerShell 脚本：单引号内不许插值（网络诊断「名字读不到」的根因） ----
+print()
+print("㊺ PowerShell 单引号插值守卫")
+_ps_calls = {"ps", "_mp_run", "_rp_run"}
+_sv_tree = ast.parse(_sv_src)
+
+
+def _ps_literals(func_name):
+    """把 server.py 里该函数调用中拼接的字符串常量收集起来（还原成 PS 脚本）。"""
+    out = []
+    for _n in ast.walk(_sv_tree):
+        if not isinstance(_n, ast.Call):
+            continue
+        _f = _n.func
+        _name = _f.id if isinstance(_f, ast.Name) else (
+            _f.attr if isinstance(_f, ast.Attribute) else "")
+        if _name != func_name or not _n.args:
+            continue
+        for _sub in ast.walk(_n.args[0]):
+            if isinstance(_sub, ast.Constant) and isinstance(_sub.value, str):
+                out.append((_sub.lineno, _sub.value))
+    return out
+
+
+_ps_bad = []
+# ⚠️ 必须**按引号配对**扫（finditer 非重叠）：若用 `'[^']*\$[^']*'` 这种贪心式，
+#    `'DD|' + $_.Model + '|'` 会被跨串误匹配成 `' + $_.Model + '`（假阳性）。
+_ps_pair = re.compile(r"'([^']*)'")
+for _fn in _ps_calls:
+    for _ln, _seg in _ps_literals(_fn):
+        for _m in _ps_pair.finditer(_seg):
+            _inner = _m.group(1)
+            if "$(" in _inner or "$_" in _inner or "$env:" in _inner:
+                _tail = _seg[_m.end():_m.end() + 30]
+                if "-f" in _tail:        # '{0}|||{1}' -f $_.Name → 合法格式化
+                    continue
+                _ps_bad.append((_ln, _fn, _m.group(0)[:48]))
+chk(not _ps_bad,
+    "PS 脚本里没有「单引号包 $()」的假插值（找到 %d 处：%s）" % (len(_ps_bad), _ps_bad[:3]))
+_nd_seg = _sv_src[_sv_src.find("def net_diagnose"):
+                  _sv_src.find("\ndef ", _sv_src.find("def net_diagnose") + 25)]
+chk('"$($_.Name)|$($_.LinkSpeed)|$($_.InterfaceDescription)"' in _nd_seg,
+    "「网卡状态」用双引号插值（名字才真的读得到）")
+chk("_desc" in _nd_seg and "Gbps" in _nd_seg,
+    "网卡名解析成「名字（速率）型号」而不是原样管道串")
+
+# ---- ㊻ 预览图清单与 NAV 保持同步 -------------------------------------------
+print()
+print("㊻ 预览图清单")
+try:
+    _mp_src = io.open(os.path.join(_root, "tools", "make_previews.py"),
+                      encoding="utf-8").read()
+    _mp_body = _mp_src[_mp_src.index("PAGES = ("):_mp_src.index("OUT_DIR = ")]
+    _mp_pages = re.findall(r'\("(\w+)", "([^"]+)", \d+\)', _mp_body)
+    _nav_keys = set(re.findall(r'\("(\w+)", "[^"]+", \w+Page\)', _app_src))
+    _mp_keys = [k for k, _nm in _mp_pages]
+    chk(len(_mp_pages) >= 17, "预览清单条目数正常（%d）" % len(_mp_pages))
+    _bad = sorted(set(_mp_keys) - _nav_keys)
+    chk(not _bad, "PAGES 里的页面都存在（越界=%s）" % _bad)
+    _want = {"gpu", "performance", "network", "dns", "policies"}
+    chk(_want <= set(_mp_keys),
+        "v1.5 补的 5 页都在预览清单里（缺=%s）" % sorted(_want - set(_mp_keys)))
+    # 预览图**只拍界面本来的样子**：绝不代用户点「开始诊断 / 开始 Ping / 开始扫描」
+    # （用户 2026-10-15 明确要求）。这些按钮点了之后是"另一个界面"，不是预览。
+    chk("READY_WAITS" in _mp_src, "有 READY_WAITS（异步页等就绪）")
+    for _bad_call in ("page.diagnose()", "page.do_ping()", "page.scan()",
+                      "PRE_ACTIONS"):
+        chk(_bad_call not in _mp_src,
+            "预览脚本不代点按钮（不应出现 %s）" % _bad_call)
+    chk('"显卡伪装": (lambda page: page.gpu_pick.count() > 0' in _mp_src
+        and '"内存与性能": (lambda page: page.table.rowCount() > 0' in _mp_src,
+        "异步读数据的页用**判据轮询**等就绪，不用死等秒数")
+    chk("_expected_names" in _mp_src,
+        "预览清单仍由 PAGES 单一真源派生")
+    _idle = ("网络修复", "DNS 检测", "策略诊断")
+    chk(all(('"%s": 1.0' % n) in _mp_src for n in _idle),
+        "三个「待用户点击」的页按静态页处理（1s）")
+except Exception as _e:
+    chk(False, "读 make_previews.py 失败：%r" % _e)
+
+# ---- ㊼ 显示器枚举去重（伪 ContainerID 残留实例） --------------------------
+print()
+print("㊼ 显示器枚举去重")
+chk('"00000000-0000-0000-ffff-"' in _sv_src,
+    "剔除伪 ContainerID 的历史残留实例（否则同一块屏被显示成三块）")
+chk('real = [m for m in out if not m.get("_ghost")]' in _sv_src,
+    "有「全都是伪容器时不过滤」的兜底（个别机型不能一块屏都不剩）")
+chk('m.pop("_ghost", None)' in _sv_src,
+    "内部标记 _ghost 不会漏到界面数据里")
+chk("虚拟显示设备" in _app_src,
+    "虚拟屏在「显示器」一行里如实汇总（不静默丢弃 —— 用户会以为是读错了）")
+chk("def monitor_ghosts" in _sv_src,
+    "server 有 monitor_ghosts()（只读列出伪容器残留实例）")
+chk("显示器残留实例" in _app_src and "show_monitor_ghosts" in _app_src,
+    "设置页有「显示器残留实例」入口")
+chk("设备管理器" in _app_src,
+    "入口明确引导去设备管理器（Enum 树需改 ACL 才能删，工具不硬删）")
+
+# ---- ㊽ 批量操作 / 长任务进度反馈 -------------------------------------------
+print()
+print("㊽ 批量操作 / 进度反馈")
+chk("def picked_keys(" in _app_src, "有 picked_keys()（取**所有**选中行）")
+chk("multi=False" in _app_src and "ExtendedSelection if multi" in _app_src,
+    "make_table 有 multi 参数（默认单选 —— 别把「点一行就加载详情」的表改坏）")
+chk("def batch_run(" in _app_src,
+    "有 batch_run()：串行执行 + 「正在 3/8」进度 + 单条失败不中断")
+_n_pk = _app_src.count("picked_keys(self.t")
+chk(_n_pk == 4, "启动项×2 / 服务 / 任务 共 4 处改成多选（实际 %d）" % _n_pk)
+_n_br = _app_src.count("batch_run(self")
+chk(_n_br == 5, "4 处批量启停 + 预装应用逐个卸载都走 batch_run（实际 %d）" % _n_br)
+chk("def running(" in _app_src,
+    "有 running()：单任务「已 N 秒」进度（全机残留 / 重复文件查找）")
+chk(_app_src.count("= running(self") >= 3,
+    "长任务已接 running()（实际 %d 处）" % _app_src.count("= running(self"))
+chk("正在%s %d/%d：%s" in _app_src, "batch_run 会报「正在 2/5：xxx」")
+chk("isinstance(res, dict)" in _app_src and "isinstance(res, tuple)" in _app_src,
+    "batch_run 宽容 dict / tuple / bool 三种返回"
+    "（set_startup_enabled 返回 dict，硬解包会 too many values to unpack）")
+chk('S.set_startup_enabled(x["hive"], x["path"], x["name"],' in _app_src,
+    "启动项批量 worker 显式把 dict 翻译成 (ok, msg)")
+chk("on_wait=_on_wait" in _app_src,
+    "卸载等待把 server 的 on_wait(秒数) 接到状态栏（否则看着像卡死）")
+chk("正在扫描残留…（已 %d 秒）" in _app_src, "残留扫描也有秒数进度")
+chk("pb_busy" in _app_src and "setRange(0, 0)" in _app_src,
+    "顶部栏有**不定进度条**（range 0,0），由 busy/idle 控制显隐")
+chk('"rpcss"' in _sv_src and "CRITICAL_SERVICES" in _sv_src,
+    "server 有核心服务保护表（禁用 RPC/WMI/即插即用会让系统不可用）")
+chk("CRITICAL_SERVICES" in _app_src,
+    "批量禁用服务前会过滤核心服务（否则「批量」变成「批量砖机」）")
+
+# ---- ㊾ 系统报告导出 / CLI ------------------------------------------------
+print()
+print("㊾ 系统报告导出 / CLI")
+chk("def report_data(" in _sv_src and "def report_html(" in _sv_src
+    and "def report_md(" in _sv_src,
+    "services/report.py 提供 report_data / report_html / report_md")
+chk("def _safe(" in _sv_src and "读取失败" in _sv_src,
+    "报告里单项失败会写「读取失败」而不是留空白")
+chk("def cli_main(" in _app_src and "--report-md" in _app_src,
+    "app.py 有 CLI 入口（--report / --report-md / --help）")
+chk("_rc = cli_main(sys.argv[1:])" in _app_src,
+    "CLI 在 main() 最前面处理（QApplication 之前，导报告不弹窗）")
+chk("export_report" in _app_src and "导出系统报告" in _app_src,
+    "设置页有「导出系统报告」入口")
+chk("_CTRL" in _sv_src,
+    "报告清洗不可见控制字符（否则 Markdown 会被当成二进制文件）")
+
+# ---- ㊿ 侧栏分组 / 驱动包页签 ---------------------------------------------
+print()
+print("㊿ 侧栏分组 / 驱动包")
+chk("NAV_GROUPS" in _app_src and "NavGroup" in _app_src,
+    "侧栏有分组标题（NAV_GROUPS + #NavGroup 样式）")
+chk('"performance": "性能"' in _app_src,
+    "分组按 NAV 真实顺序给（内存与性能归「性能」，否则「硬件」会重复出现）")
+chk("def enum_drivers" in _sv_src and 'encoding="mbcs"' in _sv_src,
+    "services/drivers.py 用 mbcs 解 pnputil 输出（utf-8 会全是乱码）")
+chk("def scan_drv" in _app_src and "驱动包" in _app_src,
+    "系统组件页有「驱动包」页签")
+chk("本页<b>只读</b>" in _app_src,
+    "驱动页明确标注只读（删驱动会黑屏，不做卸载入口）")
+
+# ---- 51 拆分第一批：ui_kit.py -------------------------------------------
+print()
+print("51 拆分：ui_kit")
+_kit_names = ["ProgressSpin", "running", "fade_in", "fmt_bytes", "fmt_uptime",
+              "fmt_temp", "fmt_ghz", "short_cpu_name", "short_hw_name",
+              "gpu_short", "is_dgpu", "fmt_mbps", "fmt_rate", "fmt_linkspeed",
+              "fmt_pct", "card", "pill", "notice",
+              # 表格基础件（第三批）
+              "btn", "SortItem", "_sort_num", "fill_table",
+              "picked_key", "picked_keys", "select_all_button",
+              # 表格（第四批：make_table 解耦后搬走）
+              "make_table", "style_menu"]
+_dup_kit = [n for n in _kit_names
+            if ("class %s(" % n) in _app_only or ("\ndef %s(" % n) in _app_only]
+chk(not _dup_kit, "ui_kit 的 15 个符号在 app.py 里不再重复定义（重复=%s）" % _dup_kit)
+chk("from ui_kit import" in _app_only,
+    "app.py 从 ui_kit 导入（调用方零改动）")
+chk(all(hasattr(A, n) for n in _kit_names), "app 仍可按旧名字取到")
+import ui_kit as _K                                              # noqa: E402
+chk(all(getattr(A, n) is getattr(_K, n) for n in _kit_names),
+    "app.X 与 ui_kit.X 是同一对象（不是又复制了一份）")
+chk("def batch_run(" in _app_only,
+    "batch_run 仍在 app.py（它依赖 Tasks，不能搬）")
+# make_table 的解耦：表格在 ui_kit，行右键菜单仍由 app 注入
+chk("set_row_menu_hook(_row_menu)" in _app_only,
+    "app 启动时把 _row_menu 注入 ui_kit（否则表格右键只剩表头菜单）")
+_i_mt = _app_src.find("def make_table(")
+_mt_src = _app_src[_i_mt:_i_mt + 1600]
+chk("_row_menu_dispatch(tb, pos)" in _mt_src
+    and "_row_menu(tb, pos)" not in _mt_src,
+    "make_table 接的是 _row_menu_dispatch（不直接依赖文件操作链）")
+
+# ---- 52 两个最大页的语义层（原先只测到"能加载"） -------------------------
+print()
+print("52 磁盘工具 / 注册表清理（语义层）")
+win.goto("tools")
+pump(1.8)
+_dk = win.pages.get("tools")
+chk(_dk is not None, "磁盘工具页可构建")
+chk(all(hasattr(_dk, m) for m in ("scan_empty", "del_empty", "scan_dup", "del_dup",
+                                  "scan_usage", "scan_disk", "do_shred")),
+    "5 个能力（空文件夹 / 重复文件 / 占用分析 / 磁盘扫描 / 粉碎）的方法都在")
+chk(hasattr(_dk, "_empty_sel") and hasattr(_dk, "_dup_sel"),
+    "两个删除入口都有「先统计勾选」再动手")
+_m_sh = _method_src(_app_src, "    def do_shred(self):")
+chk(("safety_confirm" in _m_sh or "confirm_ex" in _m_sh or "confirm(" in _m_sh),
+    "文件粉碎有二次确认（不可恢复操作）")
+chk(hasattr(_dk, "dk_search") and hasattr(_dk, "dk_search_clear"),
+    "磁盘扫描有搜索与「清除筛选」")
+
+win.goto("regtool")
+pump(1.8)
+_rg = win.pages.get("regtool")
+chk(_rg is not None, "注册表清理页可构建")
+chk(all(hasattr(_rg, m) for m in ("scan_issues", "clean_issues", "scan_cm",
+                                  "disable_cm", "enable_cm", "scan_rp",
+                                  "make_rp", "scan_lnk", "fix_lnk")),
+    "4 个页签（无效项 / 右键菜单 / 备份还原 / 快捷方式）核心方法都在")
+chk(hasattr(_rg, "_show_issue_trunc"),
+    "扫描被截断时明确提示（不静默遗漏）")
+_m_cm = _method_src(_app_src, "    def _build_cm(self):")
+chk("影子" in _m_cm or "off" in _m_cm.lower(),
+    "右键菜单禁用走影子区（可还原），不是删除")
+chk(len(S.REG_CATEGORIES) >= 18,
+    "注册表无效项分类 >= 18（实为 %d）" % len(S.REG_CATEGORIES))
+
+# ---- 53 窗口记忆 / 表格复制 / 快捷键 -------------------------------------
+print()
+print("53 窗口记忆 / 表格复制 / 快捷键")
+chk('_win.get("w")' in _app_only and 'self.settings["window"]' in _app_only,
+    "窗口尺寸与位置会记住（启动读回 + 退出写回）")
+chk("not self.isMaximized()" in _app_only,
+    "最大化时不全量覆盖记录（否则下次打开「看着像最大化」）")
+chk("_rect.intersects(s.availableGeometry())" in _app_only,
+    "恢复位置前校验落在某个屏幕内（换外接屏不会跑出画面）")
+chk("def _table_tsv" in _app_only and "复制整表（含表头）" in _app_only,
+    "表格右键有「复制选中行 / 复制整表」（TSV，可直接粘 Excel）")
+chk('QKeySequence("F5")' in _app_only and "def _focus_search" in _app_only
+    and "def _esc_back" in _app_only,
+    "F5 / Ctrl+F / Esc 三个快捷键都在")
+chk("page.reload()" in _method_src(_app_src, "    def on_refresh(self):"),
+    "F5 走 reload（真重读，不是 refresh 回放会话缓存）")
+chk("key in self.HUB_OF" in _method_src(_app_src, "    def _esc_back(self):"),
+    "Esc 只在二级页返回（不抢其它页的 Esc）")
+
+# ---- 54 文字 / 条形动画同步 ----------------------------------------------
+print()
+print("54 文字 / 条形动画同步")
+chk("def tween_dur(" in _app_src,
+    "有时长公式 tween_dur（文字与条形共用）")
+chk("self._a.setDuration(tween_dur(delta))" in _app_src
+    and "self._a.setDuration(tween_dur(v - cur))" in _app_src,
+    "NumberTween 与 BarTween 都走 tween_dur（同一时刻算出同一时长）")
+chk("120 + delta * 3.0" not in _app_src and "140 + abs(v - cur) * 2.2" not in _app_src,
+    "旧的两套独立公式已移除（曾差 20~30ms → 数字先停、条还在追）")
+_td = _app_src[_app_src.find("def tween_dur("):][:400]
+chk("lo=140" in _td and "hi=260" in _td,
+    "上限压到 260ms（再长就跟不上每秒刷新）")
+
+# ---- 55 电源计划：删除必须有界面入口 --------------------------------------
+print()
+print("55 电源计划删除入口")
+chk('btn("删除所选", "Danger"' in _app_only,
+    "「电源计划列表」卡片标题栏有显式「删除所选」按钮"
+    "（原先只在右键菜单里 → 被当成「只能加不能删」）")
+_pw = _method_src(_app_src, "    def delete_selected_plan(self):")
+chk("picked_key(self.plan_table)" in _pw, "删除所选从表格选中行取 guid（不靠行号下标）")
+chk("self.delete_plan(p)" in _pw,
+    "与右键菜单复用同一个 delete_plan（检查/确认不分叉）")
+_dp = _method_src(_app_src, "    def delete_plan(self, p):")
+chk("不能删除当前生效的计划" in _dp and "danger=True" in _dp,
+    "delete_plan 仍拦「当前生效」并走危险确认")
+chk("power_plan_delete" in _sv_src and '"-delete"' in _sv_src,
+    "服务端走 powercfg -delete")
+
+# ---- 56 电源计划导入：失败原因必须说清楚 --------------------------------
+print()
+print("56 电源计划导入诊断")
+_ip = _method_src(_sv_src, "def power_plan_import_pow(")
+chk("_GUID_RE.search(_head)" in _ip,
+    "导入前预检 .pow 里的 GUID 是否已在系统里（同一计划不能导入两次）")
+chk("不允许同一个计划导入两次" in _ip,
+    "GUID 冲突时直说「已存在，先删掉」，而不是一句「导入失败」")
+chk("0x522" in _ip and "特权" in _ip,
+    "权限不足（0x522 / 特权）翻译成「请以管理员身份运行」")
+chk("powercfg 会谎报成功" in _ip,
+    "回读失败时区分「非管理员下 rc=0 但实际没导入」这种谎报")
+chk("for _i in range(6)" in _ip and "time.sleep(0.4)" in _ip,
+    "回读验证会重试 6 次（系统写列表 / 厂商控制中心同步有延迟，只读一次会假失败）")
+chk("powercfg 原始输出" in _ip,
+    "失败时把 powercfg 原始输出一并显示（用户能自己判断是文件问题还是系统问题）")
+chk("厂商控制中心" in _ip,
+    "管理员下失败时提示厂商控制中心接管（Armoury Crate / MyASUS / 游戏加加）")
+chk('len(set(_g0.replace("-", "").lower())) <= 2' in _ip,
+    "能识别伪 GUID（1111… / 0000… 这种占位符）")
+chk("uuid.uuid4()" in _ip and "_tmp_pow" in _ip,
+    "伪 GUID 自动换随机 UUID 写临时副本再导入（**原文件不碰**）")
+chk("import tempfile" in _sv_src and "import uuid" in _sv_src,
+    "server 已导入 tempfile / uuid")
+
+# ---- 57 隐藏计划生效时必须明说 -------------------------------------------
+print()
+print("57 隐藏电源计划提示")
+_pp = _method_src(_app_src, "    def _paint_plans(self):")
+chk("S._active_scheme()" in _pp and "_act not in _vis" in _pp,
+    "当前生效的 GUID 不在可见列表时 → 显示「系统隐藏计划」提示")
+chk("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c" in _pp,
+    "内置默认计划名对照（高性能 / 平衡 / 节能）")
+chk("lb_hidden_act" in _app_src and "setObjectID" not in _pp,
+    "提示用独立标签（不占用表格行）")
+_ut = _method_src(_app_src, "    def use_template(self, kind):")
+chk("厂商控制中心管理的计划" in _ut,
+    "启用模板前会提醒「厂商计划会被切走」")
 
 print()
 print("=" * 62)

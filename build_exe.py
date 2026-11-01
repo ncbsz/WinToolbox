@@ -83,7 +83,11 @@ def readme_text():
             "1. 双击 WinToolbox.exe（单文件绿色版，免安装）\n"
             "2. 首次运行会弹 UAC，允许后进入管理员模式，全部功能可用\n"
             "3. 设置页可切换浅色 / 深色，并选择界面主题色"
-            "（默认跟随 Windows 的强调色）\n\n"
+            "（默认跟随 Windows 的强调色）\n"
+            "4. 配置、备份、日志统一收在程序目录的 WinToolbox_Data\\ 下 —— "
+            "config 设置 / backup 备份（registry 注册表、profile 档案、"
+            "context_menu 右键菜单、gpu 显卡）/ state 状态 / log 日志；"
+            "从旧版本升级会自动搬入，也可在设置页点「打开数据目录」查看\n\n"
             "作者 by：xixidan\n"
             "GitHub：https://github.com/ncbsz/WinToolbox\n")
 

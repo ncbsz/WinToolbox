@@ -10,10 +10,21 @@ from PySide6.QtCore import (QEasingCurve, QObject, QPointF, QPropertyAnimation, 
 from PySide6.QtGui import (QBrush, QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF)
 from PySide6.QtWidgets import QWidget
 
+def tween_dur(delta, lo=140, hi=260, base=110, k=2.4):
+    """数值补间时长 —— **文字与条形共用**，这是"同时到位"的前提。
+
+    ⚠️ 曾经两边各写一套（`120 + delta*3.0` 与 `140 + delta*2.2`），同一时刻算出来
+    能差 20~30ms（幅度大时更明显），肉眼就是"数字先停住、进度条还在追"。
+    现在只有这一个公式：小变化快落定，大变化略拉长，上限压到 260ms
+    （超过 260 就跟不上"每秒刷新一次"的节奏了）。
+    """
+    return max(lo, min(hi, int(base + abs(delta) * k)))
+
+
 class NumberTween(QObject):
     """把一个数值平滑过渡到目标（大号指标数字用，避免每秒硬切导致跳动）。"""
 
-    def __init__(self, label, formatter, dur=280, parent=None):
+    def __init__(self, label, formatter, dur=180, parent=None):
         super().__init__(parent or label)
         self.lb = label
         self.fmt = formatter
@@ -44,7 +55,7 @@ class NumberTween(QObject):
             self._cur = v
             self.lb.setText(self.fmt(v))
             return
-        self._a.setDuration(max(140, min(320, int(120 + delta * 3.0))))
+        self._a.setDuration(tween_dur(delta))
         self._a.setStartValue(start)
         self._a.setEndValue(v)
         self._a.start()
@@ -67,7 +78,7 @@ class BarTween(QObject):
     同名的方法 —— 换控件时才不会把调用方炸掉。
     """
 
-    def __init__(self, bar, dur=340, parent=None):
+    def __init__(self, bar, dur=180, parent=None):
         super().__init__(parent or bar)
         self.bar = bar
         self._prop = b"pct" if hasattr(bar, "pct") else b"value"
@@ -84,8 +95,8 @@ class BarTween(QObject):
         if cur == v:
             return
         self._a.stop()
-        # 幅度小 → 快落定（少一串过渡帧）；幅度大 → 略拉长（生长感更顺）
-        self._a.setDuration(max(150, min(360, int(140 + abs(v - cur) * 2.2))))
+        # 与文字用同一个时长公式（见 tween_dur 的说明），否则两者永远差半拍
+        self._a.setDuration(tween_dur(v - cur))
         self._a.setStartValue(cur)
         self._a.setEndValue(v)
         self._a.start()
