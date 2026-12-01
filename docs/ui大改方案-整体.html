@@ -1,0 +1,663 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WinToolbox · 整体 UI 大改方案 v3（满版填充）</title>
+<style>
+/* ============================================================
+   令牌层 —— 全部取自 theme.py 真实调色板
+   ============================================================ */
+:root[data-theme="dark"]{
+  --bg:#0B0F16; --panel:#0E131B; --panel2:#151B25;
+  --card:#121826; --card2:#1A2231; --line:#1F2937; --line2:#2B3648;
+  --track:#1B2432; --border-b:#080B10;
+  --text:#E8EEF7; --text2:#94A3B8; --text3:#64748B;
+  --ok:#22C55E; --ok-bg:#0E2A1B; --warn:#F59E0B; --warn-bg:#2E2208;
+  --err:#F87171; --err-bg:#331317;
+  --accent:#2B8CFF; --accent-soft:#10233F;
+  --cpu:#22D3EE; --mem:#2B8CFF; --gpu:#22C55E; --disk:#3B82F6; --net:#22D3EE;
+  --cpu-soft:#0C2E3A; --mem-soft:#10233F; --gpu-soft:#0E2A1B;
+  --disk-soft:#14274A; --net-soft:#0C2E3A;
+  --shadow:0 8px 28px rgba(0,0,0,.32);
+}
+:root[data-theme="light"]{
+  --bg:#F5F7FA; --panel:#FFFFFF; --panel2:#F5F7FA;
+  --card:#FFFFFF; --card2:#EEF2F7; --line:#E3E8EF; --line2:#CFD6DF;
+  --track:#EAEEF3; --border-b:#D8DEE7;
+  --text:#131A22; --text2:#4A5561; --text3:#78838F;
+  --ok:#15803D; --ok-bg:#DCFCE7; --warn:#B45309; --warn-bg:#FEF3C7;
+  --err:#B91C1C; --err-bg:#FEE2E2;
+  --accent:#2B8CFF; --accent-soft:#DBEAFE;
+  --cpu:#0E7490; --mem:#1D6FE0; --gpu:#15803D; --disk:#2563EB; --net:#0E7490;
+  --cpu-soft:#CFFAFE; --mem-soft:#DBEAFE; --gpu-soft:#DCFCE7;
+  --disk-soft:#DBEAFE; --net-soft:#CFFAFE;
+  --shadow:0 8px 28px rgba(19,26,34,.08);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);
+  font-family:"Microsoft YaHei UI","PingFang SC",sans-serif;
+  font-size:14px;line-height:1.6;padding:28px 20px 90px;
+  transition:background .25s,color .25s}
+.wrap{max-width:1180px;margin:0 auto}
+h1{font-size:27px;letter-spacing:-.02em;font-weight:700}
+h1 small{font-size:13px;color:var(--text3);font-weight:400;margin-left:10px}
+.sub{color:var(--text2);margin:6px 0 22px;font-size:13px}
+h2{font-size:17px;margin:30px 0 14px;display:flex;align-items:center;gap:8px}
+h2::after{content:"";flex:1;height:1px;background:var(--line)}
+.num{font-variant-numeric:tabular-nums}
+.mono{font-family:Consolas,"Cascadia Mono",monospace;font-size:12px}
+.dirnote{background:var(--card);border:1px solid var(--line);border-radius:10px;
+  padding:14px 18px;font-size:13.5px;color:var(--text2)}
+.dirnote b{color:var(--text)}
+.changes{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:10px;margin-top:12px}
+.chg{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 15px}
+.chg .tag{display:inline-block;font-size:11px;font-weight:700;color:var(--accent);
+  background:var(--accent-soft);border-radius:6px;padding:1px 8px;margin-bottom:6px}
+.chg .from{font-size:12.5px;color:var(--text3)}
+.chg .to{font-size:13px;margin-top:3px}
+.chg .to b{color:var(--text)}
+.stage{margin-top:14px;display:flex;gap:8px;flex-wrap:wrap}
+.st{background:var(--card);border:1px solid var(--line);border-radius:8px;
+  padding:8px 14px;font-size:13px;color:var(--text2)}
+.st b{color:var(--text);margin-right:6px}
+.st.rec{border-color:var(--accent);color:var(--text)}
+.st .pill{font-size:11px;color:var(--accent);margin-left:6px}
+.themeswitch{position:fixed;top:18px;right:22px;z-index:9;background:var(--card);
+  border:1px solid var(--line);color:var(--text2);border-radius:8px;padding:7px 14px;
+  cursor:pointer;font-size:13px;font-family:inherit}
+.themeswitch:hover{color:var(--text);border-color:var(--line2)}
+.mark{display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;
+  border-radius:50%;background:var(--accent);color:#fff;font-size:10.5px;font-weight:700;
+  cursor:help;vertical-align:1px;flex:none}
+
+/* ============================================================
+   应用壳模拟
+   ============================================================ */
+.appframe{background:var(--bg);border:1px solid var(--line);border-radius:14px;
+  overflow:hidden;box-shadow:var(--shadow);display:flex;
+  /* ⭐ 随视口伸缩：全屏时撑到最高，矮窗口也不至于把页脚裁掉 */
+  height:clamp(540px, calc(100vh - 300px), 980px)}
+/* ---- 侧栏 ---- */
+.side{width:196px;background:var(--panel);border-right:1px solid var(--border-b);
+  display:flex;flex-direction:column;flex:none}
+.logo{padding:14px 16px 10px;font-size:15px;font-weight:700;letter-spacing:-.01em;
+  display:flex;align-items:center;gap:9px}
+.logo::before{content:"";width:20px;height:20px;border-radius:6px;
+  background:linear-gradient(135deg,var(--accent),var(--cpu))}
+.logo small{font-size:10.5px;color:var(--text3);font-weight:400;margin-left:auto}
+.nav{flex:1;overflow-y:auto;padding:0 6px 6px}
+.grp{font-size:10.5px;color:var(--text3);letter-spacing:.14em;
+  padding:11px 11px 3px;user-select:none}
+.nv{display:flex;align-items:center;gap:8px;padding:5px 11px;border-radius:7px;
+  font-size:12.8px;color:var(--text2);cursor:pointer;margin:1px 0;position:relative;
+  transition:background .15s,color .15s;animation:navin .4s ease-out backwards}
+.nv:hover{background:var(--panel2);color:var(--text)}
+.nv.on{background:var(--card2);color:var(--text);font-weight:600}
+.nv.on::before{content:"";position:absolute;left:-6px;top:6px;bottom:6px;width:3px;
+  border-radius:2px;background:var(--dc,var(--accent))}
+.nv .ic{width:6px;height:6px;border-radius:50%;background:var(--dc,var(--text3));flex:none;opacity:.8}
+.nv.on .ic{opacity:1;box-shadow:0 0 8px var(--dc,var(--accent))}
+.nv.off{opacity:.42;cursor:default}
+.nv.off:hover{background:transparent;color:var(--text2)}
+.nv .cnt{margin-left:auto;font-size:10.5px;color:var(--text3);
+  background:var(--panel2);border-radius:8px;padding:0 6px;font-variant-numeric:tabular-nums}
+@keyframes navin{from{opacity:0;transform:translateX(-8px)}to{opacity:1;transform:none}}
+.side .ver{padding:9px 16px;border-top:1px solid var(--line);font-size:11px;color:var(--text3);
+  display:flex;gap:8px;align-items:center}
+.side .ver .dot{width:6px;height:6px;border-radius:50%;background:var(--ok)}
+/* ---- 主区 ---- */
+.main{flex:1;display:flex;flex-direction:column;min-width:0}
+.topbar{background:var(--panel);border-bottom:1px solid var(--border-b);
+  padding:9px 18px;display:flex;align-items:center;gap:12px;flex:none}
+.topbar .pg{font-size:15.5px;font-weight:700}
+.topbar .crumb{font-size:11.5px;color:var(--text3)}
+.search{margin-left:auto;background:var(--panel2);border:1px solid var(--line);
+  border-radius:8px;padding:4px 12px;font-size:12px;color:var(--text3);
+  display:flex;align-items:center;gap:8px;min-width:190px}
+.search kbd{margin-left:auto;font-size:10.5px;border:1px solid var(--line2);
+  border-radius:4px;padding:0 5px;color:var(--text3)}
+/* ⭐ v3：内容区不再滚动 —— 每页自己填满，只有页内表格区滚动 */
+.content{flex:1;min-height:0;padding:12px 16px 12px;display:flex}
+.pane{display:none}
+.pane.on{display:flex;flex-direction:column;height:100%;width:100%;
+  animation:fadein .24s ease-out;
+  /* ⭐ 兜底：视口矮到连固定区都放不下时才出页级滚动条，正常尺寸永远满版 */
+  overflow-y:auto}
+@keyframes fadein{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) 316px;gap:10px;
+  flex:1;min-height:0;align-items:stretch}
+.colL,.colR{display:flex;flex-direction:column;gap:10px;min-height:0}
+/* ⭐ v3：弹性卡 —— 吃满剩余高度 */
+.grow{flex:1;min-height:120px;margin-bottom:0;display:flex;flex-direction:column}
+.grow .tblwrap{flex:1;min-height:0;overflow-y:auto;border-radius:6px}
+.grow .hd{flex:none}
+/* 页脚状态条 —— 压住底部 */
+.foot{flex:none;margin-top:10px;display:flex;gap:14px;align-items:center;
+  background:var(--panel);border:1px solid var(--line);border-radius:9px;
+  padding:5px 14px;font-size:11.3px;color:var(--text3)}
+.foot .sp{flex:1}
+.foot kbd{border:1px solid var(--line2);border-radius:4px;padding:0 5px;font-size:10.3px}
+/* ---- 组件 ---- */
+.card{background:var(--card);border:1px solid var(--line);border-bottom:1px solid var(--border-b);
+  border-radius:10px;padding:11px 14px 12px;margin-bottom:10px;flex:none}
+.colL .card:last-child{margin-bottom:0}
+.colR .card:last-child{margin-bottom:0}
+.card .hd{display:flex;align-items:center;gap:10px;margin-bottom:8px}
+.card .hd .ct{font-size:13.5px;font-weight:700}
+.card .hd .ops{margin-left:auto;display:flex;gap:6px;align-items:center}
+.bt{border:1px solid var(--line2);background:var(--panel);color:var(--text);
+  border-radius:7px;padding:4px 13px;font-size:12.3px;cursor:pointer;font-family:inherit;
+  transition:background .15s,border-color .15s}
+.bt:hover{background:var(--panel2)}
+.bt.pri{background:var(--accent);border-color:var(--accent);color:#fff}
+.bt.pri:hover{filter:brightness(1.1)}
+.bt.sm{padding:2px 10px;font-size:11.8px}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th{background:var(--card2);color:var(--text2);font-weight:600;text-align:left;
+  padding:5px 11px;border-bottom:1px solid var(--line);font-size:11.8px;
+  position:sticky;top:0;z-index:1}
+td{padding:5px 11px;border-bottom:1px solid var(--line)}
+tr:last-child td{border-bottom:0}
+.mut{color:var(--text3);font-size:12px}
+.pill{font-size:11.5px;border-radius:20px;padding:2px 10px;font-weight:600;white-space:nowrap}
+.pill.ok{color:var(--ok);background:var(--ok-bg)}
+.pill.warn{color:var(--warn);background:var(--warn-bg)}
+.pill.err{color:var(--err);background:var(--err-bg)}
+.pill.info{color:var(--accent);background:var(--accent-soft)}
+/* 概览 hero */
+.hero{display:flex;gap:18px;align-items:center;border-top:3px solid var(--accent);padding-top:11px}
+.hero .score{font-size:44px;font-weight:800;letter-spacing:-.04em;line-height:1;
+  color:var(--accent);font-variant-numeric:tabular-nums;flex:none}
+.hero .score small{font-size:12px;color:var(--text3);font-weight:400;display:block;
+  letter-spacing:.05em;margin-top:3px}
+.hero .desc{font-size:12.5px;color:var(--text2)}
+.hero .pills{display:flex;gap:6px;flex-wrap:wrap;margin-top:7px}
+/* 六域指标卡 */
+.metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:10px}
+.mc{background:var(--card);border:1px solid var(--line);border-radius:9px;
+  padding:9px 12px;border-top:2px solid var(--mc,var(--accent))}
+.mc .t{font-size:11.5px;color:var(--text2);display:flex;align-items:center;gap:6px}
+.mc .t .dot{width:6px;height:6px;border-radius:50%;background:var(--mc)}
+.mc .v{font-size:20px;font-weight:700;font-variant-numeric:tabular-nums;margin:1px 0 0;
+  display:flex;align-items:baseline;gap:6px}
+.mc .v small{font-size:11.5px;color:var(--text3);font-weight:400}
+.mc svg{display:block;width:100%;height:26px;margin-top:4px}
+/* 键值行 */
+.kv{display:flex;justify-content:space-between;gap:10px;padding:4.5px 0;
+  border-bottom:1px dashed var(--line);font-size:12.5px}
+.kv:last-child{border-bottom:0}
+.kv .k{color:var(--text3)}
+.kv .v{font-variant-numeric:tabular-nums;text-align:right}
+/* 时间线（grow 时行距自动摊开） */
+.tl{font-size:12.3px;display:flex;flex-direction:column;flex:1;justify-content:flex-start}
+.tl .row{display:flex;gap:9px;padding:5px 0;border-bottom:1px dashed var(--line)}
+.tl .row:last-child{border-bottom:0}
+.tl .tm{color:var(--text3);flex:none;width:44px;font-variant-numeric:tabular-nums}
+.tl .op{color:var(--text2)}
+.tl .op b{color:var(--text);font-weight:600}
+/* hub 格（grow 时格子拉伸） */
+.hubgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.grow .hubgrid{flex:1;align-content:stretch}
+.hub{background:var(--card2);border:1px solid var(--line);border-radius:9px;
+  padding:12px;cursor:pointer;transition:border-color .15s,transform .15s;
+  display:flex;flex-direction:column}
+.hub:hover{border-color:var(--dc,var(--accent));transform:translateY(-2px)}
+.hub .ic{width:30px;height:30px;border-radius:8px;background:var(--dc-soft,var(--accent-soft));
+  color:var(--dc,var(--accent));display:flex;align-items:center;justify-content:center;
+  font-size:14px;margin-bottom:7px;flex:none}
+.hub .nm{font-weight:700;font-size:13px}
+.hub .ds{font-size:11.8px;color:var(--text3);margin-top:2px}
+.hub .ft{font-size:11px;color:var(--text3);margin-top:auto;padding-top:6px;
+  border-top:1px dashed var(--line);font-variant-numeric:tabular-nums}
+/* 电源页复用 */
+.statusbar{display:flex;align-items:center;gap:12px;background:var(--card);
+  border:1px solid var(--line);border-left:3px solid var(--ok);border-radius:10px;
+  padding:9px 14px;margin-bottom:8px;flex:none}
+.statusbar .lbl{font-size:12px;color:var(--text3)}
+.statusbar .plan{font-size:14.5px;font-weight:700}
+.chip{font-size:11.5px;border-radius:20px;padding:2px 10px;white-space:nowrap}
+.chip.ok{color:var(--ok);background:var(--ok-bg)}
+.chip.warn{color:var(--warn);background:var(--warn-bg)}
+.tipbar{background:var(--card);border:1px solid var(--line);border-radius:10px;
+  padding:7px 14px;margin-bottom:8px;font-size:12.5px;color:var(--text2);flex:none}
+.tipbar a{color:var(--accent);cursor:pointer;text-decoration:none;user-select:none}
+.tipbar .full{display:none;margin-top:6px;padding-top:6px;border-top:1px dashed var(--line)}
+.tipbar.open .full{display:block}
+.tabs{display:flex;gap:4px;background:var(--panel);border:1px solid var(--line);
+  border-radius:9px;padding:3px;width:max-content;margin-bottom:10px;flex:none}
+.tab{border:0;background:transparent;color:var(--text2);font-size:13px;
+  padding:5px 18px;border-radius:7px;cursor:pointer;font-family:inherit}
+.tab.on{background:var(--card2);color:var(--text);font-weight:600}
+.tabpane{display:none}
+.tabpane.on{display:flex;flex-direction:column;flex:1;min-height:0;gap:10px}
+.tabpane .card{margin-bottom:0}
+.tplrow{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;flex:none}
+.tpl{background:var(--card);border:1px solid var(--line);border-radius:9px;padding:10px 12px}
+.tpl .nm{font-size:13px;font-weight:700;display:flex;align-items:center;gap:7px}
+.tpl .nm::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--warn)}
+.tpl .ds{font-size:11.8px;color:var(--text3);margin:3px 0 8px;min-height:31px}
+.inline-warn{display:flex;align-items:center;gap:8px;background:var(--warn-bg);
+  color:var(--warn);border-radius:7px;padding:4px 11px;font-size:11.8px;margin-bottom:7px;flex:none}
+.rowfoot{display:flex;align-items:center;gap:8px;margin-top:8px;flex:none}
+.rowfoot .sp{flex:1}
+@media (max-width:960px){.cols{grid-template-columns:1fr}.metrics{grid-template-columns:repeat(2,1fr)}
+.appframe{height:auto;max-height:none}.content{overflow-y:auto}.pane.on{height:auto}}
+</style>
+</head>
+<body>
+<button class="themeswitch" onclick="tg()">◐ 切换深色 / 浅色</button>
+<div class="wrap">
+
+<h1>WinToolbox · 整体 UI 大改方案 v3<small>满版填充</small></h1>
+<div class="sub">v3 变化：<b>每页填满可视高度</b> —— 页头/页脚固定，中间内容弹性分配（表格卡、快捷入口、时间线随窗口长高），底部加<b>页脚状态条</b>压住下沿，不再有大片留白。</div>
+
+<div class="dirnote">
+  <b>v3 填充策略：</b>页面骨架固定为「<b>页头区（固定）→ 内容区（弹性，吃满剩余高度）→ 页脚状态条（固定）</b>」。
+  内容区里指定<b>弹性卡</b>（表格卡 / 快捷入口 / 最近操作）吃掉剩余空间 —— 窗口越大表格行数显示越多，
+  每一寸都有内容。Qt 落地对应：<b>去掉表格的 setMaximumHeight 固定值，改 Expanding + 卡片 stretch=1</b>，
+  root 布局的 addStretch(1) 移除（那是"内容聚顶部"的根源），页脚一条 statusbar 压底。
+</div>
+
+<h2>v3 填充改动（叠加 v2 密度之上）</h2>
+<div class="changes">
+  <div class="chg"><span class="tag">Ⅰ 三段式骨架</span>
+    <div class="from">v2：内容聚顶部，页面下方一片空。</div>
+    <div class="to"><b>页头固定 → 内容弹性 → 页脚固定</b>。根因是 Qt root 布局的 addStretch(1) 把内容压顶 —— 移除，改由弹性卡分配。</div>
+  </div>
+  <div class="chg"><span class="tag">Ⅱ 弹性卡</span>
+    <div class="from">v2：表格 setMaximumHeight(180/190/196) 三个固定值，宁小勿大。</div>
+    <div class="to"><b>表格卡改 Expanding</b>：计划列表 / 参数对比 / 快捷入口 / 最近操作随窗口长高，大屏多看几行数据。</div>
+  </div>
+  <div class="chg"><span class="tag">Ⅲ 页脚状态条</span>
+    <div class="from">v2：无页脚，底部边界模糊。</div>
+    <div class="to"><b>每页一条页脚</b>：数据来源 + 上次刷新时间 + F5 提示 + 当前页专属提示，既是填充又是信息。</div>
+  </div>
+  <div class="chg"><span class="tag">Ⅳ 页内滚动</span>
+    <div class="from">v2：整页滚动，表格再高也只有固定高。</div>
+    <div class="to"><b>页不滚、表格滚</b>：页头页脚永远可见，只有表格区域出滚动条（符合监控类软件习惯）。</div>
+  </div>
+</div>
+
+<h2>实施阶段（不变：A→B→C→D）</h2>
+<div class="stage">
+  <div class="st rec"><b>A</b>theme.py/QSS 全局组件升级（含密度收紧）<span class="pill">推荐起点</span></div>
+  <div class="st"><b>B</b>壳层：侧栏域色+角标 + 页头命令条 + 页脚状态条</div>
+  <div class="st"><b>C</b>概览两栏仪表盘</div>
+  <div class="st"><b>D</b>逐页套三段式骨架+弹性卡（电源页样板已就绪）</div>
+</div>
+
+<h2>效果预览 v3（三个代表页均满版填充；改窗口高度，中间表格会跟着伸缩）</h2>
+
+<div class="appframe">
+  <!-- ============ 侧栏 ============ -->
+  <div class="side">
+    <div class="logo">WinToolbox<small>v1.6</small></div>
+    <div class="nav">
+      <div class="nv on" style="--dc:var(--accent);animation-delay:0ms" onclick="pg(0,this)">
+        <span class="ic"></span>概览</div>
+      <div class="grp">优化</div>
+      <div class="nv off" style="--dc:var(--gpu)"><span class="ic"></span>系统优化<span class="cnt">12</span></div>
+      <div class="grp">硬件</div>
+      <div class="nv off" style="--dc:var(--cpu)"><span class="ic"></span>CPU 调试</div>
+      <div class="nv off" style="--dc:var(--warn)" onclick="pg(1,this)">
+        <span class="ic"></span>电源管理</div>
+      <div class="nv off" style="--dc:var(--gpu)"><span class="ic"></span>显卡伪装</div>
+      <div class="grp">软件</div>
+      <div class="nv off" style="--dc:var(--mem)"><span class="ic"></span>软件管理</div>
+      <div class="nv off" style="--dc:var(--mem)"><span class="ic"></span>启动与服务<span class="cnt">3</span></div>
+      <div class="grp">性能</div>
+      <div class="nv off" style="--dc:var(--mem)"><span class="ic"></span>内存与性能</div>
+      <div class="grp">网络</div>
+      <div class="nv off" style="--dc:var(--net)"><span class="ic"></span>网络修复</div>
+      <div class="nv off" style="--dc:var(--net)"><span class="ic"></span>DNS 检测</div>
+      <div class="grp">工具</div>
+      <div class="nv off" style="--dc:var(--disk)"><span class="ic"></span>磁盘工具</div>
+      <div class="nv off" style="--dc:var(--ok)" onclick="pg(2,this)">
+        <span class="ic"></span>清理与诊断<span class="cnt">2.1G</span></div>
+    </div>
+    <div class="ver"><span class="dot"></span>管理员 · 已提权</div>
+  </div>
+
+  <!-- ============ 主区 ============ -->
+  <div class="main">
+    <div class="topbar">
+      <div>
+        <div class="pg" id="ttl">概览</div>
+        <div class="crumb" id="crumb">监控 › 概览</div>
+      </div>
+      <div class="search">搜索功能…<kbd>Ctrl F</kbd></div>
+    </div>
+    <div class="content">
+
+      <!-- ================= 概览页（满版） ================= -->
+      <div class="pane on" id="page0">
+        <div class="cols">
+          <div class="colL">
+            <div class="card">
+              <div class="hero">
+                <div class="score">92<small>系统健康分</small></div>
+                <div>
+                  <div class="desc">系统整体状态良好。以下结论由本机实时探测生成，点指标卡可跳到对应功能页。</div>
+                  <div class="pills">
+                    <span class="pill ok">Defender 已按预期关闭</span>
+                    <span class="pill ok">更新暂停至 2099</span>
+                    <span class="pill warn">可清理 2.1 GB</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="metrics">
+              <div class="mc" style="--mc:var(--cpu)">
+                <div class="t"><span class="dot"></span>CPU</div>
+                <div class="v num">23<small>%</small><span class="mut mono" style="margin-left:auto">4.2 GHz · 14/20 线程</span></div>
+                <svg viewBox="0 0 100 26" preserveAspectRatio="none"><polyline points="0,20 12,17 24,19 36,10 48,14 60,7 72,12 84,9 100,11" fill="none" stroke="var(--cpu)" stroke-width="2"/></svg>
+              </div>
+              <div class="mc" style="--mc:var(--mem)">
+                <div class="t"><span class="dot" style="background:var(--mem)"></span>内存</div>
+                <div class="v num">11.2<small>/ 32 GB</small><span class="mut mono" style="margin-left:auto">2 条 DDR5</span></div>
+                <svg viewBox="0 0 100 26" preserveAspectRatio="none"><polyline points="0,15 14,16 28,13 42,14 56,11 70,13 84,10 100,12" fill="none" stroke="var(--mem)" stroke-width="2"/></svg>
+              </div>
+              <div class="mc" style="--mc:var(--gpu)">
+                <div class="t"><span class="dot" style="background:var(--gpu)"></span>GPU</div>
+                <div class="v num">45<small>°C</small><span class="mut mono" style="margin-left:auto">独显 · 已改名</span></div>
+                <svg viewBox="0 0 100 26" preserveAspectRatio="none"><polyline points="0,12 16,13 32,11 48,14 64,12 80,13 100,12" fill="none" stroke="var(--gpu)" stroke-width="2"/></svg>
+              </div>
+              <div class="mc" style="--mc:var(--disk)">
+                <div class="t"><span class="dot" style="background:var(--disk)"></span>磁盘 C:</div>
+                <div class="v num">68<small>%</small><span class="mut mono" style="margin-left:auto">剩 240 GB</span></div>
+                <svg viewBox="0 0 100 26" preserveAspectRatio="none"><polyline points="0,14 16,14 32,13 48,13 64,12 80,12 100,11" fill="none" stroke="var(--disk)" stroke-width="2"/></svg>
+              </div>
+              <div class="mc" style="--mc:var(--net)">
+                <div class="t"><span class="dot" style="background:var(--net)"></span>网络延迟</div>
+                <div class="v num">12<small>ms</small><span class="mut mono" style="margin-left:auto">223.5.5.5</span></div>
+                <svg viewBox="0 0 100 26" preserveAspectRatio="none"><polyline points="0,17 14,9 28,18 42,7 56,15 70,6 84,13 100,9" fill="none" stroke="var(--net)" stroke-width="2"/></svg>
+              </div>
+              <div class="mc" style="--mc:var(--warn)">
+                <div class="t"><span class="dot" style="background:var(--warn)"></span>垃圾待清理</div>
+                <div class="v num">2.1<small>GB</small><span class="mut mono" style="margin-left:auto">37 项 · 3 类</span></div>
+                <svg viewBox="0 0 100 26" preserveAspectRatio="none"><polyline points="0,22 20,20 40,21 60,16 80,15 100,10" fill="none" stroke="var(--warn)" stroke-width="2"/></svg>
+              </div>
+            </div>
+            <!-- ⭐ 弹性卡：快捷入口吃满剩余高度 -->
+            <div class="card grow">
+              <div class="hd"><span class="ct">快捷入口</span>
+                <span class="ops"><span class="mut">点卡片直达</span></span></div>
+              <div class="hubgrid">
+                <div class="hub" style="--dc:var(--ok);--dc-soft:var(--gpu-soft)"><div class="ic">✦</div>
+                  <div class="nm">垃圾清理</div><div class="ds">19 类目标 · 先备份后清理。</div>
+                  <div class="ft">上次清理 今天 14:02 · 864 项 / 1.7 GB</div></div>
+                <div class="hub" style="--dc:var(--warn);--dc-soft:var(--warn-bg)"><div class="ic">⚡</div>
+                  <div class="nm">电源管理</div><div class="ds">计划与处理器参数。</div>
+                  <div class="ft">当前 RW performance PRO · EPP 0</div></div>
+                <div class="hub" style="--dc:var(--gpu);--dc-soft:var(--gpu-soft)"><div class="ic">◈</div>
+                  <div class="nm">显卡伪装</div><div class="ds">显示名四处写入。</div>
+                  <div class="ft">已伪装 1 台 · 备份 2 份</div></div>
+              </div>
+            </div>
+          </div>
+          <div class="colR">
+            <div class="card">
+              <div class="hd"><span class="ct">系统信息</span></div>
+              <div class="kv"><span class="k">系统</span><span class="v">Windows 11 24H2</span></div>
+              <div class="kv"><span class="k">处理器</span><span class="v">i7-14700K</span></div>
+              <div class="kv"><span class="k">内存</span><span class="v num">32 GB DDR5</span></div>
+              <div class="kv"><span class="k">显卡</span><span class="v">RTX 4070 SUPER</span></div>
+              <div class="kv"><span class="k">开机时长</span><span class="v num">3 小时 41 分</span></div>
+              <div class="kv"><span class="k">屏幕缩放</span><span class="v num">150%</span></div>
+            </div>
+            <div class="card">
+              <div class="hd"><span class="ct">安全状态</span></div>
+              <div style="display:flex;flex-direction:column;gap:7px">
+                <div style="display:flex;justify-content:space-between;align-items:center"><span class="mut" style="font-size:12.3px">Defender 实时保护</span><span class="pill ok">已按预期关闭</span></div>
+                <div style="display:flex;justify-content:space-between;align-items:center"><span class="mut" style="font-size:12.3px">Windows 更新</span><span class="pill ok">已暂停</span></div>
+                <div style="display:flex;justify-content:space-between;align-items:center"><span class="mut" style="font-size:12.3px">防火墙</span><span class="pill err">已开启</span></div>
+                <div style="display:flex;justify-content:space-between;align-items:center"><span class="mut" style="font-size:12.3px">UAC</span><span class="pill info">默认级别</span></div>
+              </div>
+              <div class="mut" style="font-size:11px;margin-top:8px">四层判定实时读取，点进设置页可改。</div>
+            </div>
+            <!-- ⭐ 弹性卡：最近操作吃满剩余高度 -->
+            <div class="card grow">
+              <div class="hd"><span class="ct">最近操作</span>
+                <span class="ops"><button class="bt sm">查看全部</button></span></div>
+              <div class="tl">
+                <div class="row"><span class="tm">21:47</span><span class="op"><b>导入电源计划</b> RW performance PRO</span></div>
+                <div class="row"><span class="tm">21:32</span><span class="op"><b>显卡改名</b> → RTX 4070 SUPER</span></div>
+                <div class="row"><span class="tm">19:08</span><span class="op"><b>暂停 Windows 更新</b> 至 2099-12-31</span></div>
+                <div class="row"><span class="tm">18:44</span><span class="op"><b>禁用系统组件</b> Copilot 等 3 项</span></div>
+                <div class="row"><span class="tm">14:02</span><span class="op"><b>垃圾清理</b> 864 项 / 1.7 GB</span></div>
+                <div class="row"><span class="tm">13:55</span><span class="op"><b>创建还原点</b> 清理前备份</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <!-- ⭐ 页脚状态条 -->
+        <div class="foot"><span>数据来自实时探测</span><span class="num">上次刷新 22:34:08</span>
+          <span class="sp"></span><span><kbd>F5</kbd> 刷新 · <kbd>Ctrl F</kbd> 搜索 · 点指标卡直达功能页</span></div>
+      </div>
+
+      <!-- ================= 电源管理页（满版） ================= -->
+      <div class="pane" id="page1">
+        <div class="cols">
+          <div class="colL">
+            <div class="statusbar">
+              <span class="lbl">当前生效</span>
+              <span class="plan">RW performance PRO</span>
+              <span class="chip ok">生效中</span>
+              <span class="chip warn">系统隐藏计划 · 厂商管理</span>
+              <span class="num mut" style="margin-left:auto">EPP <b style="color:var(--text)">0</b> · 5%–100%</span>
+            </div>
+            <div class="tipbar" id="tip">
+              电源计划决定 CPU 在性能与省电之间怎么取舍，改动会立即写入系统。
+              <a onclick="document.getElementById('tip').classList.toggle('open')">详情 ▾</a>
+              <div class="full">计划列表上右键：删除电源计划 / 修改电源计划（控制面板）。当前生效的计划不能删除，先切到别的计划再删。</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px;flex:none">
+              <div class="tabs" style="margin-bottom:0">
+                <button class="tab on" onclick="tb(0,this)">计划管理</button>
+                <button class="tab" onclick="tb(1,this)">参数调优</button>
+              </div>
+              <span style="flex:1"></span>
+              <button class="bt">恢复默认电源计划</button>
+            </div>
+            <div class="tabpane on" id="tp0">
+              <div class="tplrow">
+                <div class="tpl" title="Windows 内置模板，适合游戏与多数生产力场景。">
+                  <div class="nm">高性能</div><div class="ds">Windows 内置模板，适合游戏与多数生产力场景。</div>
+                  <button class="bt pri">启用</button></div>
+                <div class="tpl" title="从 Windows 官方模板复制后启用（默认隐藏）。">
+                  <div class="nm">卓越性能</div><div class="ds">从官方模板复制后启用（默认隐藏）。</div>
+                  <button class="bt">启用</button></div>
+                <div class="tpl" title="压低功耗与发热，笔记本在外时用。">
+                  <div class="nm">节能</div><div class="ds">压低功耗与发热，笔记本在外时用。</div>
+                  <button class="bt">启用</button></div>
+              </div>
+              <!-- ⭐ 弹性表格卡 -->
+              <div class="card grow">
+                <div class="hd"><span class="ct">电源计划列表</span>
+                  <span class="ops"><button class="bt sm">刷新</button><button class="bt sm" style="color:var(--err);border-color:var(--err)">删除所选</button></span></div>
+                <div class="inline-warn">⚠ 当前生效的是系统隐藏计划「高性能」，不在下方列表内，属正常现象。</div>
+                <div class="tblwrap">
+                  <table>
+                    <tr><th>计划名称</th><th>状态</th><th>计划 GUID</th></tr>
+                    <tr><td style="font-weight:700;box-shadow:inset 2px 0 0 var(--ok)">RW performance PRO</td><td style="color:var(--ok);font-size:11.5px">● 当前生效</td><td class="mono mut">a1b2c3d4-…</td></tr>
+                    <tr><td>平衡</td><td class="mut">—</td><td class="mono mut">381b4222-…</td></tr>
+                    <tr><td>节能</td><td class="mut">—</td><td class="mono mut">a1841308-…</td></tr>
+                    <tr><td>超极省电（自建）</td><td class="mut">—</td><td class="mono mut">c10e5f31-…</td></tr>
+                    <tr><td>游戏增强（自建）</td><td class="mut">—</td><td class="mono mut">77f2a0b8-…</td></tr>
+                  </table>
+                </div>
+                <div class="rowfoot"><span class="mut num">5 个计划 · 数据来自 powercfg -list</span><span class="sp"></span>
+                  <span class="mut">右键计划可删除 / 修改</span></div>
+              </div>
+              <div class="card grow">
+                <div class="hd"><span class="ct">导入 .pow 电源计划</span>
+                  <span class="ops"><button class="bt sm">重新扫描</button></span></div>
+                <div class="tblwrap">
+                  <table>
+                    <tr><th>本机文件 / 计划</th><th>来源</th></tr>
+                    <tr><td>RW performance PRO  Power Scheme.pow</td><td class="mut">桌面文件</td></tr>
+                    <tr><td>RW performance PRO（已修复 GUID）.pow</td><td class="mut">用户目录</td></tr>
+                    <tr><td>ECO 节能模式.pow</td><td class="mut">下载目录</td></tr>
+                  </table>
+                </div>
+                <div class="rowfoot"><span class="mut num">3 个候选 · 导入后自动回读验证</span><span class="sp"></span>
+                  <button class="bt">选择其他文件</button><button class="bt pri">导入并启用</button></div>
+              </div>
+            </div>
+            <div class="tabpane" id="tp1">
+              <div class="card">
+                <div class="hd"><span class="ct">处理器性能参数</span></div>
+                <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;flex-wrap:wrap">
+                  <label class="mut">电源计划：</label>
+                  <select style="flex:1;background:var(--panel);border:1px solid var(--line2);color:var(--text);border-radius:7px;padding:4px 10px;font-family:inherit"><option>RW performance PRO（当前生效）</option></select>
+                  <button class="bt pri">设为当前计划</button></div>
+                <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">
+                  <label class="mut">最小状态 %：</label>
+                  <input class="num" value="5" style="width:64px;background:var(--panel);border:1px solid var(--line2);color:var(--text);border-radius:7px;padding:4px;text-align:center">
+                  <label class="mut">最大 %：</label>
+                  <input class="num" value="100" style="width:64px;background:var(--panel);border:1px solid var(--line2);color:var(--text);border-radius:7px;padding:4px;text-align:center">
+                  <button class="bt pri">应用到该计划</button></div>
+                <div style="display:flex;align-items:center;gap:12px;margin-bottom:9px">
+                  <label class="mut">EPP：</label>
+                  <input type="range" min="0" max="100" value="0" style="flex:1;accent-color:var(--accent)">
+                  <span class="num" style="font-family:Consolas;font-weight:700">0</span>
+                  <button class="bt">应用到该计划</button></div>
+                <div style="display:flex;align-items:center;gap:10px">
+                  <label class="mut">快捷档位：</label>
+                  <div style="display:flex;border:1px solid var(--line2);border-radius:8px;overflow:hidden">
+                    <button class="bt sm" style="border:0;border-right:1px solid var(--line);border-radius:0">省电</button>
+                    <button class="bt sm" style="border:0;border-right:1px solid var(--line);border-radius:0">均衡</button>
+                    <button class="bt sm" style="border:0;border-radius:0;background:var(--warn-bg);color:var(--warn);font-weight:700">性能</button></div>
+                  <span class="mut" style="font-size:11.3px">只调当前计划 EPP，不切计划</span></div>
+              </div>
+              <!-- ⭐ 弹性表格卡 -->
+              <div class="card grow">
+                <div class="hd"><span class="ct">各计划参数对比</span>
+                  <span class="ops"><button class="bt sm">读取各计划参数</button></span></div>
+                <div class="tblwrap">
+                  <table>
+                    <tr><th>电源计划</th><th>最小 %</th><th>最大 %</th><th>EPP</th><th>状态</th></tr>
+                    <tr><td style="font-weight:600">RW performance PRO</td><td class="num">5</td><td class="num">100</td><td class="num">0</td><td style="color:var(--ok);font-size:11.5px">已读取</td></tr>
+                    <tr><td>平衡</td><td class="num">5</td><td class="num">100</td><td class="num">50</td><td style="color:var(--ok);font-size:11.5px">已读取</td></tr>
+                    <tr><td>节能</td><td class="num">5</td><td class="num">100</td><td class="num">80</td><td style="color:var(--ok);font-size:11.5px">已读取</td></tr>
+                    <tr><td>超极省电（自建）</td><td class="num">0</td><td class="num">60</td><td class="num">90</td><td style="color:var(--ok);font-size:11.5px">已读取</td></tr>
+                    <tr><td>游戏增强（自建）</td><td class="num">100</td><td class="num">100</td><td class="num">0</td><td style="color:var(--ok);font-size:11.5px">已读取</td></tr>
+                  </table>
+                </div>
+                <div class="rowfoot"><span class="mut">读取要逐个计划问一次系统（每个约 0.2 秒），点按钮才开始。</span></div>
+              </div>
+            </div>
+          </div>
+          <div class="colR">
+            <div class="card">
+              <div class="hd"><span class="ct">电源来源</span></div>
+              <div class="kv"><span class="k">供电方式</span><span class="v">插座（交流）</span></div>
+              <div class="kv"><span class="k">电池电量</span><span class="v num">87%（4 小时 12 分）</span></div>
+              <div class="kv"><span class="k">电池健康</span><span class="v num">设计 80Wh · 满充 76Wh</span></div>
+              <div class="kv"><span class="k">屏幕熄灭</span><span class="v num">10 分钟</span></div>
+              <div class="kv"><span class="k">睡眠</span><span class="v num">30 分钟</span></div>
+            </div>
+            <!-- ⭐ 弹性卡 -->
+            <div class="card grow">
+              <div class="hd"><span class="ct">该计划当前值</span></div>
+              <div class="kv"><span class="k">最小/最大状态</span><span class="v num">5% – 100%</span></div>
+              <div class="kv"><span class="k">EPP</span><span class="v num">0（最高性能）</span></div>
+              <div class="kv"><span class="k">散热方式</span><span class="v">主动</span></div>
+              <div class="kv"><span class="k">处理器频率上限</span><span class="v num">100%</span></div>
+              <div class="kv"><span class="k">PCIe 链路速度</span><span class="v num">最高</span></div>
+              <div class="kv"><span class="k">USB 选择性暂停</span><span class="v">已启用</span></div>
+              <div class="mut" style="font-size:11px;margin-top:8px">选中计划后实时回显，改参数前先看一眼。</div>
+            </div>
+          </div>
+        </div>
+        <div class="foot"><span>powercfg -list · 上次回读 22:30:41</span><span class="sp"></span>
+          <span>右键计划行可删除 / 修改 · <kbd>F5</kbd> 刷新</span></div>
+      </div>
+
+      <!-- ================= 清理与诊断 hub（满版） ================= -->
+      <div class="pane" id="page2">
+        <div class="cols">
+          <div class="colL">
+            <!-- ⭐ 弹性卡：四格吃满 -->
+            <div class="card grow">
+              <div class="hd"><span class="ct">清理与诊断</span>
+                <span class="ops"><span class="pill warn num">待清理 2.1 GB</span></span></div>
+              <div class="hubgrid" style="margin-bottom:8px">
+                <div class="hub" style="--dc:var(--ok);--dc-soft:var(--gpu-soft)"><div class="ic">✦</div>
+                  <div class="nm">垃圾清理</div><div class="ds">19 类扫描目标 · 先备份后清理。</div>
+                  <div class="ft">可清理 2.1 GB · 37 项</div></div>
+                <div class="hub" style="--dc:var(--disk);--dc-soft:var(--disk-soft)"><div class="ic">▤</div>
+                  <div class="nm">注册表清理</div><div class="ds">按分类扫描无效项。</div>
+                  <div class="ft">上次扫描 128 候选 · 3 类排除</div></div>
+                <div class="hub" style="--dc:var(--cpu);--dc-soft:var(--cpu-soft)"><div class="ic">⛭</div>
+                  <div class="nm">系统组件</div><div class="ds">预装应用与组件禁用清单。</div>
+                  <div class="ft">已禁 12 · 可暂停可恢复</div></div>
+              </div>
+              <div class="hubgrid">
+                <div class="hub" style="--dc:var(--net);--dc-soft:var(--net-soft)"><div class="ic">⚑</div>
+                  <div class="nm">策略诊断</div><div class="ds">组策略只读体检。</div>
+                  <div class="ft">2 条建议 · 只报告不改设置</div></div>
+              </div>
+            </div>
+          </div>
+          <div class="colR">
+            <!-- ⭐ 弹性卡 -->
+            <div class="card grow">
+              <div class="hd"><span class="ct">最近清理记录</span></div>
+              <div class="tl">
+                <div class="row"><span class="tm">14:02</span><span class="op"><b>垃圾清理</b> 864 项 / 1.7 GB</span></div>
+                <div class="row"><span class="tm">13:58</span><span class="op"><b>扫描完成</b> 19 类 · 37 项候选</span></div>
+                <div class="row"><span class="tm">昨天</span><span class="op"><b>回收站清空</b> 213 项 / 3.4 GB</span></div>
+                <div class="row"><span class="tm">昨天</span><span class="op"><b>注册表清理</b> 42 项 / 已备份</span></div>
+                <div class="row"><span class="tm">周一</span><span class="op"><b>残留清理</b> 2 个孤儿目录</span></div>
+                <div class="row"><span class="tm">周日</span><span class="op"><b>重复文件查找</b> D 盘 · 1.2 GB 可释放</span></div>
+              </div>
+            </div>
+            <div class="card">
+              <div class="hd"><span class="ct">说明</span></div>
+              <div class="mut" style="font-size:12.3px">四个子功能从本页进入，进入后顶栏面包屑变为「工具 › 垃圾清理」，侧栏高亮停在本页。所有清理操作先备份后执行。</div>
+            </div>
+          </div>
+        </div>
+        <div class="foot"><span>清理操作一律先备份后执行</span><span class="sp"></span>
+          <span>勾选清单 → 二次确认 → 备份 → 执行 → 回读复核</span></div>
+      </div>
+
+    </div>
+  </div>
+</div>
+
+<h2>Qt 落地要点（v3 新增部分）</h2>
+<div class="dirnote">
+  <b>三段式骨架：</b>页面 root 布局 = 页头区（QVBox 固定）→ 内容区（stretch=1）→ 页脚条（QFrame 固定）。
+  <b>去掉</b>各页 root 的 <span class="mono">addStretch(1)</span>（内容压顶的根源）与表格的 <span class="mono">setMaximumHeight(…)</span>；
+  表格外层容器 QSizePolicy.Expanding + QScrollArea（⚠️ 内层用普通 QWidget，不嵌 QScrollArea 抢滚轮 —— 沿用整页滚动那条经验）。
+  <b>页脚条</b>：QFrame + 水平布局（数据来源/刷新时间/F5 提示），刷新时间在 <span class="mono">refresh()/reload()</span> 里更新。<br>
+  <b>守卫同步：</b>表格高度断言若有 <span class="mono">setMaximumHeight</span> 切片需同步改；预览图重拍只拍初始状态；README ≤300 字；每阶段交付前编译+冒烟，全量回归等你开口。
+</div>
+
+</div>
+<script>
+const META=[["概览","监控 › 概览"],["电源管理","硬件 › 电源管理"],["清理与诊断","工具 › 清理与诊断"]];
+function pg(i,el){
+  document.querySelectorAll('.nv').forEach(n=>n.classList.remove('on'));
+  el.classList.add('on');
+  document.querySelectorAll('.pane').forEach(p=>p.classList.remove('on'));
+  document.getElementById('page'+i).classList.add('on');
+  document.getElementById('ttl').textContent=META[i][0];
+  document.getElementById('crumb').textContent=META[i][1];
+}
+function tb(i,el){
+  el.parentElement.querySelectorAll('.tab').forEach(t=>t.classList.remove('on'));
+  el.classList.add('on');
+  document.querySelectorAll('.tabpane').forEach(p=>p.classList.remove('on'));
+  document.getElementById('tp'+i).classList.add('on');
+}
+function tg(){
+  const h=document.documentElement;
+  h.dataset.theme=h.dataset.theme==='dark'?'light':'dark';
+}
+</script>
+</body>
+</html>

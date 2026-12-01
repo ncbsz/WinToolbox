@@ -23,11 +23,8 @@ DST = os.path.join(BASE, r"1.6\github上传1.6")
 EXE_SRC = os.path.join(ROOT, "win系统工具箱.exe")
 
 # 顶层单文件（1.5 包里的全部单文件 + 1.6 拆分新增模块）
-# 注意：WinToolbox.spec 是废弃的旧构建入口（现行入口是 portable.spec），
-#       2026-12-01 起不再进源码包；web/ 是废弃的 Web 版原型（v1.0，已被
-#       PySide6 桌面版取代，无任何引用），也不再进源码包。
 FILES = [
-    ".gitignore", "README.md", "app.py", "build.bat",
+    ".gitignore", "README.md", "WinToolbox.spec", "app.py", "build.bat",
     "build_exe.py", "ecoqos.py", "icon.ico", "make_icon.py", "portable.spec",
     "rules.json", "server.py", "theme.py", "ui_kit.py", "ui_widgets.py",
     "启动.bat",
@@ -36,7 +33,7 @@ FILES = [
 ]
 
 # 整目录同步
-DIRS = ["docs", "services", "tests", "pages"]
+DIRS = ["docs", "services", "tests", "web", "pages"]
 
 # tools/：1.6 可用的工具。ci_deliver 收尾链路 import 了 sync_source_package/make_zip，
 # 所以这俩必须进包，否则源码包里的 ci_deliver.py 跑不起来。
@@ -44,19 +41,8 @@ TOOLS_FLAT = ["ci_deliver.py", "make_previews.py", "protected_strings.txt",
               "sync_source_package.py", "make_zip.py"]
 
 SKIP_DIRS = {"__pycache__", ".workbuddy", "dist", "build", "WinToolbox_Data",
-             ".git", "_archive"}
+             ".git"}
 SKIP_EXT = {".pyc", ".pyo"}
-# 测试运行产物（probe_* 脚本每次跑完会重新生成，不进源码包）
-SKIP_SUFFIX = ("_result.json", "_result.txt")
-# docs/ 里的「开发过程稿」不进源码包：PRD/DESIGN 增量、UI 方案稿、mermaid 图
-# 都是内部迭代过程产物，对 GitHub 开源用户价值低。正式文档（功能覆盖清单 /
-# 更新日志 / 开发构建指南 / 跨机型差异）保留。
-DOCS_EXCLUDE = {
-    "PRD-增量-1.6.md", "PRD-增量-2026-10-25.md", "PRD-增量-新功能7项.md",
-    "DESIGN-增量-1.6.md", "DESIGN-增量-2026-10-25.md", "DESIGN-增量-新功能7项.md",
-    "class-diagram.mermaid", "sequence-diagram.mermaid",
-    "ui大改方案-整体.html", "ui方案-电源管理.html",
-}
 
 
 def md5(path):
@@ -69,13 +55,8 @@ def md5(path):
 
 def ignore(directory, names):
     out = []
-    is_docs = os.path.basename(directory.rstrip("\\/")).lower() == "docs"
     for n in names:
         if n in SKIP_DIRS or os.path.splitext(n)[1].lower() in SKIP_EXT:
-            out.append(n)
-        elif n.endswith(SKIP_SUFFIX):
-            out.append(n)
-        elif is_docs and n in DOCS_EXCLUDE:
             out.append(n)
     return out
 
@@ -102,9 +83,9 @@ def sync_source_package(exe_src=None):
         shutil.copy2(src, os.path.join(DST, name))
         copied += 1
 
-    # 2) exe 不再由 sync 复制：ci_deliver 的分发阶段（TARGETS 六处）已负责把 exe
-    #    放进 github上传1.6。sync 只管「源码」，这里只保留上面的存在性预检
-    #    （确认打包成功），不重复复制 exe —— 源码包目录应保持纯源码。
+    # 2) exe
+    shutil.copy2(exe_src, os.path.join(DST, "win系统工具箱.exe"))
+    copied += 1
 
     # 3) 整目录
     for d in DIRS:
@@ -136,22 +117,6 @@ def sync_source_package(exe_src=None):
         if n.endswith(".py") and n not in keep_py:
             os.remove(os.path.join(tools_dst, n))
             print("已清理旧脚本：tools/%s" % n)
-
-    # 反向清理 docs/ 里的过程稿（PRD/DESIGN 增量、UI 方案、mermaid）——
-    # copytree 的 dirs_exist_ok=True 不会删目标里「已存在但现在该排除」的文件，
-    # 这里显式清掉，防止早前同步残留。
-    docs_dst = os.path.join(DST, "docs")
-    if os.path.isdir(docs_dst):
-        for n in sorted(os.listdir(docs_dst)):
-            if n in DOCS_EXCLUDE:
-                os.remove(os.path.join(docs_dst, n))
-                print("已清理过程文档：docs/%s" % n)
-
-    # 反向清理 tests/_archive/（copytree 不会删已存在的被排除目录）
-    arch_dst = os.path.join(DST, "tests", "_archive")
-    if os.path.isdir(arch_dst):
-        shutil.rmtree(arch_dst, ignore_errors=True)
-        print("已清理归档目录：tests/_archive/")
 
     # ---- 同步后清理：程序运行时自建的数据目录绝不该进发包 ----
     for _j in ("WinToolbox_Data", "build", "dist", "__pycache__"):

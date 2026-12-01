@@ -18,12 +18,7 @@ win系统工具箱.exe
 WinToolbox-便携版.zip
 win系统工具箱1.6.zip
 使用说明.txt
-# 废弃的旧构建入口（现行入口是 portable.spec）
-WinToolbox.spec
 # 一次性排查用的 spec（非构建入口）
 _sslprobe.spec
 # 测试运行产物（每次跑完会重新生成，不提交/不进分发）
 *_result.txt
-*_result.json
-# 归档的历史排查脚本（probe_* / 废弃 smoke_*，不随源码分发）
-tests/_archive/

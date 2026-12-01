@@ -1,0 +1,88 @@
+sequenceDiagram
+    participant U as 用户
+    participant P as DeepCleanPage
+    participant S as server.py
+    participant D as DISM
+    U->>P: 点「一键更新清理」
+    P->>P: 勾选 wu_cache + delivery_opt（低风险）
+    P->>P: 二次确认（列明细+风险）
+    P->>S: deepclean_run(ids, on_each, on_progress)
+    loop 每组清理
+        S-->>P: on_progress(stage_name, done, total)
+        P-->>P: lb_hint「正在清理 X…（i/N）」
+        alt winsxs
+            S->>D: Dism /StartComponentCleanup（subprocess, timeout 900）
+            D-->>S: rc + 输出
+            S->>S: dism_winsxs_analyze() 回读
+        else delivery_opt
+            S->>S: clean_junk(["delivery_opt"])
+        end
+        S-->>P: on_each(id, ok, freed, note, manual)
+        P-->>P: lb_log 逐项追加
+    end
+    S-->>P: results（含 before/after 净释放）
+    P-->>U: 「清理前 X → 清理后 Y，净释放 Z」
+    P->>S: deepclean_scan() 刷新
+
+    rect rgb(245, 247, 250)
+    note over U, W: ---- B2 树图扫描 + 下钻 ----
+    end
+
+    participant W as TreemapView
+    participant DS as services/disk.py
+    U->>P: 选盘 + 选范围(大户/整盘) + 扫描
+    P->>DS: dir_tree_usage(roots, should_stop, on_tick)
+    DS-->>P: {sizes:{path:(bytes,files)}, total}
+    P->>W: set_data(当前层子项)
+    W->>W: squarify_layout() → paintEvent 绘制
+    U->>W: 悬停
+    W-->>U: QToolTip(名称/大小/占比)
+    U->>W: 单击某目录
+    W-->>P: node_clicked(path)
+    P->>P: 查 sizes 缓存取 path 直接子目录（不重扫）
+    P->>W: set_data(子层) + 面包屑更新
+    U->>W: 右键
+    W-->>P: 打开资源管理器 / 复制路径
+
+    rect rgb(245, 247, 250)
+    note over U, C: ---- A4 泄漏监控采样 ----
+    end
+
+    participant C as TrendChart
+    U->>P: 选进程 + 时长/间隔 + 开始
+    P->>P: 起 QTimer(interval)，target=时长
+    loop 每间隔（page_active 才采样）
+        P->>S: Tasks.run(sample_process(pid))
+        S-->>P: {mem, threads, handles|None, alive}
+        alt 进程退出
+            P->>P: 提前结束，提示「进程已退出」
+        else 正常
+            P->>P: 追加样本 + C.set_series 实时刷新
+        end
+    end
+    P->>S: leak_verdict(samples)
+    S-->>P: {mem_alert, handle_alert, verdict, text}
+    P->>C: 告警红线标注
+    P-->>U: 结论「疑似泄漏：内存 340MB → 1.2GB，+253%」
+    P-->>U: 导出 CSV
+
+    rect rgb(245, 247, 250)
+    note over Sys, CP: ---- D4 剪贴板监听 ----
+    end
+
+    participant Sys as Windows
+    participant CP as ClipboardPage
+    participant ST as ClipboardStore
+    CP->>CP: setAttribute(WA_NativeWindow) + winId()
+    CP->>Sys: add_format_listener(hwnd)
+    loop 页面存活期间
+        Sys-->>CP: WM_CLIPBOARDUPDATE(0x031D)
+        CP->>CP: nativeEvent 拦截
+        CP->>Sys: QClipboard.text()
+        CP->>ST: push(text)（去重+上限）
+        ST->>ST: 写 DATA/clipboard.json
+        CP->>CP: 刷新历史列表
+    end
+    U->>CP: 搜索/固定/删除/点击回填
+    CP->>Sys: QClipboard.setText(text)（回填）
+    CP->>Sys: remove_format_listener(hwnd)（程序关闭 HWND 销毁自动失效）

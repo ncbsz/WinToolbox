@@ -1,0 +1,72 @@
+classDiagram
+    class ClipboardStore {
+        -path: str
+        -limit: int
+        -entries: list[dict]
+        +load() list
+        +save() None
+        +push(text) bool
+        +delete(index) None
+        +clear() None
+        +toggle_pin(index) None
+    }
+
+    class ClipboardPage {
+        +title: str
+        +__init__(win)
+        +nativeEvent(eventType, message)
+        +_on_clipboard_changed()
+        +_fill() None
+        +_fill_back(text) None
+    }
+
+    class TreemapView {
+        +node_clicked: Signal(str)
+        +__init__(parent, dark)
+        +set_data(nodes) None
+        +set_breadcrumb(parts) None
+        +paintEvent(e)
+        +mouseMoveEvent(e)
+        +mousePressEvent(e)
+        +contextMenuEvent(e)
+    }
+
+    class TrendChart {
+        +__init__(parent, dark)
+        +set_series(series) None
+        +set_handles_missing(flag) None
+        +paintEvent(e)
+    }
+
+    class RenameEngine {
+        +apply_rules(entries, rules) list
+        +plan_conflicts(planned) list
+        +execute_rename(planned) dict
+        +write_map(entries) None
+        +load_map() dict
+        +undo_rename(entries) dict
+    }
+
+    class PerfPage {
+        +_leak_samples: list
+        +_leak_timer: QTimer
+        +_start_leak()
+        +_leak_tick()
+        +_leak_done()
+    }
+
+    class PowerPage {
+        +_timer_target: float
+        +_timer: QTimer
+        +_schedule_start()
+        +_schedule_tick()
+        +_schedule_cancel()
+    }
+
+    ClipboardPage --> ClipboardStore : 读写历史
+    ClipboardPage ..> add_format_listener : 注册监听
+    PerfPage --> TrendChart : 渲染趋势
+    PerfPage ..> sample_process : 采样
+    PowerPage ..> power_action : 触发动作
+    DiskToolsPage --> TreemapView : 渲染树图
+    DiskToolsPage ..> dir_tree_usage : 扫描/切层

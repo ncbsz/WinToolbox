@@ -1,0 +1,1510 @@
+{
+  "resolutions": [
+    {
+      "w": 800,
+      "h": 600
+    },
+    {
+      "w": 1024,
+      "h": 768
+    },
+    {
+      "w": 1280,
+      "h": 720
+    },
+    {
+      "w": 1366,
+      "h": 768
+    },
+    {
+      "w": 1440,
+      "h": 900
+    },
+    {
+      "w": 1600,
+      "h": 900
+    },
+    {
+      "w": 1920,
+      "h": 1080
+    },
+    {
+      "w": 2560,
+      "h": 1440
+    }
+  ],
+  "counts": {
+    "PASS": 153,
+    "WARN": 15
+  },
+  "fails": [],
+  "warns": [
+    {
+      "res": "800x600",
+      "key": "cputune",
+      "name": "CPU 调试",
+      "status": "WARN",
+      "overflow": 109,
+      "detail": "outer:hbar_max=109; minSizeHint=833>vw=724; walk:109px@CpuTunePage#Page,QFrame#Card,QLabel#CardTitle,QLabel#PillBlue"
+    },
+    {
+      "res": "800x600",
+      "key": "software",
+      "name": "软件管理",
+      "status": "WARN",
+      "overflow": 92,
+      "detail": "outer:hbar_max=92; minSizeHint=826>vw=734; walk:92px@SoftwarePage#Page,QTabWidget#-,QStackedWidget#qt_tabwidget_stackedwidget,QWidget#-"
+    },
+    {
+      "res": "800x600",
+      "key": "performance",
+      "name": "内存与性能",
+      "status": "WARN",
+      "overflow": 79,
+      "detail": "outer:hbar_max=79; minSizeHint=813>vw=734; walk:79px@PerfPage#Page,QFrame#Card,QLabel#StatK,QLabel#StatV"
+    },
+    {
+      "res": "800x600",
+      "key": "network",
+      "name": "网络修复",
+      "status": "WARN",
+      "overflow": 158,
+      "detail": "outer:hbar_max=158; minSizeHint=882>vw=724; walk:158px@NetworkPage#Page,QFrame#Card,QLabel#CardTitle,QLabel#Pill"
+    },
+    {
+      "res": "800x600",
+      "key": "cleanup",
+      "name": "垃圾清理",
+      "status": "WARN",
+      "overflow": 48,
+      "detail": "outer:hbar_max=48; minSizeHint=782>vw=734; walk:48px@CleanupPage#Page,QLabel#Pill,QLabel#Notice,QWidget#-"
+    },
+    {
+      "res": "800x600",
+      "key": "tools",
+      "name": "磁盘工具",
+      "status": "WARN",
+      "overflow": 75,
+      "detail": "outer:hbar_max=75; minSizeHint=799>vw=724; walk:75px@DiskToolsPage#Page,QTabWidget#-,QStackedWidget#qt_tabwidget_stackedwidget,QWidget#-"
+    },
+    {
+      "res": "800x600",
+      "key": "hub",
+      "name": "清理与诊断",
+      "status": "WARN",
+      "overflow": 338,
+      "detail": "outer:hbar_max=338; minSizeHint=1062>vw=724; walk:338px@ToolHubPage#Page,QLabel#Notice,QFrame#HubCard,QLabel#HubTitle"
+    },
+    {
+      "res": "800x600",
+      "key": "regtool",
+      "name": "注册表清理",
+      "status": "WARN",
+      "overflow": 36,
+      "detail": "outer:hbar_max=36; minSizeHint=760>vw=724; walk:36px@RegistryToolsPage#Page,QTabWidget#-,QStackedWidget#qt_tabwidget_stackedwidget,QWidget#-"
+    },
+    {
+      "res": "1024x768",
+      "key": "cputune",
+      "name": "CPU 调试",
+      "status": "WARN",
+      "overflow": 49,
+      "detail": "outer:hbar_max=49; minSizeHint=833>vw=784; walk:49px@CpuTunePage#Page,QFrame#Card,QLabel#CardTitle,QLabel#PillBlue"
+    },
+    {
+      "res": "1024x768",
+      "key": "software",
+      "name": "软件管理",
+      "status": "WARN",
+      "overflow": 32,
+      "detail": "outer:hbar_max=32; minSizeHint=826>vw=794; walk:32px@SoftwarePage#Page,QTabWidget#-,QStackedWidget#qt_tabwidget_stackedwidget,QWidget#-"
+    },
+    {
+      "res": "1024x768",
+      "key": "performance",
+      "name": "内存与性能",
+      "status": "WARN",
+      "overflow": 19,
+      "detail": "outer:hbar_max=19; minSizeHint=813>vw=794; walk:19px@PerfPage#Page"
+    },
+    {
+      "res": "1024x768",
+      "key": "network",
+      "name": "网络修复",
+      "status": "WARN",
+      "overflow": 98,
+      "detail": "outer:hbar_max=98; minSizeHint=882>vw=784; walk:98px@NetworkPage#Page,QFrame#Card,QLabel#CardTitle,QPushButton#Primary"
+    },
+    {
+      "res": "1024x768",
+      "key": "tools",
+      "name": "磁盘工具",
+      "status": "WARN",
+      "overflow": 5,
+      "detail": "outer:hbar_max=5; minSizeHint=799>vw=794; walk:5px@DiskToolsPage#Page"
+    },
+    {
+      "res": "1024x768",
+      "key": "hub",
+      "name": "清理与诊断",
+      "status": "WARN",
+      "overflow": 268,
+      "detail": "outer:hbar_max=268; minSizeHint=1062>vw=794; walk:268px@ToolHubPage#Page,QLabel#Notice,QFrame#HubCard,QLabel#CatArrow"
+    },
+    {
+      "res": "1280x720",
+      "key": "hub",
+      "name": "清理与诊断",
+      "status": "WARN",
+      "overflow": 12,
+      "detail": "outer:hbar_max=12; minSizeHint=1062>vw=1050; walk:12px@ToolHubPage#Page"
+    }
+  ],
+  "crash_at_window": [],
+  "results": [
+    {
+      "res": "800x600",
+      "key": "overview",
+      "name": "概览",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "800x600",
+      "key": "optimize",
+      "name": "系统优化",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "800x600",
+      "key": "cputune",
+      "name": "CPU 调试",
+      "status": "WARN",
+      "overflow": 109,
+      "detail": "outer:hbar_max=109; minSizeHint=833>vw=724; walk:109px@CpuTunePage#Page,QFrame#Card,QLabel#CardTitle,QLabel#PillBlue"
+    },
+    {
+      "res": "800x600",
+      "key": "power",
+      "name": "电源管理",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "800x600",
+      "key": "gpu",
+      "name": "显卡伪装",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "800x600",
+      "key": "software",
+      "name": "软件管理",
+      "status": "WARN",
+      "overflow": 92,
+      "detail": "outer:hbar_max=92; minSizeHint=826>vw=734; walk:92px@SoftwarePage#Page,QTabWidget#-,QStackedWidget#qt_tabwidget_stackedwidget,QWidget#-"
+    },
+    {
+      "res": "800x600",
+      "key": "startup",
+      "name": "启动与服务",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "800x600",
+      "key": "performance",
+      "name": "内存与性能",
+      "status": "WARN",
+      "overflow": 79,
+      "detail": "outer:hbar_max=79; minSizeHint=813>vw=734; walk:79px@PerfPage#Page,QFrame#Card,QLabel#StatK,QLabel#StatV"
+    },
+    {
+      "res": "800x600",
+      "key": "network",
+      "name": "网络修复",
+      "status": "WARN",
+      "overflow": 158,
+      "detail": "outer:hbar_max=158; minSizeHint=882>vw=724; walk:158px@NetworkPage#Page,QFrame#Card,QLabel#CardTitle,QLabel#Pill"
+    },
+    {
+      "res": "800x600",
+      "key": "netinfo",
+      "name": "网络信息",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "800x600",
+      "key": "dns",
+      "name": "DNS 检测",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "800x600",
+      "key": "ports",
+      "name": "端口与连接",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "800x600",
+      "key": "cleanup",
+      "name": "垃圾清理",
+      "status": "WARN",
+      "overflow": 48,
+      "detail": "outer:hbar_max=48; minSizeHint=782>vw=734; walk:48px@CleanupPage#Page,QLabel#Pill,QLabel#Notice,QWidget#-"
+    },
+    {
+      "res": "800x600",
+      "key": "tools",
+      "name": "磁盘工具",
+      "status": "WARN",
+      "overflow": 75,
+      "detail": "outer:hbar_max=75; minSizeHint=799>vw=724; walk:75px@DiskToolsPage#Page,QTabWidget#-,QStackedWidget#qt_tabwidget_stackedwidget,QWidget#-"
+    },
+    {
+      "res": "800x600",
+      "key": "hub",
+      "name": "清理与诊断",
+      "status": "WARN",
+      "overflow": 338,
+      "detail": "outer:hbar_max=338; minSizeHint=1062>vw=724; walk:338px@ToolHubPage#Page,QLabel#Notice,QFrame#HubCard,QLabel#HubTitle"
+    },
+    {
+      "res": "800x600",
+      "key": "regtool",
+      "name": "注册表清理",
+      "status": "WARN",
+      "overflow": 36,
+      "detail": "outer:hbar_max=36; minSizeHint=760>vw=724; walk:36px@RegistryToolsPage#Page,QTabWidget#-,QStackedWidget#qt_tabwidget_stackedwidget,QWidget#-"
+    },
+    {
+      "res": "800x600",
+      "key": "systool",
+      "name": "系统组件",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "800x600",
+      "key": "policies",
+      "name": "策略诊断",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "800x600",
+      "key": "unlock",
+      "name": "文件解锁",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "800x600",
+      "key": "probe",
+      "name": "功能自检",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "800x600",
+      "key": "settings",
+      "name": "设置",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1024x768",
+      "key": "overview",
+      "name": "概览",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1024x768",
+      "key": "optimize",
+      "name": "系统优化",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1024x768",
+      "key": "cputune",
+      "name": "CPU 调试",
+      "status": "WARN",
+      "overflow": 49,
+      "detail": "outer:hbar_max=49; minSizeHint=833>vw=784; walk:49px@CpuTunePage#Page,QFrame#Card,QLabel#CardTitle,QLabel#PillBlue"
+    },
+    {
+      "res": "1024x768",
+      "key": "power",
+      "name": "电源管理",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1024x768",
+      "key": "gpu",
+      "name": "显卡伪装",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1024x768",
+      "key": "software",
+      "name": "软件管理",
+      "status": "WARN",
+      "overflow": 32,
+      "detail": "outer:hbar_max=32; minSizeHint=826>vw=794; walk:32px@SoftwarePage#Page,QTabWidget#-,QStackedWidget#qt_tabwidget_stackedwidget,QWidget#-"
+    },
+    {
+      "res": "1024x768",
+      "key": "startup",
+      "name": "启动与服务",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1024x768",
+      "key": "performance",
+      "name": "内存与性能",
+      "status": "WARN",
+      "overflow": 19,
+      "detail": "outer:hbar_max=19; minSizeHint=813>vw=794; walk:19px@PerfPage#Page"
+    },
+    {
+      "res": "1024x768",
+      "key": "network",
+      "name": "网络修复",
+      "status": "WARN",
+      "overflow": 98,
+      "detail": "outer:hbar_max=98; minSizeHint=882>vw=784; walk:98px@NetworkPage#Page,QFrame#Card,QLabel#CardTitle,QPushButton#Primary"
+    },
+    {
+      "res": "1024x768",
+      "key": "netinfo",
+      "name": "网络信息",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1024x768",
+      "key": "dns",
+      "name": "DNS 检测",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1024x768",
+      "key": "ports",
+      "name": "端口与连接",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1024x768",
+      "key": "cleanup",
+      "name": "垃圾清理",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1024x768",
+      "key": "tools",
+      "name": "磁盘工具",
+      "status": "WARN",
+      "overflow": 5,
+      "detail": "outer:hbar_max=5; minSizeHint=799>vw=794; walk:5px@DiskToolsPage#Page"
+    },
+    {
+      "res": "1024x768",
+      "key": "hub",
+      "name": "清理与诊断",
+      "status": "WARN",
+      "overflow": 268,
+      "detail": "outer:hbar_max=268; minSizeHint=1062>vw=794; walk:268px@ToolHubPage#Page,QLabel#Notice,QFrame#HubCard,QLabel#CatArrow"
+    },
+    {
+      "res": "1024x768",
+      "key": "regtool",
+      "name": "注册表清理",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1024x768",
+      "key": "systool",
+      "name": "系统组件",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1024x768",
+      "key": "policies",
+      "name": "策略诊断",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1024x768",
+      "key": "unlock",
+      "name": "文件解锁",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1024x768",
+      "key": "probe",
+      "name": "功能自检",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1024x768",
+      "key": "settings",
+      "name": "设置",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1280x720",
+      "key": "overview",
+      "name": "概览",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1280x720",
+      "key": "optimize",
+      "name": "系统优化",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1280x720",
+      "key": "cputune",
+      "name": "CPU 调试",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1280x720",
+      "key": "power",
+      "name": "电源管理",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1280x720",
+      "key": "gpu",
+      "name": "显卡伪装",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1280x720",
+      "key": "software",
+      "name": "软件管理",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1280x720",
+      "key": "startup",
+      "name": "启动与服务",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1280x720",
+      "key": "performance",
+      "name": "内存与性能",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1280x720",
+      "key": "network",
+      "name": "网络修复",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1280x720",
+      "key": "netinfo",
+      "name": "网络信息",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1280x720",
+      "key": "dns",
+      "name": "DNS 检测",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1280x720",
+      "key": "ports",
+      "name": "端口与连接",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1280x720",
+      "key": "cleanup",
+      "name": "垃圾清理",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1280x720",
+      "key": "tools",
+      "name": "磁盘工具",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1280x720",
+      "key": "hub",
+      "name": "清理与诊断",
+      "status": "WARN",
+      "overflow": 12,
+      "detail": "outer:hbar_max=12; minSizeHint=1062>vw=1050; walk:12px@ToolHubPage#Page"
+    },
+    {
+      "res": "1280x720",
+      "key": "regtool",
+      "name": "注册表清理",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1280x720",
+      "key": "systool",
+      "name": "系统组件",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1280x720",
+      "key": "policies",
+      "name": "策略诊断",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1280x720",
+      "key": "unlock",
+      "name": "文件解锁",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1280x720",
+      "key": "probe",
+      "name": "功能自检",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1280x720",
+      "key": "settings",
+      "name": "设置",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1366x768",
+      "key": "overview",
+      "name": "概览",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1366x768",
+      "key": "optimize",
+      "name": "系统优化",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1366x768",
+      "key": "cputune",
+      "name": "CPU 调试",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1366x768",
+      "key": "power",
+      "name": "电源管理",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1366x768",
+      "key": "gpu",
+      "name": "显卡伪装",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1366x768",
+      "key": "software",
+      "name": "软件管理",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1366x768",
+      "key": "startup",
+      "name": "启动与服务",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1366x768",
+      "key": "performance",
+      "name": "内存与性能",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1366x768",
+      "key": "network",
+      "name": "网络修复",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1366x768",
+      "key": "netinfo",
+      "name": "网络信息",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1366x768",
+      "key": "dns",
+      "name": "DNS 检测",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1366x768",
+      "key": "ports",
+      "name": "端口与连接",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1366x768",
+      "key": "cleanup",
+      "name": "垃圾清理",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1366x768",
+      "key": "tools",
+      "name": "磁盘工具",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1366x768",
+      "key": "hub",
+      "name": "清理与诊断",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1366x768",
+      "key": "regtool",
+      "name": "注册表清理",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1366x768",
+      "key": "systool",
+      "name": "系统组件",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1366x768",
+      "key": "policies",
+      "name": "策略诊断",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1366x768",
+      "key": "unlock",
+      "name": "文件解锁",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1366x768",
+      "key": "probe",
+      "name": "功能自检",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1366x768",
+      "key": "settings",
+      "name": "设置",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1440x900",
+      "key": "overview",
+      "name": "概览",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1440x900",
+      "key": "optimize",
+      "name": "系统优化",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1440x900",
+      "key": "cputune",
+      "name": "CPU 调试",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1440x900",
+      "key": "power",
+      "name": "电源管理",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1440x900",
+      "key": "gpu",
+      "name": "显卡伪装",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1440x900",
+      "key": "software",
+      "name": "软件管理",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1440x900",
+      "key": "startup",
+      "name": "启动与服务",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1440x900",
+      "key": "performance",
+      "name": "内存与性能",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1440x900",
+      "key": "network",
+      "name": "网络修复",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1440x900",
+      "key": "netinfo",
+      "name": "网络信息",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1440x900",
+      "key": "dns",
+      "name": "DNS 检测",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1440x900",
+      "key": "ports",
+      "name": "端口与连接",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1440x900",
+      "key": "cleanup",
+      "name": "垃圾清理",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1440x900",
+      "key": "tools",
+      "name": "磁盘工具",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1440x900",
+      "key": "hub",
+      "name": "清理与诊断",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1440x900",
+      "key": "regtool",
+      "name": "注册表清理",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1440x900",
+      "key": "systool",
+      "name": "系统组件",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1440x900",
+      "key": "policies",
+      "name": "策略诊断",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1440x900",
+      "key": "unlock",
+      "name": "文件解锁",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1440x900",
+      "key": "probe",
+      "name": "功能自检",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1440x900",
+      "key": "settings",
+      "name": "设置",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1600x900",
+      "key": "overview",
+      "name": "概览",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1600x900",
+      "key": "optimize",
+      "name": "系统优化",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1600x900",
+      "key": "cputune",
+      "name": "CPU 调试",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1600x900",
+      "key": "power",
+      "name": "电源管理",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1600x900",
+      "key": "gpu",
+      "name": "显卡伪装",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1600x900",
+      "key": "software",
+      "name": "软件管理",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1600x900",
+      "key": "startup",
+      "name": "启动与服务",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1600x900",
+      "key": "performance",
+      "name": "内存与性能",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1600x900",
+      "key": "network",
+      "name": "网络修复",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1600x900",
+      "key": "netinfo",
+      "name": "网络信息",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1600x900",
+      "key": "dns",
+      "name": "DNS 检测",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1600x900",
+      "key": "ports",
+      "name": "端口与连接",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1600x900",
+      "key": "cleanup",
+      "name": "垃圾清理",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1600x900",
+      "key": "tools",
+      "name": "磁盘工具",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1600x900",
+      "key": "hub",
+      "name": "清理与诊断",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1600x900",
+      "key": "regtool",
+      "name": "注册表清理",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1600x900",
+      "key": "systool",
+      "name": "系统组件",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1600x900",
+      "key": "policies",
+      "name": "策略诊断",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1600x900",
+      "key": "unlock",
+      "name": "文件解锁",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1600x900",
+      "key": "probe",
+      "name": "功能自检",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1600x900",
+      "key": "settings",
+      "name": "设置",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1920x1080",
+      "key": "overview",
+      "name": "概览",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1920x1080",
+      "key": "optimize",
+      "name": "系统优化",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1920x1080",
+      "key": "cputune",
+      "name": "CPU 调试",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1920x1080",
+      "key": "power",
+      "name": "电源管理",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1920x1080",
+      "key": "gpu",
+      "name": "显卡伪装",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1920x1080",
+      "key": "software",
+      "name": "软件管理",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1920x1080",
+      "key": "startup",
+      "name": "启动与服务",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1920x1080",
+      "key": "performance",
+      "name": "内存与性能",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1920x1080",
+      "key": "network",
+      "name": "网络修复",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1920x1080",
+      "key": "netinfo",
+      "name": "网络信息",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1920x1080",
+      "key": "dns",
+      "name": "DNS 检测",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1920x1080",
+      "key": "ports",
+      "name": "端口与连接",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1920x1080",
+      "key": "cleanup",
+      "name": "垃圾清理",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1920x1080",
+      "key": "tools",
+      "name": "磁盘工具",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1920x1080",
+      "key": "hub",
+      "name": "清理与诊断",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1920x1080",
+      "key": "regtool",
+      "name": "注册表清理",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1920x1080",
+      "key": "systool",
+      "name": "系统组件",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1920x1080",
+      "key": "policies",
+      "name": "策略诊断",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1920x1080",
+      "key": "unlock",
+      "name": "文件解锁",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1920x1080",
+      "key": "probe",
+      "name": "功能自检",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "1920x1080",
+      "key": "settings",
+      "name": "设置",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "2560x1440",
+      "key": "overview",
+      "name": "概览",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "2560x1440",
+      "key": "optimize",
+      "name": "系统优化",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "2560x1440",
+      "key": "cputune",
+      "name": "CPU 调试",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "2560x1440",
+      "key": "power",
+      "name": "电源管理",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "2560x1440",
+      "key": "gpu",
+      "name": "显卡伪装",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "2560x1440",
+      "key": "software",
+      "name": "软件管理",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "2560x1440",
+      "key": "startup",
+      "name": "启动与服务",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "2560x1440",
+      "key": "performance",
+      "name": "内存与性能",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "2560x1440",
+      "key": "network",
+      "name": "网络修复",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "2560x1440",
+      "key": "netinfo",
+      "name": "网络信息",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "2560x1440",
+      "key": "dns",
+      "name": "DNS 检测",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "2560x1440",
+      "key": "ports",
+      "name": "端口与连接",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "2560x1440",
+      "key": "cleanup",
+      "name": "垃圾清理",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "2560x1440",
+      "key": "tools",
+      "name": "磁盘工具",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "2560x1440",
+      "key": "hub",
+      "name": "清理与诊断",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "2560x1440",
+      "key": "regtool",
+      "name": "注册表清理",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "2560x1440",
+      "key": "systool",
+      "name": "系统组件",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "2560x1440",
+      "key": "policies",
+      "name": "策略诊断",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "2560x1440",
+      "key": "unlock",
+      "name": "文件解锁",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "2560x1440",
+      "key": "probe",
+      "name": "功能自检",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    },
+    {
+      "res": "2560x1440",
+      "key": "settings",
+      "name": "设置",
+      "status": "PASS",
+      "overflow": 0,
+      "detail": ""
+    }
+  ]
+}

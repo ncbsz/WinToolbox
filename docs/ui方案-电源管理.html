@@ -1,0 +1,400 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>电源管理 · UI 修改方案（WinToolbox）</title>
+<style>
+/* ============================================================
+   令牌层 —— 全部取自 theme.py 真实调色板，非新造色
+   ============================================================ */
+:root[data-theme="dark"]{
+  --bg:#0B0F16; --panel:#0E131B; --panel2:#151B25;
+  --card:#121826; --card2:#1A2231; --line:#1F2937; --line2:#2B3648;
+  --track:#1B2432; --border-b:#080B10;
+  --text:#E8EEF7; --text2:#94A3B8; --text3:#64748B;
+  --ok:#22C55E; --ok-bg:#0E2A1B; --warn:#F59E0B; --warn-bg:#2E2208;
+  --err:#F87171; --err-bg:#331317;
+  --accent:#2B8CFF; --accent-soft:#10233F;
+  --shadow:0 8px 28px rgba(0,0,0,.32);
+}
+:root[data-theme="light"]{
+  --bg:#F5F7FA; --panel:#FFFFFF; --panel2:#F5F7FA;
+  --card:#FFFFFF; --card2:#EEF2F7; --line:#E3E8EF; --line2:#CFD6DF;
+  --track:#EAEEF3; --border-b:#D8DEE7;
+  --text:#131A22; --text2:#4A5561; --text3:#78838F;
+  --ok:#15803D; --ok-bg:#DCFCE7; --warn:#B45309; --warn-bg:#FEF3C7;
+  --err:#B91C1C; --err-bg:#FEE2E2;
+  --accent:#2B8CFF; --accent-soft:#DBEAFE;
+  --shadow:0 8px 28px rgba(19,26,34,.08);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{
+  background:var(--bg); color:var(--text);
+  font-family:"Microsoft YaHei UI","PingFang SC",sans-serif;
+  font-size:14px; line-height:1.65; padding:28px 20px 80px;
+  transition:background .25s,color .25s;
+}
+.wrap{max-width:1060px;margin:0 auto}
+h1{font-size:26px;letter-spacing:-.02em;font-weight:700}
+h1 small{font-size:13px;color:var(--text3);font-weight:400;margin-left:10px}
+.sub{color:var(--text2);margin:6px 0 22px;font-size:13px}
+h2{font-size:17px;margin:34px 0 14px;letter-spacing:-.01em;display:flex;align-items:center;gap:8px}
+h2::after{content:"";flex:1;height:1px;background:var(--line)}
+.num{font-variant-numeric:tabular-nums}
+.mono{font-family:Consolas,"Cascadia Mono",monospace;font-size:12.5px}
+
+/* 方案速览卡 */
+.dirnote{background:var(--card);border:1px solid var(--line);border-radius:10px;
+  padding:14px 18px;font-size:13.5px;color:var(--text2)}
+.dirnote b{color:var(--text)}
+.changes{display:grid;grid-template-columns:repeat(auto-fit,minmax(310px,1fr));gap:10px;margin-top:12px}
+.chg{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:13px 15px}
+.chg .tag{display:inline-block;font-size:11px;font-weight:700;color:var(--accent);
+  background:var(--accent-soft);border-radius:6px;padding:1px 8px;margin-bottom:6px}
+.chg .from{font-size:12.5px;color:var(--text3)}
+.chg .to{font-size:13px;margin-top:3px}
+.chg .to b{color:var(--text)}
+.order{margin-top:14px;display:flex;gap:8px;flex-wrap:wrap}
+.ord{background:var(--card);border:1px solid var(--line);border-radius:8px;
+  padding:8px 14px;font-size:13px;color:var(--text2)}
+.ord b{color:var(--text);margin-right:6px}
+.ord.rec{border-color:var(--accent);color:var(--text)}
+.ord .pill{font-size:11px;color:var(--accent);margin-left:6px}
+
+/* 主题切换 */
+.themeswitch{position:fixed;top:18px;right:22px;z-index:9;background:var(--card);
+  border:1px solid var(--line);color:var(--text2);border-radius:8px;padding:7px 14px;
+  cursor:pointer;font-size:13px;font-family:inherit}
+.themeswitch:hover{color:var(--text);border-color:var(--line2)}
+
+/* ============================================================
+   效果预览 —— 模拟应用内页面
+   ============================================================ */
+.appframe{background:var(--bg);border:1px solid var(--line);border-radius:14px;
+  overflow:hidden;box-shadow:var(--shadow)}
+.appbar{background:var(--panel);border-bottom:1px solid var(--border-b);
+  padding:10px 18px;display:flex;align-items:center;gap:10px}
+.appbar .dot{width:9px;height:9px;border-radius:50%;background:var(--accent)}
+.appbar .t{font-size:14px;font-weight:600}
+.appbody{padding:16px 18px 22px;max-height:none}
+
+/* ① 顶部「当前生效」状态条 —— 记忆点 */
+.statusbar{display:flex;align-items:center;gap:12px;background:var(--card);
+  border:1px solid var(--line);border-left:3px solid var(--ok);border-radius:10px;
+  padding:10px 16px;margin-bottom:10px;position:relative}
+.statusbar .lbl{font-size:12px;color:var(--text3)}
+.statusbar .plan{font-size:15px;font-weight:700}
+.statusbar .chip{font-size:11.5px;border-radius:20px;padding:2px 10px}
+.chip.ok{color:var(--ok);background:var(--ok-bg)}
+.chip.warn{color:var(--warn);background:var(--warn-bg)}
+.statusbar .epp{margin-left:auto;font-size:12.5px;color:var(--text2)}
+.statusbar .epp b{color:var(--text)}
+
+/* ② 折叠说明条 */
+.tipbar{background:var(--card);border:1px solid var(--line);border-radius:10px;
+  padding:8px 16px;margin-bottom:12px;font-size:12.5px;color:var(--text2)}
+.tipbar a{color:var(--accent);cursor:pointer;text-decoration:none;user-select:none}
+.tipbar .full{display:none;margin-top:6px;padding-top:6px;border-top:1px dashed var(--line)}
+.tipbar.open .full{display:block}
+.tipbar .arrow{display:inline-block;transition:transform .18s ease-out;font-size:10px}
+.tipbar.open .arrow{transform:rotate(180deg)}
+
+/* 页签 */
+.tabs{display:flex;gap:4px;background:var(--panel);border:1px solid var(--line);
+  border-radius:9px;padding:3px;width:max-content;margin-bottom:14px}
+.tab{border:0;background:transparent;color:var(--text2);font-size:13.5px;
+  padding:6px 20px;border-radius:7px;cursor:pointer;font-family:inherit;
+  transition:background .15s,color .15s}
+.tab:hover{color:var(--text)}
+.tab.on{background:var(--card2);color:var(--text);font-weight:600}
+.tabpane{display:none}
+.tabpane.on{display:block;animation:fadein .22s ease-out}
+@keyframes fadein{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+
+/* 卡片（对应 Qt card()） */
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;
+  border-bottom:1px solid var(--border-b);padding:12px 16px 14px;margin-bottom:12px}
+.card .hd{display:flex;align-items:center;gap:10px;margin-bottom:9px}
+.card .hd .ct{font-size:14px;font-weight:700}
+.card .hd .ops{margin-left:auto;display:flex;gap:6px}
+
+/* 模板三卡 */
+.tplrow{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:12px}
+.tpl{background:var(--card);border:1px solid var(--line);border-radius:10px;
+  padding:12px 14px}
+.tpl .nm{font-size:13.5px;font-weight:700;display:flex;align-items:center;gap:8px}
+.tpl .nm::before{content:"";width:8px;height:8px;border-radius:50%;
+  background:var(--accent);opacity:.85}
+.tpl.saver .nm::before{background:var(--ok)}
+.tpl .ds{font-size:12px;color:var(--text3);margin:4px 0 10px;min-height:34px}
+
+/* 按钮（对应 Qt btn()） */
+.bt{border:1px solid var(--line2);background:var(--panel);color:var(--text);
+  border-radius:7px;padding:5px 14px;font-size:12.5px;cursor:pointer;font-family:inherit;
+  transition:background .15s,border-color .15s}
+.bt:hover{background:var(--panel2);border-color:var(--line2)}
+.bt.pri{background:var(--accent);border-color:var(--accent);color:#fff}
+.bt.pri:hover{filter:brightness(1.1)}
+.bt.dgr{color:var(--err);border-color:var(--err)}
+.bt.dgr:hover{background:var(--err-bg)}
+.bt.sm{padding:3px 11px;font-size:12px}
+
+/* 表格 */
+table{width:100%;border-collapse:collapse;font-size:12.8px}
+th{background:var(--card2);color:var(--text2);font-weight:600;text-align:left;
+  padding:6px 12px;border-bottom:1px solid var(--line);font-size:12px}
+td{padding:6px 12px;border-bottom:1px solid var(--line)}
+tr:last-child td{border-bottom:0}
+tr.act td{color:var(--text);font-weight:600}
+tr.act td:first-child{box-shadow:inset 2px 0 0 var(--ok)}
+td .st{color:var(--ok);font-size:11.5px}
+td .guid{color:var(--text3)}
+
+/* 内嵌警示条（隐藏计划提示 —— 窄条，不再是整宽 warn 色块） */
+.inline-warn{display:flex;align-items:center;gap:8px;background:var(--warn-bg);
+  color:var(--warn);border-radius:7px;padding:5px 12px;font-size:12px;margin-bottom:8px}
+
+/* 表单行 */
+.frow{display:flex;align-items:center;gap:10px;margin-bottom:9px;flex-wrap:wrap}
+.frow label{font-size:12.8px;color:var(--text2);white-space:nowrap}
+select,.spin{background:var(--panel);border:1px solid var(--line2);color:var(--text);
+  border-radius:7px;padding:5px 10px;font-size:12.8px;font-family:inherit}
+.spin{width:74px;text-align:center;font-variant-numeric:tabular-nums}
+
+/* EPP 滑条 + ③ 分段式快捷档位 */
+.epprow{display:flex;align-items:center;gap:12px;margin:4px 0 10px}
+input[type=range]{flex:1;accent-color:var(--accent);height:4px}
+.eppv{font-family:Consolas,monospace;font-size:14px;font-weight:700;min-width:34px;text-align:center}
+.seg{display:flex;border:1px solid var(--line2);border-radius:8px;overflow:hidden}
+.seg button{border:0;background:var(--panel);color:var(--text2);padding:5px 18px;
+  cursor:pointer;font-size:12.5px;font-family:inherit;border-right:1px solid var(--line);
+  transition:background .15s,color .15s}
+.seg button:last-child{border-right:0}
+.seg button:hover{color:var(--text);background:var(--panel2)}
+.seg button.on{background:var(--accent-soft);color:var(--accent);font-weight:700}
+
+/* ④ 快捷档位说明（内联小字替代独立 notice） */
+.hint{font-size:11.5px;color:var(--text3);margin-top:2px}
+
+/* 改动点徽标 */
+.mark{display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;
+  border-radius:50%;background:var(--accent);color:#fff;font-size:10.5px;font-weight:700;
+  cursor:help;vertical-align:1px;flex:none}
+.mark.sm{width:15px;height:15px;font-size:9.5px}
+
+.mut{color:var(--text3);font-size:12px}
+.rowfoot{display:flex;align-items:center;gap:8px;margin-top:10px}
+.rowfoot .sp{flex:1}
+@media (max-width:760px){.tplrow{grid-template-columns:1fr}.statusbar .epp{display:none}}
+</style>
+</head>
+<body>
+<button class="themeswitch" onclick="tg()">◐ 切换深色 / 浅色</button>
+<div class="wrap">
+
+<h1>电源管理 · UI 修改方案<small>v1.5</small></h1>
+<div class="sub">定调：<b>工业实用</b>（仪表盘层次 · 等宽数字 · 发丝边框）—— 不换字体、不换色，在现有 theme.py 令牌内做「减法 + 分层」</div>
+
+<div class="dirnote">
+  <b>核心判断：</b>问题不是"丑"，是<b>7 个视觉块全部平铺、没有层次</b> —— 说明文字和功能控件抢同一级注意力。
+  方案只做三件事：<b>分页签</b>（先找功能 → 再调参数）、<b>降文字</b>（说明折叠成一行）、<b>立主线</b>（顶部一条"当前生效"状态贯穿全页）。
+  所有颜色均来自现有调色板令牌，实现零新增主题代码。
+</div>
+
+<h2>改动点（6 项）</h2>
+<div class="changes">
+  <div class="chg"><span class="tag">① 状态条</span>
+    <div class="from">现状：当前生效哪个计划要自己看表格第一行，隐藏计划提示藏在卡片中间。</div>
+    <div class="to"><b>页面顶部加一条"当前生效"状态条</b>：计划名 + 生效 chip + EPP 值 + 隐藏计划警告，全页主线，唯一记忆点。</div>
+  </div>
+  <div class="chg"><span class="tag">② 拆页签</span>
+    <div class="from">现状：计划列表 / 参数 / 导入 / 对比 4 张大卡平铺，滚动两屏才见底。</div>
+    <div class="to"><b>「计划管理」「参数调优」两个页签</b>：管理与导入归前页，参数与对比归后页；页签沿用设置页既有样式。</div>
+  </div>
+  <div class="chg"><span class="tag">③ 说明折叠</span>
+    <div class="from">现状：顶部 2 行大 notice + 每张卡里 1 条 info，共 5 段说明文字。</div>
+    <div class="to"><b>每卡只留一行摘要 +「详情 ▾」展开</b>；长说明收进展开区或 tooltip，首屏文字量减约七成。</div>
+  </div>
+  <div class="chg"><span class="tag">④ 快捷档位分段化</span>
+    <div class="from">现状：「快捷档位」三个普通按钮排一行，和模板卡片的"启用"按钮长得一样，像重复功能。</div>
+    <div class="to"><b>改成紧贴 EPP 滑条的分段控件</b>（省电/均衡/性能），视觉归属明确 —— 实际功能不重复：模板=切整个计划，档位=只调 EPP 数值。</div>
+  </div>
+  <div class="chg"><span class="tag">⑤ 模板卡降噪</span>
+    <div class="from">现状：三张模板卡里各嵌一条 info notice，卡高被文字撑开，三卡不等高。</div>
+    <div class="to"><b>一句话副标（固定两行高）</b>，完整说明进 tooltip；三卡等高对齐。</div>
+  </div>
+  <div class="chg"><span class="tag">⑥ 密度统一</span>
+    <div class="from">现状：卡片间距 12、表格高度 180/190/196 三种、行距偏松。</div>
+    <div class="to"><b>统一间距 10、表格高度 190、表格行距收紧</b>；隐藏计划/外部改动提示改为表头上方窄条。</div>
+  </div>
+</div>
+
+<h2>实施顺序</h2>
+<div class="order">
+  <div class="ord rec"><b>P1</b>③⑤⑥ 纯视觉，不动结构<span class="pill">推荐先做</span></div>
+  <div class="ord"><b>P2</b>①④ 状态条 + 分段控件</div>
+  <div class="ord"><b>P3</b>② 拆页签（需同步审计切片 / regress / 预览图重拍）</div>
+</div>
+
+<h2>效果预览（可交互：页签可点、说明可展开、右上有主题切换）</h2>
+<div class="appframe">
+  <div class="appbar"><span class="dot"></span><span class="t">电源管理</span></div>
+  <div class="appbody">
+
+    <!-- ① 状态条 -->
+    <div class="statusbar">
+      <span class="mark" title="改动①：新增顶部状态条。数据来自现有 power_active_snapshot()，隐藏计划警告沿用 lb_hidden_act 的判定，只是搬位置、改样式。">1</span>
+      <span class="lbl">当前生效</span>
+      <span class="plan">RW performance PRO</span>
+      <span class="chip ok">生效中</span>
+      <span class="chip warn">系统隐藏计划 · 由厂商控制中心管理</span>
+      <span class="epp num">EPP <b>0</b>（最高性能）· 最小/最大 <b class="num">5%–100%</b></span>
+    </div>
+
+    <!-- ③ 折叠说明 -->
+    <div class="tipbar" id="tip">
+      <span class="mark sm" title="改动③：原 2 行大 notice 折叠成一行摘要，点击「详情」展开。Qt 侧用 QToolButton+QLabel setMaximumHeight(0/…) + tween_dur() 动画。">3</span>
+      电源计划决定 CPU 在性能与省电之间怎么取舍，改动会立即写入系统。
+      <a onclick="document.getElementById('tip').classList.toggle('open')">详情 <span class="arrow">▾</span></a>
+      <div class="full">计划列表上右键：第一项「删除电源计划」、第二项「修改电源计划」（走控制面板）。当前生效的计划不能删除 —— 想删它，先右键「设为当前计划」切到别的计划。</div>
+    </div>
+
+    <!-- ② 页签 -->
+    <span class="mark" title="改动②：拆成两个页签。Qt 侧用 QTabWidget（已有样式），首次切换才加载沿用 _loaded 惰性模式。">2</span>
+    <div class="tabs">
+      <button class="tab on" onclick="tab(0,this)">计划管理</button>
+      <button class="tab" onclick="tab(1,this)">参数调优</button>
+    </div>
+
+    <!-- ===== 页签 1：计划管理 ===== -->
+    <div class="tabpane on" id="p0">
+      <!-- ⑤ 模板卡 -->
+      <div class="tplrow">
+        <span class="mark" title="改动⑤：卡内 notice 移到 tooltip，副标固定两行高，三卡等高。">5</span>
+        <div class="tpl" title="Windows 内置模板，适合游戏与多数生产力场景。">
+          <div class="nm">高性能</div>
+          <div class="ds">Windows 内置模板，适合游戏与多数生产力场景。</div>
+          <button class="bt pri">启用</button>
+        </div>
+        <div class="tpl" title="从 Windows 官方模板复制后启用（默认隐藏）。">
+          <div class="nm">卓越性能</div>
+          <div class="ds">从 Windows 官方模板复制后启用（默认隐藏）。</div>
+          <button class="bt">启用</button>
+        </div>
+        <div class="tpl saver" title="压低功耗与发热，笔记本在外时用。">
+          <div class="nm">节能</div>
+          <div class="ds">压低功耗与发热，笔记本在外时用。</div>
+          <button class="bt">启用</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="hd">
+          <span class="mark sm" title="改动⑥：隐藏计划/外部改动提示改为表头上方窄条，不再是整宽 warn 色块。">6</span>
+          <span class="ct">电源计划列表</span>
+          <span class="ops"><button class="bt sm">刷新</button><button class="bt sm dgr">删除所选</button></span>
+        </div>
+        <div class="inline-warn">⚠ 当前生效的是系统隐藏计划「高性能」——它不在下方列表里，由厂商控制中心管理，属正常现象。</div>
+        <table>
+          <tr><th>计划名称</th><th>状态</th><th>计划 GUID</th></tr>
+          <tr class="act"><td>RW performance PRO</td><td><span class="st">● 当前生效</span></td><td class="guid mono">a1b2c3d4-…-e5f6</td></tr>
+          <tr><td>平衡</td><td class="mut">—</td><td class="guid mono">381b4222-…-f697</td></tr>
+          <tr><td>节能</td><td class="mut">—</td><td class="guid mono">a1841308-…-3400</td></tr>
+        </table>
+        <div class="rowfoot">
+          <span class="mut">当前生效的计划不能删除。</span>
+          <span class="sp"></span>
+          <button class="bt">恢复默认电源计划</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="hd"><span class="ct">导入 .pow 电源计划</span>
+          <span class="ops"><button class="bt sm">重新扫描</button></span></div>
+        <table>
+          <tr><th>本机文件 / 计划</th><th>来源</th></tr>
+          <tr><td>RW performance PRO  Power Scheme.pow</td><td class="mut">桌面文件</td></tr>
+          <tr><td>RW performance PRO（已修复 GUID）.pow</td><td class="mut">用户目录</td></tr>
+        </table>
+        <div class="rowfoot">
+          <span class="mut num">扫描到 2 个候选 · 导入后自动回读列表验证</span>
+          <span class="sp"></span>
+          <button class="bt">选择其他文件</button><button class="bt pri">导入并启用</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ===== 页签 2：参数调优 ===== -->
+    <div class="tabpane" id="p1">
+      <div class="card">
+        <div class="hd"><span class="ct">处理器性能参数</span></div>
+        <div class="frow"><label>电源计划：</label>
+          <select style="flex:1"><option>RW performance PRO（当前生效）</option><option>平衡</option><option>节能</option></select>
+          <button class="bt pri">设为当前计划</button>
+        </div>
+        <div class="frow"><label>处理器最小状态 %：</label><input class="spin num" value="5">
+          <label>最大状态 %：</label><input class="spin num" value="100">
+          <button class="bt pri">应用到该计划</button>
+        </div>
+        <div class="epprow">
+          <label style="font-size:12.8px;color:var(--text2);white-space:nowrap">能效偏好 EPP：</label>
+          <input type="range" min="0" max="100" value="0">
+          <span class="eppv">0</span>
+          <button class="bt">应用到该计划</button>
+        </div>
+        <div class="frow" style="margin-bottom:2px">
+          <span class="mark sm" title="改动④：快捷档位改为紧贴滑条的分段控件，视觉归属 EPP；功能本身不与模板卡重复（模板切计划、档位调数值）。">4</span>
+          <label>快捷档位：</label>
+          <div class="seg">
+            <button onclick="seg(this,80)">省电</button>
+            <button onclick="seg(this,50)">均衡</button>
+            <button class="on" onclick="seg(this,0)">性能</button>
+          </div>
+          <span class="hint">只调整当前计划的 EPP 数值，不切换电源计划</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="hd"><span class="ct">各计划参数对比</span>
+          <span class="ops"><button class="bt sm">读取各计划参数</button></span></div>
+        <table>
+          <tr><th>电源计划</th><th>最小状态 %</th><th>最大状态 %</th><th>EPP</th><th>状态</th></tr>
+          <tr class="act"><td>RW performance PRO</td><td class="num">5</td><td class="num">100</td><td class="num">0</td><td><span class="st">已读取</span></td></tr>
+          <tr><td>平衡</td><td class="num">5</td><td class="num">100</td><td class="num">50</td><td><span class="st">已读取</span></td></tr>
+          <tr><td>节能</td><td class="num">5</td><td class="num">100</td><td class="num">80</td><td><span class="st">已读取</span></td></tr>
+        </table>
+        <div class="rowfoot"><span class="mut">读取要逐个计划问一次系统（每个约 0.2 秒），点按钮才开始。</span></div>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<h2>落地映射与守卫</h2>
+<div class="dirnote">
+  <b>Qt 落地：</b>页签用 QTabWidget（沿用设置页样式与 <span class="mono">_loaded</span> 惰性加载）；折叠说明用 <span class="mono">QLabel.setMaximumHeight(0/…)</span> + 现有 <span class="mono">tween_dur()</span>（140–260ms OutCubic）；状态条数据复用 <span class="mono">power_active_snapshot()</span>；分段控件用 QSS <span class="mono">:checked</span> 状态，颜色只用 <span class="mono">palette()</span> 真有名字（ACCENT/ACCENT_SOFT/OK/WARN…）。<br>
+  <b>守卫同步：</b>P3 拆页签后须同步 audit_features.py 段切片与页数断言、regress_all.py 的 PAGES、tools/make_previews.py 的 PAGES/WAIT（电源页预览图重拍）、README 与 docs/功能覆盖清单.md。<b>预览图只拍初始状态，不代点按钮。</b>
+</div>
+
+</div>
+<script>
+function tab(i,el){
+  document.querySelectorAll('.tab').forEach(t=>t.classList.remove('on'));
+  document.querySelectorAll('.tabpane').forEach(p=>p.classList.remove('on'));
+  el.classList.add('on');
+  document.getElementById('p'+i).classList.add('on');
+}
+function seg(el,v){
+  el.parentElement.querySelectorAll('button').forEach(b=>b.classList.remove('on'));
+  el.classList.add('on');
+  const r=document.querySelector('input[type=range]');
+  r.value=v; document.querySelector('.eppv').textContent=v;
+}
+function tg(){
+  const h=document.documentElement;
+  h.dataset.theme = h.dataset.theme==='dark' ? 'light' : 'dark';
+}
+</script>
+</body>
+</html>
