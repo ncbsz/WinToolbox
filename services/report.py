@@ -12,6 +12,11 @@ import html
 import re
 import time
 
+# 显存/内存容量的「整 GB」口径（与 services/inspect.py 的 _bytes_gb 同源，
+# 避免报告写 4096 MB、验机页写 4 GB 这种互相打架的显示）。
+# inspect.py 对 report 只有函数内惰性引用，这里顶层 import 不成环。
+from services.inspect import _bytes_gb, _fmt_speed
+
 # 某些探测结果（磁盘序列号 / EDID 字符串）会带不可见控制字符，
 # 不清掉会让 Markdown 被当二进制、HTML 里出现乱码方块。
 _CTRL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
@@ -37,6 +42,26 @@ def _gb(n):
         v /= 1024.0
 
 
+def _mem_rows(mods):
+    """内存条明细 → 报告行：容量/频率与验机页同口径（16 GB / 3200 MHz（当前 2933））。
+
+    memory_modules() 的 speed_run 是纯显示附注字段，单独成列只会给报告添噪音，
+    这里折叠进 speed 后丢弃。
+    """
+    rows = []
+    for m in mods or []:
+        if not isinstance(m, dict):
+            continue
+        r = dict(m)
+        run = r.pop("speed_run", 0)
+        if r.get("speed"):
+            r["speed"] = _fmt_speed(r["speed"], run)
+        if r.get("capacity"):
+            r["capacity"] = _bytes_gb(r["capacity"])
+        rows.append(r)
+    return rows
+
+
 def report_data():
     """收集报告数据（只读，秒级；首次会起一次 PowerShell，之后走 server 缓存）。"""
     import server as S
@@ -58,17 +83,18 @@ def report_data():
     d["CPU 拓扑"] = {"逻辑核": _tp.get("logical"),
                      "P 核数": len(_tp.get("p_logicals") or []),
                      "E 核数": len(_tp.get("e_logicals") or [])}
-    d["内存条"] = _safe(S.memory_modules, []) or []
-    # 显存：server 给的是**字节数**，报告里要人话（0 表示集成显卡共享内存）
+    d["内存条"] = _mem_rows(_safe(S.memory_modules, []) or [])
+    # 显存：server 给的是**字节数**，报告里要人话（0 表示集成显卡/虚拟适配器共享内存）
     _gpu = _safe(S.gpu_vram, {}) or {}
     if isinstance(_gpu, dict):
         d["显卡"] = {}
         for _n, _b in _gpu.items():
             try:
-                _mb = int(_b) // 1048576
-            except Exception:
-                _mb = 0
-            d["显卡"][_n] = ("%d MB" % _mb) if _mb else "（集成/共享内存）"
+                _v = int(_b or 0)
+            except (TypeError, ValueError):
+                _v = 0
+            # 显存按 1024 进制 GB（4 GB，不是 4096 MB）；0 → 共享内存，绝不显示 0 GB
+            d["显卡"][_n] = _bytes_gb(_v) if _v > 0 else "（集成/共享内存）"
     else:
         d["显卡"] = _gpu
     d["显示器"] = _safe(S.monitors, []) or []
@@ -153,9 +179,9 @@ def report_html(d=None):
     """生成单文件 HTML（内联样式，双击可看、可直接打印成 PDF）。"""
     d = d or report_data()
     parts = ["<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">",
-             "<title>WinToolbox 系统报告</title><style>%s</style></head><body>" % _CSS,
+             "<title>win系统工具箱 系统报告</title><style>%s</style></head><body>" % _CSS,
              "<div class=\"wrap\"><h1>系统报告</h1>",
-             "<div class=\"sub\">由 WinToolbox 生成 · %s · 全部为只读探测，未改动系统"
+             "<div class=\"sub\">由 win系统工具箱 生成 · %s · 全部为只读探测，未改动系统"
              "</div>" % _e(d.get("生成时间"))]
     for k, v in d.items():
         if k == "生成时间":

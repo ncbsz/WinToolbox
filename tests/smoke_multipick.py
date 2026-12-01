@@ -38,7 +38,8 @@ def rows():
 
 
 win = A.MainWindow(admin_mode=True, dark=False, sysinfo=None)
-reg = win.pages["regtool"]
+# regtool 是惰性加载页：直接实例化（不走 goto，避免 goto 触发 refresh 清空数据）
+reg = win._resolve_page_cls("regtool")(win)
 
 print("[1] 单选下拉已换成多选 MultiPick")
 chk(hasattr(reg, "mp_issue_cat"), "有 mp_issue_cat")
@@ -48,6 +49,8 @@ chk(reg.mp_issue_cat.btn.text() == "全部", "初始按钮文字是「全部」"
 
 print()
 print("[2] 灌入假数据，覆盖多个分类")
+if hasattr(reg, "cb_fold"):
+    reg.cb_fold.setChecked(False)   # 关「折叠低置信项」，让 5 条假数据全显示（含 weak）
 reg.issues = [
     {"hive": "HKLM", "path": "\\A1", "value": "", "kind": "invalid_com_server",
      "cat": "com_server", "why": "文件丢失", "weak": False, "_checked": True},

@@ -30,6 +30,8 @@ import ctypes
 import ctypes.wintypes as wt
 import winreg
 
+from services.guard import is_protected
+
 __all__ = ["ecoqos_scan", "ecoqos_disable", "ecoqos_disable_many", "ecoqos_state",
            "throttling_off_state", "throttling_off_set"]
 
@@ -178,20 +180,25 @@ def ecoqos_disable(pid):
 def ecoqos_disable_many(rows):
     """批量解除。`rows` 是 ecoqos_scan() 的 rows（或任何含 pid/exe 的 dict 列表）。
 
-    逐项上报结果 —— 系统进程/受保护进程会失败，必须能说清是哪几个、为什么。
+    逐项上报结果。系统关键进程（services.guard.PROTECTED_PROCS）**直接跳过**
+    计入 protected，不尝试写 —— 必须能说清是哪几个、为什么。
     """
-    ok_n, fail = 0, []
+    ok_n, fail, protected = 0, [], []
     for r in rows or []:
         pid = r.get("pid")
         exe = r.get("exe") or ""
         if not pid:
+            continue
+        if is_protected(exe):
+            protected.append(exe)
             continue
         ok, err = ecoqos_disable(pid)
         if ok:
             ok_n += 1
         else:
             fail.append({"pid": pid, "exe": exe, "err": err})
-    return {"ok": ok_n, "fail": fail, "total": len(rows or [])}
+    return {"ok": ok_n, "fail": fail, "total": len(rows or []),
+            "protected": protected}
 
 
 # --------------------------------------------------------------------------

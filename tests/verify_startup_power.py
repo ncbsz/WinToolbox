@@ -175,6 +175,13 @@ class FakeMenu(QMenu):
 
 A.QMenu = FakeMenu
 
+# 菜单实现已拆到 ui_base / ui_kit（1.6 模块拆分），各自持自己的 QMenu 引用；
+# 只换 app.QMenu 已拦不住它们的 `m.exec()`（会真弹菜单阻塞）——这里同步打桩。
+import ui_base as _B                                            # noqa: E402
+import ui_kit as _K                                             # noqa: E402
+_B.QMenu = FakeMenu
+_K.QMenu = FakeMenu
+
 
 def pump(sec):
     t0 = time.time()
@@ -215,7 +222,7 @@ pump(0.4)
 chk("「全部」显示所有项（%d）" % sp.t1.rowCount(), sp.t1.rowCount() == len(sp.startup))
 
 CAPTURED.clear()
-A._column_menu(sp.t1, QPoint(60, 5))
+_K._column_menu(sp.t1, QPoint(60, 5))
 A._row_menu(sp.t1, QPoint(60, 40))
 head, body = (CAPTURED + [[], []])[0], (CAPTURED + [[], []])[1]
 chk("表头菜单：只有列调整项", "自动调整此列宽度" in head
@@ -251,6 +258,8 @@ for r in range(pw.plan_table.rowCount()):
     if plan and mx.actions()[0].isEnabled() == bool(plan.get("active")):
         bad.append(r)
 chk("当前生效的计划「删除」置灰（异常行 %s）" % (bad or "无"), not bad)
+win.goto("cputune")
+pump(1.0)
 chk("CPU 调试页已不含电源控件",
     not hasattr(win.pages["cputune"], "plan_combo")
     and not hasattr(win.pages["cputune"], "pow_table"))
@@ -283,6 +292,8 @@ win.set_theme_mode("system")
 pump(0.8)
 chk("system 模式解析到系统深浅（系统=%s 程序=%s）" % (S.system_uses_dark(), win.dark),
     win.dark == bool(S.system_uses_dark()))
+win.goto("settings")
+pump(0.8)
 sp2 = win.pages["settings"]
 chk("设置页有主题下拉，当前值 = system",
     hasattr(sp2, "combo_theme") and sp2.combo_theme.currentData() == "system")
@@ -296,13 +307,13 @@ chk("标题栏按钮图标跟随主题（%s）" % ck_title,
     ck_title == ("☀" if win.dark else "🌙"))
 win.goto("overview")
 pump(6.0)
-_g = win.pages["overview"].metrics["cpu"]["bar"]
+_g = win.pages["overview"].metrics["cpu"]["spark"]
 _c1 = _g._color
 win.set_theme_mode("light")
 pump(0.8)
-chk("自绘控件（环形表）颜色随主题重取", _g._color != _c1 and _g._dark is False)
-ck_t = win.pages["overview"].radar
-chk("雷达图 _dark 同步", ck_t._dark is False)
+chk("自绘控件（折线）颜色随主题重取", _g._color != _c1 and _g._dark is False)
+ck_t = win.pages["overview"].metrics["ping"]["spark"]
+chk("自绘控件（网络折线）_dark 同步", ck_t._dark is False)
 win._apply_theme_mode()
 chk("重复应用同一模式不会出错（幂等）", win.dark is False)
 
@@ -326,15 +337,16 @@ chk("存在受保护项与可卸载项（%d / %d）"
 chk("完全受保护的包不会被误判为可卸载",
     all(r["protected"] for r in uwp if r["name"].startswith("Microsoft.UI.Xaml")))
 chk("空清单卸载返回失败而不是抛异常", S.remove_uwp_apps([])["ok"] is False)
-_wp = getattr(win.pages.get("software"), "uwp", None)
-chk("预装应用页签挂在「软件管理」下且已实例化", _wp is not None)
 chk("导航里不再单列「预装应用」", "apps" not in [k for k, _, _ in win.NAV])
 win.goto("software")
 pump(7.0)
 _sw = win.pages["software"]
-ck_tab = (_sw.tabs.count() == 3 and _sw.tabs.tabText(1) == "预装应用"
-          and _sw.tabs.tabText(2) == "安装监视")
-chk("软件管理页三个页签（已安装软件 / 预装应用 / 安装监视）", ck_tab)
+_wp = getattr(_sw, "uwp", None)
+chk("预装应用页签挂在「软件管理」下且已实例化", _wp is not None)
+ck_tab = (_sw.tabs.count() == 4 and _sw.tabs.tabText(1) == "预装应用"
+          and _sw.tabs.tabText(2) == "安装监视"
+          and _sw.tabs.tabText(3) == "残留目录")
+chk("软件管理页四个页签（已安装软件 / 预装应用 / 安装监视 / 残留目录）", ck_tab)
 _sw.tabs.setCurrentIndex(1)
 pump(11.0)
 chk("切到预装应用页签会自动加载（%d 个）" % len(_wp.apps), len(_wp.apps) > 20)

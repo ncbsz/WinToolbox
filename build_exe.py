@@ -31,8 +31,13 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 
 def app_version():
-    """从 app.py 读 APP_VER，避免版本号在两处维护。"""
-    with open(os.path.join(HERE, "app.py"), encoding="utf-8") as f:
+    """从 version.py 读 APP_VER（版本号唯一真源）。
+
+    拆分后 APP_VER 已从 app.py 搬到 ui_base.py，1.6 收尾又收敛到零依赖的
+    version.py。这里直接读 version.py，避免正则去 app.py 里找一个已不存在的
+    定义（那会恒返回空串，导致使用说明 / 分发摘要里版本号缺失）。
+    """
+    with open(os.path.join(HERE, "version.py"), encoding="utf-8") as f:
         m = re.search(r'^APP_VER\s*=\s*["\']([^"\']+)["\']', f.read(), re.M)
     return m.group(1) if m else ""
 
@@ -66,11 +71,11 @@ def build():
         print(r.stdout[-3000:] if r.stdout else "")
         print((r.stderr or "")[-2000:])
         sys.exit("PyInstaller 构建失败")
-    exe = os.path.join(HERE, "dist", "WinToolbox.exe")
+    exe = os.path.join(HERE, "dist", "win系统工具箱.exe")
     print("exe: %.2f MB" % (os.path.getsize(exe) / 1048576))
     # 成品：WinToolbox 目录 + 项目根目录各一份
-    for dst in (os.path.join(HERE, "WinToolbox.exe"),
-                os.path.join(ROOT, "WinToolbox.exe")):
+    for dst in (os.path.join(HERE, "win系统工具箱.exe"),
+                os.path.join(ROOT, "win系统工具箱.exe")):
         shutil.copy2(exe, dst)
         print("已同步:", dst)
     with open(os.path.join(HERE, "使用说明.txt"), "w", encoding="utf-8") as f:
@@ -79,8 +84,8 @@ def build():
 
 
 def readme_text():
-    return ("WinToolbox 便携版 v%s 使用说明\n" % app_version() + "=" * 34 + "\n\n"
-            "1. 双击 WinToolbox.exe（单文件绿色版，免安装）\n"
+    return ("win系统工具箱 便携版 v%s 使用说明\n" % app_version() + "=" * 34 + "\n\n"
+            "1. 双击 win系统工具箱.exe（单文件绿色版，免安装）\n"
             "2. 首次运行会弹 UAC，允许后进入管理员模式，全部功能可用\n"
             "3. 设置页可切换浅色 / 深色，并选择界面主题色"
             "（默认跟随 Windows 的强调色）\n"
@@ -118,10 +123,10 @@ def make_previews():
 
 
 def make_zip(exe):
-    zpath = os.path.join(HERE, "WinToolbox-便携版.zip")
+    zpath = os.path.join(HERE, "win系统工具箱-便携版.zip")
     with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
-        zf.write(exe, "WinToolbox-便携版/WinToolbox/WinToolbox.exe")
-        zf.writestr("WinToolbox-便携版/WinToolbox/使用说明.txt",
+        zf.write(exe, "win系统工具箱-便携版/win系统工具箱/win系统工具箱.exe")
+        zf.writestr("win系统工具箱-便携版/win系统工具箱/使用说明.txt",
                     readme_text().encode("utf-8"))
     size = os.path.getsize(zpath)
     print("zip: %.2f MB" % (size / 1048576))

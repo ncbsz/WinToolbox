@@ -1,6 +1,6 @@
 {
- "version": "1.4",
- "note": "数据驱动优化规则，覆盖 设置面板 + 控制面板 主要开关。risk=policy 的项写入 Policies 键，会让 Windows 显示“由你的组织管理”，界面标注【策略】且不默认勾选。软件本身绝不主动修改任何设置：启动只做只读检测，勾选完全由用户手动进行。 含隐私保护相关的设置项，已按语义归入各分类。",
+ "version": "1.6",
+ "note": "数据驱动优化规则，覆盖 设置面板 + 控制面板 主要开关。risk=policy 的项写入 Policies 键，会让 Windows 显示“由你的组织管理”，界面标注【策略】且不默认勾选。软件本身绝不主动修改任何设置：启动只做只读检测，勾选完全由用户手动进行。 含隐私保护相关的设置项，已按语义归入各分类。 【1.6 已修的同值冲突】gamedvr 与 pv_gaming_game_bar 曾经指向同一个注册表值（HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\GameDVR 的 AllowGameDVR —— Windows 注册表的值名大小写不敏感，写成 AllowgameDVR 也是同一个值），但前者 restore 是 reg_del、后者是 reg_set 1，勾两条再还原的结果取决于执行顺序。现统一为：两条都用 AllowGameDVR（大小写正确）、路径统一大写 SOFTWARE、restore 一律 reg_del（= 回到“策略未配置”，即系统默认允许，等价于初始态）。这样无论按什么顺序应用 / 还原，最终都回到初始状态。约定：同一 category 内不允许两条规则写同一个 (key, value)。 【1.6 已登记的同值重复（T02 尾巴）】①priv_lockscreen / pv_privacy_disable_tips_lock_screen 都写 ContentDeliveryManager 下的 RotatingLockScreenOverlayEnabled，原先 restore 一个 reg_del 一个 reg_set 1，执行顺序不同结果不同 → 已统一为 reg_del。②upd_notify / pv_update_disable_updates 都写 WindowsUpdate AU 下的 AUOptions，而 pv 那条原先 restore 里根本没有 AUOptions（也没有 ScheduledInstallDay/Time）→ 已把 pv 写过的 4 个值全部补成 reg_del（未配置 = 系统默认 = 初始态），两条规则任意顺序还原都回初始态。③priv_activity / priv_timeline 都写 System 下的 PublishUserActivities、④priv_feedback / pv_privacy_disable_feedback 都写 Siuf Rules 下的 NumberOfSIUFInPeriod —— 这两组是已知重复写（语义不冲突）：写入值相同、restore 都是 reg_del，任意顺序还原都回初始态，故保留不动（合并会改变界面上的规则条数与分类归属，收益为零）。本文件规则键名的 SOFTWARE 段已统一大写（注册表大小写不敏感，仅为可读性）。 【1.6/T03 游戏分类】新增 9 条：4 条可写（game_capture_off / game_network_throttle / ",
  "categories": [
   {
    "key": "system",
@@ -513,13 +513,13 @@
    "name": "任务栏图标靠左",
    "desc": "Win11 任务栏对齐方式改回靠左",
    "checkKey": "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
-   "checkValue": "TaskBarAl",
+   "checkValue": "TaskbarAl",
    "optimizedValue": 0,
    "optimize": [
     {
      "op": "reg_set",
      "key": "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
-     "value": "TaskBarAl",
+     "value": "TaskbarAl",
      "type": "REG_DWORD",
      "data": 0
     }
@@ -528,7 +528,7 @@
     {
      "op": "reg_set",
      "key": "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
-     "value": "TaskBarAl",
+     "value": "TaskbarAl",
      "type": "REG_DWORD",
      "data": 1
     }
@@ -539,7 +539,7 @@
    "category": "personal",
    "risk": "safe",
    "name": "隐藏任务栏小组件",
-   "desc": "去掉天气/资讯小组件按钮",
+   "desc": "去掉天气/资讯小组件按钮（Win11 早期注册表键，新版任务栏可能失效）",
    "checkKey": "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
    "checkValue": "TaskbarDa",
    "optimizedValue": 0,
@@ -565,7 +565,7 @@
    "category": "personal",
    "risk": "safe",
    "name": "隐藏任务栏聊天",
-   "desc": "去掉 Teams 聊天按钮",
+   "desc": "去掉 Teams 聊天按钮（Win11 早期注册表键，新版任务栏可能失效）",
    "checkKey": "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
    "checkValue": "TaskbarMn",
    "optimizedValue": 0,
@@ -670,7 +670,8 @@
      "name": "dmwappushservice",
      "restoreStart": 3
     }
-   ]
+   ],
+   "reboot": true
   },
   {
    "id": "priv_adid",
@@ -1571,7 +1572,7 @@
     {
      "op": "reg_set",
      "key": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\GameDVR",
-     "value": "AllowgameDVR",
+     "value": "AllowGameDVR",
      "type": "REG_DWORD",
      "data": 0
     },
@@ -1587,7 +1588,7 @@
     {
      "op": "reg_del",
      "key": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\GameDVR",
-     "value": "AllowgameDVR"
+     "value": "AllowGameDVR"
     },
     {
      "op": "reg_set",
@@ -2031,34 +2032,6 @@
    ]
   },
   {
-   "id": "inp_micep",
-   "category": "input",
-   "risk": "safe",
-   "name": "关闭“提高指针精确度”",
-   "desc": "去掉鼠标加速曲线，指针 1:1 移动（FPS 玩家必关）",
-   "checkKey": "HKCU\\Control Panel\\Mouse",
-   "checkValue": "MouseSpeed",
-   "optimizedValue": "0",
-   "optimize": [
-    {
-     "op": "reg_set",
-     "key": "HKCU\\Control Panel\\Mouse",
-     "value": "MouseSpeed",
-     "type": "REG_SZ",
-     "data": "0"
-    }
-   ],
-   "restore": [
-    {
-     "op": "reg_set",
-     "key": "HKCU\\Control Panel\\Mouse",
-     "value": "MouseSpeed",
-     "type": "REG_SZ",
-     "data": "1"
-    }
-   ]
-  },
-  {
    "id": "perf_menudelay",
    "category": "performance",
    "risk": "safe",
@@ -2136,7 +2109,8 @@
      "name": "SysMain",
      "start": 2
     }
-   ]
+   ],
+   "reboot": true
   },
   {
    "id": "perf_search",
@@ -2160,7 +2134,8 @@
      "name": "WSearch",
      "start": 2
     }
-   ]
+   ],
+   "reboot": true
   },
   {
    "id": "perf_hibernate",
@@ -2301,7 +2276,8 @@
      "name": "edgeupdate",
      "start": 2
     }
-   ]
+   ],
+   "reboot": true
   },
   {
    "id": "edge_newtab",
@@ -3212,13 +3188,13 @@
    "src": "隐私设置",
    "name": "禁用游戏栏功能",
    "desc": "此设置将禁用 Windows 游戏录制和广播",
-   "checkKey": "HKLM\\Software\\Policies\\Microsoft\\Windows\\GameDVR",
+   "checkKey": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\GameDVR",
    "checkValue": "AllowGameDVR",
    "optimizedValue": 0,
    "optimize": [
     {
      "op": "reg_set",
-     "key": "HKLM\\Software\\Policies\\Microsoft\\Windows\\GameDVR",
+     "key": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\GameDVR",
      "value": "AllowGameDVR",
      "type": "REG_DWORD",
      "data": 0
@@ -3226,11 +3202,9 @@
    ],
    "restore": [
     {
-     "op": "reg_set",
-     "key": "HKLM\\Software\\Policies\\Microsoft\\Windows\\GameDVR",
-     "value": "AllowGameDVR",
-     "type": "REG_DWORD",
-     "data": 1
+     "op": "reg_del",
+     "key": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\GameDVR",
+     "value": "AllowGameDVR"
     }
    ]
   },
@@ -3360,20 +3334,20 @@
    "src": "隐私设置",
    "name": "不要显示反馈通知",
    "desc": "Windows 10 可能会时不时弹出消息，要求您提供反馈",
-   "checkKey": "HKCU\\Software\\Microsoft\\Siuf\\Rules",
+   "checkKey": "HKCU\\SOFTWARE\\Microsoft\\Siuf\\Rules",
    "checkValue": "PeriodInNanoSeconds",
    "optimizedValue": 0,
    "optimize": [
     {
      "op": "reg_set",
-     "key": "HKCU\\Software\\Microsoft\\Siuf\\Rules",
+     "key": "HKCU\\SOFTWARE\\Microsoft\\Siuf\\Rules",
      "value": "PeriodInNanoSeconds",
      "type": "REG_DWORD",
      "data": 0
     },
     {
      "op": "reg_set",
-     "key": "HKCU\\Software\\Microsoft\\Siuf\\Rules",
+     "key": "HKCU\\SOFTWARE\\Microsoft\\Siuf\\Rules",
      "value": "NumberOfSIUFInPeriod",
      "type": "REG_DWORD",
      "data": 0
@@ -3382,12 +3356,12 @@
    "restore": [
     {
      "op": "reg_del",
-     "key": "HKCU\\Software\\Microsoft\\Siuf\\Rules",
+     "key": "HKCU\\SOFTWARE\\Microsoft\\Siuf\\Rules",
      "value": "PeriodInNanoSeconds"
     },
     {
      "op": "reg_del",
-     "key": "HKCU\\Software\\Microsoft\\Siuf\\Rules",
+     "key": "HKCU\\SOFTWARE\\Microsoft\\Siuf\\Rules",
      "value": "NumberOfSIUFInPeriod"
     }
    ]
@@ -3532,27 +3506,27 @@
    "src": "隐私设置",
    "name": "禁用锁屏广告和链接",
    "desc": "此设置会将您的锁定屏幕背景选项设置为图片，并关闭 Microsoft 的提示，有趣的新闻内容和使用技巧信息",
-   "checkKey": "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+   "checkKey": "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
    "checkValue": "RotatingLockScreenEnabled",
    "optimizedValue": 0,
    "optimize": [
     {
      "op": "reg_set",
-     "key": "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+     "key": "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
      "value": "RotatingLockScreenEnabled",
      "type": "REG_DWORD",
      "data": 0
     },
     {
      "op": "reg_set",
-     "key": "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+     "key": "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
      "value": "RotatingLockScreenOverlayEnabled",
      "type": "REG_DWORD",
      "data": 0
     },
     {
      "op": "reg_set",
-     "key": "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+     "key": "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
      "value": "SubscribedContent-338389Enabled",
      "type": "REG_DWORD",
      "data": 0
@@ -3560,25 +3534,19 @@
    ],
    "restore": [
     {
-     "op": "reg_set",
-     "key": "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
-     "value": "RotatingLockScreenEnabled",
-     "type": "REG_DWORD",
-     "data": 1
+     "op": "reg_del",
+     "key": "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+     "value": "RotatingLockScreenEnabled"
     },
     {
-     "op": "reg_set",
-     "key": "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
-     "value": "RotatingLockScreenOverlayEnabled",
-     "type": "REG_DWORD",
-     "data": 1
+     "op": "reg_del",
+     "key": "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+     "value": "RotatingLockScreenOverlayEnabled"
     },
     {
-     "op": "reg_set",
-     "key": "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
-     "value": "SubscribedContent-338389Enabled",
-     "type": "REG_DWORD",
-     "data": 1
+     "op": "reg_del",
+     "key": "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+     "value": "SubscribedContent-338389Enabled"
     }
    ]
   },
@@ -3996,34 +3964,34 @@
    "src": "隐私设置",
    "name": "禁用 Windows 强制更新",
    "desc": "⚠️ 彻底关闭 Windows 自动更新，系统将长期不打补丁。这将在更新可用时通知，并由您决定何时安装这些更新",
-   "checkKey": "HKLM\\Software\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU",
+   "checkKey": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU",
    "checkValue": "NoAutoUpdate",
    "optimizedValue": 1,
    "optimize": [
     {
      "op": "reg_set",
-     "key": "HKLM\\Software\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU",
+     "key": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU",
      "value": "NoAutoUpdate",
      "type": "REG_DWORD",
      "data": 1
     },
     {
      "op": "reg_set",
-     "key": "HKLM\\Software\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU",
+     "key": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU",
      "value": "AUOptions",
      "type": "REG_DWORD",
      "data": 2
     },
     {
      "op": "reg_set",
-     "key": "HKLM\\Software\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU",
+     "key": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU",
      "value": "ScheduledInstallDay",
      "type": "REG_DWORD",
      "data": 0
     },
     {
      "op": "reg_set",
-     "key": "HKLM\\Software\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU",
+     "key": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU",
      "value": "ScheduledInstallTime",
      "type": "REG_DWORD",
      "data": 3
@@ -4031,11 +3999,24 @@
    ],
    "restore": [
     {
-     "op": "reg_set",
-     "key": "HKLM\\Software\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU",
-     "value": "NoAutoUpdate",
-     "type": "REG_DWORD",
-     "data": 0
+     "op": "reg_del",
+     "key": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU",
+     "value": "NoAutoUpdate"
+    },
+    {
+     "op": "reg_del",
+     "key": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU",
+     "value": "AUOptions"
+    },
+    {
+     "op": "reg_del",
+     "key": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU",
+     "value": "ScheduledInstallDay"
+    },
+    {
+     "op": "reg_del",
+     "key": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU",
+     "value": "ScheduledInstallTime"
     }
    ],
    "altChecks": [
@@ -4043,6 +4024,440 @@
      "key": "HKLM\\SYSTEM\\CurrentControlSet\\Services\\wuauserv",
      "value": "Start",
      "data": 4
+    }
+   ]
+  },
+  {
+   "id": "game_capture_off",
+   "category": "gaming",
+   "risk": "safe",
+   "name": "关闭游戏捕获（后台录制缓冲）",
+   "desc": "不再后台录制游戏画面，减少磁盘写入与帧率波动。键位为 Windows 官方文档位。",
+   "checkKey": "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\GameDVR",
+   "checkValue": "AppCaptureEnabled",
+   "optimizedValue": 0,
+   "optimize": [
+    {
+     "op": "reg_set",
+     "key": "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\GameDVR",
+     "value": "AppCaptureEnabled",
+     "type": "REG_DWORD",
+     "data": 0
+    },
+    {
+     "op": "reg_set",
+     "key": "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\GameDVR",
+     "value": "HistoricalCaptureEnabled",
+     "type": "REG_DWORD",
+     "data": 0
+    }
+   ],
+   "restore": [
+    {
+     "op": "reg_del",
+     "key": "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\GameDVR",
+     "value": "AppCaptureEnabled"
+    },
+    {
+     "op": "reg_del",
+     "key": "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\GameDVR",
+     "value": "HistoricalCaptureEnabled"
+    }
+   ]
+  },
+  {
+   "id": "game_network_throttle",
+   "category": "gaming",
+   "risk": "safe",
+   "reboot": true,
+   "name": "解除多媒体网络限流",
+   "desc": "把 NetworkThrottlingIndex 设为 0xffffffff，网络密集型游戏不再被系统限速（重启生效）。",
+   "checkKey": "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile",
+   "checkValue": "NetworkThrottlingIndex",
+   "optimizedValue": 4294967295,
+   "optimize": [
+    {
+     "op": "reg_set",
+     "key": "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile",
+     "value": "NetworkThrottlingIndex",
+     "type": "REG_DWORD",
+     "data": 4294967295
+    }
+   ],
+   "restore": [
+    {
+     "op": "reg_del",
+     "key": "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile",
+     "value": "NetworkThrottlingIndex"
+    }
+   ]
+  },
+  {
+   "id": "game_mouse_accel",
+   "category": "gaming",
+   "risk": "safe",
+   "reboot": true,
+   "name": "关闭「增强指针精确度」",
+   "desc": "关掉鼠标加速度（即「提高/增强指针精确度」），让游戏内准星移动与手部移动一一对应（重登或重启生效）。已与输入分类的旧条目合并为这一条，不再重复出现。",
+   "checkKey": "HKCU\\Control Panel\\Mouse",
+   "checkValue": "MouseSpeed",
+   "optimizedValue": "0",
+   "optimize": [
+    {
+     "op": "reg_set",
+     "key": "HKCU\\Control Panel\\Mouse",
+     "value": "MouseSpeed",
+     "type": "REG_SZ",
+     "data": "0"
+    },
+    {
+     "op": "reg_set",
+     "key": "HKCU\\Control Panel\\Mouse",
+     "value": "MouseThreshold1",
+     "type": "REG_SZ",
+     "data": "0"
+    },
+    {
+     "op": "reg_set",
+     "key": "HKCU\\Control Panel\\Mouse",
+     "value": "MouseThreshold2",
+     "type": "REG_SZ",
+     "data": "0"
+    }
+   ],
+   "restore": [
+    {
+     "op": "reg_del",
+     "key": "HKCU\\Control Panel\\Mouse",
+     "value": "MouseSpeed"
+    },
+    {
+     "op": "reg_del",
+     "key": "HKCU\\Control Panel\\Mouse",
+     "value": "MouseThreshold1"
+    },
+    {
+     "op": "reg_del",
+     "key": "HKCU\\Control Panel\\Mouse",
+     "value": "MouseThreshold2"
+    }
+   ]
+  },
+  {
+   "id": "game_mmcss_games",
+   "category": "gaming",
+   "risk": "safe",
+   "reboot": true,
+   "name": "MMCSS 游戏任务优先级",
+   "desc": "把游戏进程的 MMCSS 优先级调高（GPU Priority=8 / Priority=6 / Scheduling Category=High / SFIO Priority=High）。⚠️ 这四个值都是 REG_SZ，不是 DWORD；本机无实机环境，键位按设计意图落地，**待实机核对类型与生效**（重启生效）。",
+   "checkKey": "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games",
+   "checkValue": "GPU Priority",
+   "optimizedValue": "8",
+   "optimize": [
+    {
+     "op": "reg_set",
+     "key": "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games",
+     "value": "GPU Priority",
+     "type": "REG_SZ",
+     "data": "8"
+    },
+    {
+     "op": "reg_set",
+     "key": "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games",
+     "value": "Priority",
+     "type": "REG_SZ",
+     "data": "6"
+    },
+    {
+     "op": "reg_set",
+     "key": "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games",
+     "value": "Scheduling Category",
+     "type": "REG_SZ",
+     "data": "High"
+    },
+    {
+     "op": "reg_set",
+     "key": "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games",
+     "value": "SFIO Priority",
+     "type": "REG_SZ",
+     "data": "High"
+    }
+   ],
+   "restore": [
+    {
+     "op": "reg_del",
+     "key": "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games",
+     "value": "GPU Priority"
+    },
+    {
+     "op": "reg_del",
+     "key": "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games",
+     "value": "Priority"
+    },
+    {
+     "op": "reg_del",
+     "key": "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games",
+     "value": "Scheduling Category"
+    },
+    {
+     "op": "reg_del",
+     "key": "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games",
+     "value": "SFIO Priority"
+    }
+   ]
+  },
+  {
+   "id": "game_swap_effect",
+   "category": "gaming",
+   "risk": "safe",
+   "readonly": true,
+   "optimize": [],
+   "restore": [],
+   "name": "全屏优化提示（优化窗口化游戏）",
+   "desc": "Windows 的「优化窗口化游戏」全局开关在 Win11 22H2+ 才有，老系统没有对应键。键位跨版本不稳定，本工具不代写，请自行在「设置 → 显示 → 图形 → 更改默认图形设置」里关闭。",
+   "hint": "不在注册表规则可控范围（跨版本键位不稳定），只给路径不给开关。"
+  },
+  {
+   "id": "game_dod_upload",
+   "category": "gaming",
+   "risk": "safe",
+   "readonly": true,
+   "optimize": [],
+   "restore": [],
+   "name": "传递优化上传带宽提示",
+   "desc": "「传递优化」的上传占用与下载来源是两个不同的值，上传档位值名在新版 Windows 上改过，实机核对前不代写。请到「设置 → Windows 更新 → 高级选项 → 传递优化」手动限制。",
+   "hint": "上传档位值名跨版本变化，待实机核对，先不代写。"
+  },
+  {
+   "id": "game_fullscreen_exclusive_hint",
+   "category": "gaming",
+   "risk": "safe",
+   "readonly": true,
+   "optimize": [],
+   "restore": [],
+   "name": "全屏独占与 VRR 降刷新说明",
+   "desc": "某些游戏强制全屏独占会让可变刷新率（VRR/G-Sync/FreeSync）在切窗时闪一下或降刷新，属显示链路行为，不是系统开关能解决的。建议游戏内改「无边框全屏」，需要时再退回独占。",
+   "hint": "只读说明，不改任何设置。"
+  },
+  {
+   "id": "game_defender_hint",
+   "category": "gaming",
+   "risk": "safe",
+   "readonly": true,
+   "optimize": [],
+   "restore": [],
+   "name": "Defender 实时扫描造成掉帧说明",
+   "desc": "Windows Defender 实时扫描会在游戏读盘时造成卡顿/掉帧。本工具**不代你**关闭安全防护（关闭会降低系统安全性），只给路径：把游戏目录加进「Windows 安全中心 → 病毒和威胁防护 → 排除项」。",
+   "hint": "只给操作路径，不代写（关闭防护有安全风险）。"
+  },
+  {
+   "id": "game_gamebar_autostart",
+   "category": "gaming",
+   "risk": "safe",
+   "readonly": true,
+   "optimize": [],
+   "restore": [],
+   "name": "关闭 Game Bar 自启说明",
+   "desc": "Game Bar 的自启是 UWP 启动任务（AppX 域，SystemAppData 下的 StartupTask），不在注册表规则的稳定可控范围。请到「启动与服务」页停用相关 Xbox/Game Bar启动项，或在 Game Bar 设置里关闭。",
+   "hint": "UWP 启动任务，引导到「启动与服务」页操作。"
+  },
+  {
+   "id": "per_taskend",
+   "category": "personal",
+   "risk": "safe",
+   "name": "任务栏右键直接结束任务",
+   "desc": "Win11 24H2+ 任务栏右键菜单加「结束任务」（免进任务管理器；老版本写了无效）",
+   "checkKey": "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\TaskbarDeveloperSettings",
+   "checkValue": "TaskbarEndTask",
+   "optimizedValue": 1,
+   "optimize": [
+    {
+     "op": "reg_set",
+     "key": "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\TaskbarDeveloperSettings",
+     "value": "TaskbarEndTask",
+     "type": "REG_DWORD",
+     "data": 1
+    }
+   ],
+   "restore": [
+    {
+     "op": "reg_del",
+     "key": "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\TaskbarDeveloperSettings",
+     "value": "TaskbarEndTask"
+    }
+   ]
+  },
+  {
+   "id": "sec_wpbt",
+   "category": "security",
+   "risk": "safe",
+   "name": "禁用厂商预装注入（WPBT）",
+   "desc": "阻止厂商通过 Windows Platform Binary Table 静默预装软件（需重启）",
+   "checkKey": "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager",
+   "checkValue": "DisableWpbtExecution",
+   "optimizedValue": 1,
+   "optimize": [
+    {
+     "op": "reg_set",
+     "key": "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager",
+     "value": "DisableWpbtExecution",
+     "type": "REG_DWORD",
+     "data": 1
+    }
+   ],
+   "restore": [
+    {
+     "op": "reg_del",
+     "key": "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager",
+     "value": "DisableWpbtExecution"
+    }
+   ]
+  },
+  {
+   "id": "perf_hibernate_menu",
+   "category": "performance",
+   "risk": "safe",
+   "name": "隐藏电源菜单的休眠选项",
+   "desc": "从开始菜单电源按钮里去掉「休眠」选项（配合禁用休眠用）",
+   "checkKey": "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FlyoutMenuSettings",
+   "checkValue": "ShowHibernateOption",
+   "optimizedValue": 0,
+   "optimize": [
+    {
+     "op": "reg_set",
+     "key": "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FlyoutMenuSettings",
+     "value": "ShowHibernateOption",
+     "type": "REG_DWORD",
+     "data": 0
+    }
+   ],
+   "restore": [
+    {
+     "op": "reg_set",
+     "key": "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FlyoutMenuSettings",
+     "value": "ShowHibernateOption",
+     "type": "REG_DWORD",
+     "data": 1
+    }
+   ]
+  },
+  {
+   "id": "sec_devmetadata",
+   "category": "security",
+   "risk": "safe",
+   "name": "禁止设备元数据联网",
+   "desc": "阻止 Windows 从网络下载设备元数据/配套应用（防厂商自动装软件）",
+   "checkKey": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\Device Metadata",
+   "checkValue": "PreventDeviceMetadataFromNetwork",
+   "optimizedValue": 1,
+   "optimize": [
+    {
+     "op": "reg_set",
+     "key": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\Device Metadata",
+     "value": "PreventDeviceMetadataFromNetwork",
+     "type": "REG_DWORD",
+     "data": 1
+    }
+   ],
+   "restore": [
+    {
+     "op": "reg_del",
+     "key": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\Device Metadata",
+     "value": "PreventDeviceMetadataFromNetwork"
+    }
+   ]
+  },
+  {
+   "id": "sec_coinstaller",
+   "category": "security",
+   "risk": "safe",
+   "name": "禁用设备 co-installer",
+   "desc": "阻止厂商在驱动安装时用 co-installer 静默装软件（Razer/罗技等）",
+   "checkKey": "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Device Installer",
+   "checkValue": "DisableCoInstallers",
+   "optimizedValue": 1,
+   "optimize": [
+    {
+     "op": "reg_set",
+     "key": "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Device Installer",
+     "value": "DisableCoInstallers",
+     "type": "REG_DWORD",
+     "data": 1
+    }
+   ],
+   "restore": [
+    {
+     "op": "reg_del",
+     "key": "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Device Installer",
+     "value": "DisableCoInstallers"
+    }
+   ]
+  },
+  {
+   "id": "sys_notepad_ai",
+   "category": "system",
+   "risk": "safe",
+   "name": "禁用记事本 AI 功能",
+   "desc": "关闭 Win11 记事本的 AI 重写等功能",
+   "checkKey": "HKLM\\SOFTWARE\\Policies\\WindowsNotepad",
+   "checkValue": "DisableAIFeatures",
+   "optimizedValue": 1,
+   "optimize": [
+    {
+     "op": "reg_set",
+     "key": "HKLM\\SOFTWARE\\Policies\\WindowsNotepad",
+     "value": "DisableAIFeatures",
+     "type": "REG_DWORD",
+     "data": 1
+    }
+   ],
+   "restore": [
+    {
+     "op": "reg_del",
+     "key": "HKLM\\SOFTWARE\\Policies\\WindowsNotepad",
+     "value": "DisableAIFeatures"
+    }
+   ]
+  },
+  {
+   "id": "exp_home_gallery",
+   "category": "explorer",
+   "risk": "safe",
+   "name": "移除资源管理器主页和图库",
+   "desc": "从左侧导航移除「主页」「图库」两个节点（重启资源管理器后生效）",
+   "checkKey": "HKCU\\Software\\Classes\\CLSID\\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}",
+   "checkValue": "System.IsPinnedToNameSpaceTree",
+   "optimizedValue": 0,
+   "optimize": [
+    {
+     "op": "reg_set",
+     "key": "HKCU\\Software\\Classes\\CLSID\\{f874310e-b6b7-47dc-bc84-b9e6b38f5903}",
+     "value": "System.IsPinnedToNameSpaceTree",
+     "type": "REG_DWORD",
+     "data": 0
+    },
+    {
+     "op": "reg_set",
+     "key": "HKCU\\Software\\Classes\\CLSID\\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}",
+     "value": "System.IsPinnedToNameSpaceTree",
+     "type": "REG_DWORD",
+     "data": 0
+    }
+   ],
+   "restore": [
+    {
+     "op": "reg_set",
+     "key": "HKCU\\Software\\Classes\\CLSID\\{f874310e-b6b7-47dc-bc84-b9e6b38f5903}",
+     "value": "System.IsPinnedToNameSpaceTree",
+     "type": "REG_DWORD",
+     "data": 1
+    },
+    {
+     "op": "reg_set",
+     "key": "HKCU\\Software\\Classes\\CLSID\\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}",
+     "value": "System.IsPinnedToNameSpaceTree",
+     "type": "REG_DWORD",
+     "data": 1
     }
    ]
   }

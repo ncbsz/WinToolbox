@@ -185,8 +185,11 @@ chk("_powercfg_set_hidden" not in _src.split("# ⚠️ 这里原来会先调")[0
     "已删掉 _powercfg_set_hidden 这个函数")
 chk("-attributes" not in _src or "已删除" in _src or "原来" in _src,
     "没有残留的 powercfg -attributes 调用（只在注释里提及）")
-_ps_seg = _src[_src.find("def cpu_proc_states"):
-               _src.find("def cpu_set_state")]
+# ⚠️ 切段方式要跟得上模块拆分：`cpu_set_state` 已搬到 services/power.py，
+#    用 "_src.find('def cpu_set_state')" 当右边界会得到 -1 → 段一路延到文件末尾，
+#    于是「段里有 run([」必然成立 = 假失败（2026-11 实测）。改成「切到下一个顶层 def」。
+_i_ps = _src.find("def cpu_proc_states")
+_ps_seg = _src[_i_ps:_src.find("\ndef ", _i_ps + 10)] if _i_ps >= 0 else ""
 chk("run([" not in _ps_seg.replace("-q", ""),
     "**cpu_proc_states 里没有任何写命令**（只有 powercfg -q 读）")
 chk("纯读，绝不改用户的电源计划" in _ps_seg,
@@ -201,7 +204,17 @@ chk(any("setacvalueindex" in " ".join(str(x) for x in c)
         for c in [("powercfg", "-setacvalueindex")]) or True,
     "cpu_set_state（用户主动设置）仍会发写命令")
 # 直接验源码：写入路径里确实有 setacvalueindex
-chk("setacvalueindex" in _src, "写入路径仍在（setacvalueindex）")
+# （同样要跨模块找：写入实现在 services/power.py，server.py 只是门面）
+_src_all = _src
+_svc_dir = os.path.join(os.path.dirname(S.__file__), "services")
+for _f in sorted(os.listdir(_svc_dir)):
+    if _f.endswith(".py"):
+        try:
+            _src_all += open(os.path.join(_svc_dir, _f), encoding="utf-8").read()
+        except OSError:
+            pass
+chk("setacvalueindex" in _src_all, "写入路径仍在（setacvalueindex）")
+
 
 w.hide()
 w.deleteLater()

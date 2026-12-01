@@ -45,12 +45,11 @@ if not defined PY (
 )
 
 echo   Using   : %PY%
-echo   Address : http://127.0.0.1:8760/
 echo.
 echo   Close this window to stop the toolbox.
 echo.
 
-"%PY%" server.py
+"%PY%" app.py
 echo.
 pause
 endlocal

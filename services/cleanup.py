@@ -1,0 +1,419 @@
+# -*- coding: utf-8 -*-
+"""垃圾清理 / 删除文件 / 碎纸 / 注册表问题清理。
+"""
+
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+"""
+import ctypes
+import ctypes.wintypes as wt
+import glob
+import json
+import os
+import re
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+import webbrowser
+from urllib.parse import urlparse, parse_qs, unquote
+
+try:
+    import winreg
+except ImportError:
+    winreg = None
+
+from services._win import (
+    BACKUP,
+    BK_REGISTRY,
+    CFG_DIR,
+    DATA,
+    LOG_DIR,
+    _HIVE_KEYS,
+    _reg_backup,
+    _reg_key_exists,
+    _reg_values,
+    _subkeys,
+    ps,
+    reg_delete,
+    reg_read,
+    run,
+)
+
+from services._pure import (
+    _fmt_b,
+    _norm_name,
+    _norm_path,
+    _parse_size_text,
+)
+
+from services.disk import (
+    _age_cutoff,
+    _in_use_dirs,
+    _is_protected_dir,
+    dir_size,
+    known_folder,
+    recycle_bin_size,
+)
+
+
+
+def _srv():
+    """惰性取 server 模块（避免 services -> server 的模块加载环）。"""
+    import server
+    return server
+
+
+# 回收站（单独一项，说明与等级同样标注）
+JUNK_RECYCLE = {
+    "id": "recyclebin", "name": "回收站", "path": "SHELL:RecycleBin",
+    "kind": "recycle", "level": "caution", "group": "常规清理",
+    "what": "回收站里是你自己删除过的文件。清空后无法找回，请先确认没有想恢复的内容。",
+    "age": 0,        # 回收站无法按时间过滤（系统只提供整体清空），见 clean_junk
+}
+
+
+def clean_junk(ids, age_scale=1.0, recycle=False):
+    """清理选中的项。按 `age_scale` 对应的阈值只删「够旧」的文件。
+    ⚠️ 原实现遍历目录下**所有**条目直接删（目录走 shutil.rmtree），完全不看文件
+    多新 —— 程序刚创建、过几秒才读的临时文件会被当垃圾清掉；被占用的只是"删失败"
+    计数，**没被占用但正要用的就直接没了**（现象是某程序莫名报错，极难联想到
+    是清理工具干的）。现在改为逐文件判断 mtime，新文件一律不动。
+
+    """
+    results = []
+    # 回收站不在 _srv().junk_targets() 里（它单独是 JUNK_RECYCLE），不并进来那条
+    # recycle 分支就永远走不到 —— 用户勾了回收站也拿不到任何结果行。
+    scale = age_scale
+    for t in list(_srv().junk_targets(scale)) + [dict(JUNK_RECYCLE, min_age_hours=0)]:
+        if t["id"] not in ids:
+            continue
+        freed = 0
+        errors = 0
+        skipped = 0          # 因"太新"而跳过的文件数 —— 要如实报给用户
+        recycled_n = 0
+        if t["kind"] == "recycle":
+            rc, _ = ps("Clear-RecycleBin -Force -ErrorAction SilentlyContinue")
+            results.append({"id": t["id"], "name": t["name"], "freed": 0,
+                            "ok": rc == 0, "skipped": 0,
+                            "note": "已清空回收站（系统不返回释放量，未计入合计；"
+                                    "回收站不支持按时间过滤，会清掉其中全部内容）"})
+            continue
+        cutoff = _age_cutoff(t.get("min_age_hours") or 0)
+        # 单文件目标（如 MEMORY.DMP）：按年龄判断后直接删，不走目录遍历
+        if t["kind"] == "file":
+            _p = t["path"]
+            _sz, _ok, _note = 0, True, ""
+            if not os.path.isfile(_p):
+                _note = "文件不存在"
+            elif not _srv()._file_old_enough(_p, cutoff):
+                _note = "文件较新（%g 小时内），未删除" % (t.get("min_age_hours") or 0)
+            else:
+                try:
+                    _sz = os.path.getsize(_p)
+                    if recycle:
+                        ok_n, bad_n = _srv()._recycle_many([_p])
+                        _ok = (bad_n == 0)
+                        _sz = _sz if ok_n else 0
+                        _note = "已移入回收站（可还原）" if ok_n else "移入回收站失败"
+                    else:
+                        os.remove(_p)
+                except OSError as e:
+                    _ok, _sz = False, 0
+                    _note = "删除失败：%s" % (e.strerror or e)
+            results.append({"id": t["id"], "name": t["name"], "freed": _sz,
+                            "ok": _ok, "errors": 0 if _ok else 1, "skipped": 0,
+                            "recycled": 0, "note": _note})
+            continue
+        bases = ([p for p in _srv()._glob_dirs(t["path"])]
+                 if t["kind"] == "glob" else [t["path"]])
+        if recycle:
+            # 先把「够旧」的文件攒起来，再一次性交给回收站（批量快 76 倍）
+            pend, pend_dirs = [], []
+            for base in bases:
+                if not os.path.isdir(base):
+                    continue
+                for entry in os.listdir(base):
+                    full = os.path.join(base, entry)
+                    if t["kind"] == "files" and entry.lower() not in (
+                            "thumbcache_256.db", "thumbcache_1024.db",
+                            "iconcache_256.db", "iconcache_1024.db"):
+                        continue
+                    if os.path.isdir(full):
+                        s, _e = _srv()._prune_dir(full, cutoff, collect=pend)
+                        freed += s
+                        pend_dirs.append(full)
+                    elif _srv()._file_old_enough(full, cutoff):
+                        try:
+                            freed += os.path.getsize(full)
+                        except OSError:
+                            pass
+                        pend.append(full)
+                    else:
+                        skipped += 1
+            if pend:
+                ok_n, bad_n = _srv()._recycle_many(pend)
+                recycled_n = ok_n
+                errors += bad_n
+                # 文件搬走了，回头把空出来的目录删掉
+                for d in pend_dirs:
+                    if os.path.isdir(d):
+                        _srv()._prune_dir(d, cutoff)
+        else:
+            for base in bases:
+                if not os.path.isdir(base):
+                    continue
+                for entry in os.listdir(base):
+                    full = os.path.join(base, entry)
+                    if t["kind"] == "files" and entry.lower() not in (
+                            "thumbcache_256.db", "thumbcache_1024.db",
+                            "iconcache_256.db", "iconcache_1024.db"):
+                        continue
+                    try:
+                        if os.path.isdir(full):
+                            s, err = _srv()._prune_dir(full, cutoff)
+                            freed += s
+                            errors += err
+                        else:
+                            if not _srv()._file_old_enough(full, cutoff):
+                                skipped += 1
+                                continue
+                            freed += os.path.getsize(full)
+                            os.remove(full)
+                    except Exception:
+                        errors += 1
+        note = "" if bases else "目录不存在"
+        _tips = []
+        if skipped:
+            if t.get("min_age_hours"):
+                _tips.append("保留了 %d 个较新的文件（%g 小时内的不动）"
+                             % (skipped, t["min_age_hours"]))
+            else:
+                _tips.append("保留了 %d 个较新的文件" % skipped)
+        if recycled_n:
+            _tips.append("其中 %d 个已移入回收站（可还原）" % recycled_n)
+        if _tips:
+            note = "；".join(_tips)
+        results.append({"id": t["id"], "name": t["name"], "freed": freed,
+                        "ok": errors == 0, "errors": errors,
+                        "skipped": skipped, "recycled": recycled_n,
+                        "note": note})
+    if "recyclebin" in ids and not any(r["id"] == "recyclebin" for r in results):
+        ps("Clear-RecycleBin -Force -ErrorAction SilentlyContinue")
+    return results
+
+
+def shred_files(paths, passes=3):
+    """文件粉碎：多轮覆写后删除，**不可恢复**。
+    """
+    out = []
+    for p in (paths or []):
+        p = str(p)
+        rec = {"path": p, "ok": False, "note": ""}
+        if not os.path.isfile(p):
+            rec["note"] = "不是文件（目录不粉碎）"
+            out.append(rec)
+            continue
+        try:
+            size = os.path.getsize(p)
+            with open(p, "r+b") as f:
+                for k in range(max(1, int(passes))):
+                    f.seek(0)
+                    left = size
+                    while left > 0:
+                        n = min(1 << 20, left)
+                        f.write(os.urandom(n) if k == 0 else (b"\x00" if k % 2 else b"\xff") * n)
+                        left -= n
+                    f.flush()
+                f.truncate(0)
+            os.remove(p)
+            rec["ok"] = True
+            rec["note"] = "已覆写 %d 轮并删除" % max(1, int(passes))
+        except (OSError, PermissionError) as e:
+            rec["note"] = "失败：%s" % str(e)[:60]
+        out.append(rec)
+    return out
+
+
+def delete_paths(paths, use_recycle=True):
+    """批量删除（空文件夹 / 重复文件清理共用）：优先送回收站，可还原。
+    """
+    out = []
+    for p in (paths or []):
+        p = str(p)
+        if _is_protected_dir(p):
+            out.append({"path": p, "ok": False, "note": "拒绝（系统/容器目录）"})
+            continue
+        if not os.path.exists(p):
+            out.append({"path": p, "ok": False, "note": "已不存在"})
+            continue
+        if os.path.isdir(p):
+            try:
+                if any(os.scandir(p)):
+                    out.append({"path": p, "ok": False, "note": "目录非空，已跳过"})
+                    continue
+            except OSError as e:
+                out.append({"path": p, "ok": False, "note": str(e)[:50]})
+                continue
+        if use_recycle and not os.path.isdir(p):
+            st, note = _srv()._recycle_one(p)
+            if st == "recycled":
+                out.append({"path": p, "ok": True, "note": "已移入回收站（可还原）"})
+                continue
+            if st == "gone":
+                out.append({"path": p, "ok": True, "note": note})
+                continue
+        try:
+            if os.path.isdir(p):
+                os.rmdir(p)                   # 只删空目录，绝不 rmtree
+            else:
+                os.remove(p)
+            out.append({"path": p, "ok": True, "note": "已删除"})
+        except (OSError, PermissionError) as e:
+            out.append({"path": p, "ok": False, "note": "失败：%s" % str(e)[:50]})
+    return out
+
+
+def reg_delete_tree(hive, sub):
+    """递归删除整棵子树，返回删掉的键数。
+    ⚠️ 危险操作：只给「清掉本软件自己造的测试键」这类用途。
+
+    """
+    root = _HIVE_KEYS.get(hive) if winreg else None
+    if root is None or not sub:
+        return 0
+    n = 0
+    for s in _subkeys(hive, sub, cap=5000):
+        n += reg_delete_tree(hive, sub + "\\" + s)
+    try:
+        winreg.DeleteKey(root, sub)
+        n += 1
+    except OSError:
+        pass
+    return n
+
+
+def registry_issue_clean(items, stamp=None):
+    """清理选中的无效注册表项：**先备份 → 再删 → 回读复核**，逐条如实报告。"""
+    stamp = stamp or time.strftime("%Y%m%d_%H%M%S")
+    out = []
+    for it in items or []:
+        hive, path = it.get("hive"), (it.get("path") or "")
+        value = it.get("value")
+        rec = {"kind": it.get("kind"), "why": it.get("why"),
+               "hive": hive, "path": path, "value": value, "ok": False, "note": ""}
+        if hive not in ("HKLM", "HKCU", "HKCR") or not path:
+            rec["note"] = "拒绝（不受支持的 hive 或空路径）"
+            out.append(rec)
+            continue
+        bk = _reg_backup(hive, path, stamp)          # 备份失败就不删
+        if not bk:
+            rec["note"] = "跳过（备份失败，未删除）"
+            out.append(rec)
+            continue
+        rec["backup"] = bk
+        try:
+            ok = reg_delete(hive + path, value)
+        except Exception as e:
+            rec["note"] = "删除异常：%s" % str(e)[:60]
+            out.append(rec)
+            continue
+        if not ok:
+            rec["note"] = "删除失败"
+            out.append(rec)
+            continue
+        # 回读复核：值/键真的没了吗
+        ex, _t, _d = reg_read(hive + path, value if value else "")
+        if value and ex:
+            rec["note"] = "复核失败：值仍存在"
+            out.append(rec)
+            continue
+        rec["ok"] = True
+        rec["note"] = "已删除（备份 %s）" % os.path.basename(bk)
+        out.append(rec)
+    return out
+
+
+# ---- 着色器缓存清理（#14）-----------------------------------------------
+# 显卡着色器缓存是可再生缓存：删掉后首次进游戏 / 程序会重新编译（可能短暂卡顿），
+# 但**直接删除安全**，无需回收站或备份。目标目录「存在才算」，不存在就在 UI 说明
+# 「本机未找到」。只删目录里的文件 / 子目录内容，**不删目录本身**。
+SHADER_CACHE_DIRS = (
+    ("NVIDIA DXCache", r"%LOCALAPPDATA%\NVIDIA\DXCache"),
+    ("NVIDIA GLCache", r"%LOCALAPPDATA%\NVIDIA\GLCache"),
+    ("AMD DxCache", r"%LOCALAPPDATA%\AMD\DxCache"),
+    ("DirectX 着色器缓存", r"%LOCALAPPDATA%\D3DSCache"),
+    ("AMD DxcCache", r"%LOCALAPPDATA%\AMD\DxcCache"),
+)
+
+
+def shader_cache_scan():
+    """统计各着色器缓存目录大小（存在才算，用 os.scandir 递归）。
+
+    Returns:
+        dict: ``{"items": [{label, path, exists, size, files}],
+                 "total_size": int, "total_files": int}``
+    """
+    items = []
+    total_size = total_files = 0
+    for label, tmpl in SHADER_CACHE_DIRS:
+        p = os.path.expandvars(tmpl)
+        exists = os.path.isdir(p)
+        size = files = 0
+        if exists:
+            size, files = dir_size(p)
+        items.append({"label": label, "path": p, "exists": exists,
+                      "size": size, "files": files})
+        total_size += size
+        total_files += files
+    return {"items": items, "total_size": total_size, "total_files": total_files}
+
+
+def shader_cache_clean(paths=None):
+    """清空着色器缓存目录内容（只删里面的文件 / 子目录，不删目录本身）。
+
+    Args:
+        paths: 要清理的目录列表；None 表示用默认 SHADER_CACHE_DIRS 全部目标。
+
+    Returns:
+        dict: ``{"freed": int, "removed_files": int, "errors": [str, ...]}``。
+        失败项逐条报，不中断其余目录。
+    """
+    if paths is None:
+        paths = [os.path.expandvars(t) for _l, t in SHADER_CACHE_DIRS]
+    freed = 0
+    removed_files = 0
+    errors = []
+    for p in paths or []:
+        if not p or not os.path.isdir(p):
+            continue
+        try:
+            with os.scandir(p) as it:
+                entries = list(it)
+        except OSError as e:
+            errors.append("%s：%s" % (p, e.strerror or e))
+            continue
+        for e in entries:
+            full = e.path
+            try:
+                if e.is_dir(follow_symlinks=False):
+                    sz, n = dir_size(full)       # 删之前先拿到字节数
+                    shutil.rmtree(full)          # 先删，成功后再计入已释放（防虚报）
+                    freed += sz
+                    removed_files += n
+                else:
+                    st = e.stat(follow_symlinks=False)
+                    os.remove(full)              # 先删，成功后再计入已释放
+                    freed += st.st_size
+                    removed_files += 1
+            except OSError as ex:
+                errors.append("%s：%s" % (full, ex.strerror or ex))
+    return {"freed": freed, "removed_files": removed_files, "errors": errors}
+
+

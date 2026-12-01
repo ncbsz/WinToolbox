@@ -1,0 +1,420 @@
+# -*- coding: utf-8 -*-
+"""全局搜索：静态索引 + 标题栏搜索框（下拉列表直达）。
+
+索引在启动时一次性构建（纯内存，无 IO），来源三处：
+  1. MainWindow.NAV —— 每页一条，说明取自 PAGE_HINT；
+  2. ToolHubPage.TOOLS —— 7 个工具格；
+  3. SEARCH_EXTRA —— 人工梳理的各页功能点（卡片标题 / 主要按钮文案）。
+
+本文件**不 import pages**（零循环依赖）：索引数据由 app.py 构建好传入 SearchBox。
+"""
+from collections import namedtuple
+
+from PySide6.QtCore import Qt, QTimer, QEvent
+from PySide6.QtWidgets import (QWidget, QVBoxLayout, QLineEdit, QListWidget,
+                               QListWidgetItem, QApplication)
+
+Entry = namedtuple("Entry", "key title page desc")
+
+# 每个 NAV 页的一句话说明（NAV 只带名字，这里补说明给搜索结果用）。
+PAGE_HINT = {
+    "overview": "系统概览：CPU / 内存 / 显卡 / 磁盘 / 网络实时指标与硬件信息",
+    "optimize": "系统优化：关闭遥测、广告、冗余功能，提升流畅度",
+    "cputune": "CPU 调试：大小核调度、进程亲和与优先级",
+    "power": "电源管理：电源计划切换、处理器状态与 .pow 导入",
+    "gpu": "显卡伪装：修改显卡显示名称与重启显卡",
+    "software": "软件管理：卸载软件、预装应用、安装监视与残留清理",
+    "startup": "启动与服务：管理开机自启、Windows 服务与计划任务",
+    "performance": "内存与性能：进程列表实时刷新与内存整理",
+    "network": "网络修复：诊断与修复网络问题",
+    "dns": "DNS 检测：对比 DNS 服务器延迟与可用性",
+    "ports": "端口与连接：查看监听端口与占用进程",
+    "cleanup": "垃圾清理：清理临时文件、缓存、回收站等",
+    "tools": "磁盘工具：空文件夹、重复文件、磁盘占用与文件粉碎",
+    "hub": "清理与诊断：垃圾清理 / 注册表 / 系统组件 / 策略 / 文件解锁入口",
+    "regtool": "注册表清理：无效项、右键菜单、备份还原、快捷方式修复",
+    "systool": "系统组件：程序组件、浏览器扩展、文件校验",
+    "policies": "策略诊断：检查并清除组策略残留",
+    "probe": "功能自检：探测每项功能在本机是否可用",
+    "settings": "设置：备份恢复、主题、开机自启等偏好",
+    "unlock": "文件解锁：查询并结束占用文件的进程",
+    "clipboard": "剪贴板历史：记录工具运行期间复制的文本，可搜索、固定、回填与清空",
+}
+
+# 各页功能点补充索引：{页 key: ((功能名, 一句话说明), ...)}。
+# 新页面 → NAV 自动进索引；新功能卡片 → 在这里给对应页加一条（开发约定）。
+SEARCH_EXTRA = {
+    "overview": (
+        ("系统信息", "查看系统、处理器、主板、内存、显示器、磁盘、声卡、网卡等硬件信息"),
+        ("一键整理内存", "对所有占用较大的进程释放工作集"),
+        ("网络质量", "连续记录网络延迟与丢包，抓间歇性卡顿"),
+        ("GPU 频率", "实时显示显卡核心 / 显存频率与走势"),
+        ("热节流提醒", "检测到 CPU 热节流降频时在概览页提醒"),
+    ),
+    "optimize": (
+        ("游戏模式", "一键应用一组高性能设置（Boost/时间片/核心停泊等）"),
+        ("一键高性能", "进入游戏模式，退出时自动还原"),
+        ("关闭遥测", "关闭 Windows 遥测、广告、诊断数据收集"),
+        ("关闭广告", "关闭锁屏建议、开始菜单广告等推广内容"),
+        ("CPU 缓解", "开关 Spectre/Meltdown CPU 软件缓解（关闭可小幅提升性能）"),
+        ("VBS", "关闭/开启基于虚拟化的安全性（关闭可释放约 5-10% 性能）"),
+        ("低延迟音频", "MMCSS 多媒体调度设低延迟，降低音频延迟"),
+        ("MMCSS", "开启多媒体类调度服务低延迟（降低游戏/专业音频延迟）"),
+        ("最后访问", "禁用 NTFS 最后访问更新，减少磁盘写入"),
+        ("8.3 短文件名", "禁用 8.3 短文件名，减少 NTFS 目录开销"),
+        ("短文件名", "禁用 DOS 8.3 短文件名兼容格式"),
+        ("音频唤醒", "保持音频设备唤醒，减少笔记本电池模式爆音"),
+    ),
+    "cputune": (
+        ("大小核调度", "把进程绑定到 P 核 / E 核 / 全核"),
+        ("绑定 P 核", "把选中进程只跑在性能核上"),
+        ("绑定 E 核", "把选中进程只跑在能效核上"),
+        ("进程优先级", "调整内存 / IO / CPU 优先级"),
+        ("前台时间片", "调整前台/后台进程 CPU 时间片比例（Win32PrioritySeparation）"),
+        ("渲染线程", "检测进程最忙线程（通常是渲染线程）并单独绑核"),
+        ("物理核", "绑核时只绑物理核、避开 SMT 超线程兄弟核"),
+        ("SMT", "绑定进程时避开超线程兄弟逻辑核"),
+        ("CCD", "检测 AMD CCD 分组，绑定到同一 CCD 避免跨 CCD 延迟"),
+    ),
+    "power": (
+        ("电源计划", "高性能 / 节能 / 平衡 三种计划切换"),
+        ("高性能", "切换到高性能电源计划"),
+        ("节能", "切换到节能电源计划"),
+        ("处理器最小最大状态", "调整处理器最小 / 最大性能百分比"),
+        ("导入电源方案", "从 .pow 文件导入第三方电源方案"),
+        ("EPP 能效偏好", "调整 Intel EPP 能效偏好"),
+        ("定时关机", "倒计时 / 指定时刻执行关机、重启或睡眠"),
+        ("进程退出后关机", "绑定一个进程，它退出后自动关机 / 重启 / 睡眠（任务完成后关机）"),
+        ("核心停泊", "调整核心停泊最小核心数（AC/DC 分离，100 = 完全不停泊）"),
+        ("硬盘电源", "设置机械硬盘空闲多久自动停转（0 = 从不）"),
+        ("硬盘停转", "关闭/延长硬盘空闲自动停转时间"),
+        ("AC/DC", "分别设置插电与电池下的核心停泊参数"),
+        ("C-State", "禁用 CPU 空闲状态（C-State），降低突发卡顿"),
+        ("处理器空闲", "禁用处理器空闲省电状态（性能优先，更耗电）"),
+        ("Boost", "调整处理器性能提升模式（禁用/启用/激进睿频）"),
+        ("性能提升", "调整 CPU 睿频加速的激进程度"),
+        ("睿频", "调整处理器 Boost 性能提升模式"),
+        ("空闲阈值", "调整 CPU 进入深空闲的难易（提升/降级阈值）"),
+        ("防睡眠", "把系统睡眠超时设为从不（保持唤醒）"),
+        ("保持唤醒", "下载/渲染/挂机时不被系统睡眠打断"),
+    ),
+    "gpu": (
+        ("显卡改名", "修改设备管理器里显示的显卡名称"),
+        ("重启显卡", "重启显卡驱动以应用更改"),
+        ("硬件加速", "硬件加速 GPU 调度（HAGS）开关"),
+        ("HAGS", "硬件加速 GPU 调度（HAGS）开关"),
+        ("全屏优化", "禁用全屏优化以强制独占全屏、降低游戏延迟"),
+        ("GPU 偏好", "按程序指定显卡（高性能独显 / 节能核显 / 自动）"),
+        ("指定显卡", "给程序绑定独立显卡或集成显卡"),
+        ("Resizable BAR", "检测 ReBAR（AMD SAM）是否开启"),
+        ("ReBAR", "检测 Resizable BAR 是否开启（BIOS 层 PCIe 功能）"),
+        ("VRR", "检测显示器可变刷新率（FreeSync / G-SYNC）支持"),
+        ("可变刷新率", "检测显示器 VRR 是否支持"),
+        ("NVIDIA 低延迟", "开启 NVIDIA 最低延迟模式（禁用驱动帧队列）"),
+        ("低延迟模式", "NVIDIA 显卡最低延迟模式开关"),
+        ("GPU 锁频", "锁定显卡核心频率到指定值（临时，重启失效）"),
+        ("锁定频率", "锁定 GPU 核心频率减少游戏波动"),
+        ("最大性能", "禁用 NVIDIA 降频，让显卡保持最高性能态"),
+        ("NVIDIA 性能", "禁用 PowerMizer 动态降频（最大性能偏好）"),
+        ("MPO", "检测多平面覆盖（MPO）是否被禁用（黑屏/花屏排查）"),
+        ("多平面覆盖", "检测 MPO 状态"),
+        ("BypassIO", "检测 DirectStorage 直通 IO 是否可用（Win11 游戏加载加速）"),
+        ("DirectStorage", "检测 BypassIO 直通 IO 状态"),
+    ),
+    "software": (
+        ("卸载软件", "列出已安装软件并可卸载"),
+        ("预装应用", "卸载 Windows 预装的 UWP 应用"),
+        ("安装监视", "记录一次安装到底写了哪些文件和注册表"),
+        ("残留清理", "卸载后清理残留文件与注册表项"),
+    ),
+    "startup": (
+        ("启动项", "管理开机自启的程序"),
+        ("服务管理", "启用 / 禁用 Windows 服务"),
+        ("计划任务", "管理 Windows 计划任务"),
+    ),
+    "performance": (
+        ("进程列表", "查看所有进程的 CPU / 内存 / GPU 占用"),
+        ("整理内存", "释放进程工作集，降低内存占用"),
+        ("泄漏监控", "按需采样内存 / 句柄 / 线程趋势，超阈值告警"),
+        ("多进程对比", "同时监控 2~3 个进程，内存 / 句柄 / 线程各一组曲线分别给结论"),
+        ("内存清理", "清空工作集 / 刷写修改列表 / 清理待机列表释放物理内存"),
+        ("待机列表", "清理系统待机内存列表，释放被缓存占用的内存"),
+        ("计时器精度", "查询系统计时器分辨率，一键提升到 1ms / 恢复默认"),
+        ("计时器", "提升系统计时器分辨率以降低输入与渲染延迟"),
+        ("文件缓存", "调整系统文件缓存（NTFS 缓存池）工作集大小"),
+        ("NTFS 缓存池", "扩大系统文件缓存工作集以提升磁盘密集型应用缓存命中"),
+    ),
+    "network": (
+        ("网络诊断", "诊断网络连通性、DNS、网关"),
+        ("修复网络", "重置网络栈、刷新 DNS、重建 TCP/IP"),
+        ("重置 DNS 缓存", "刷新 DNS 解析缓存"),
+        ("网络 QoS", "禁用 Nagle 算法、释放 QoS 保留带宽以降低游戏延迟"),
+        ("Nagle", "禁用 Nagle 算法降低小包延迟"),
+        ("低延迟网络", "网络 QoS 优化（Nagle / 带宽释放）"),
+        ("TCP 自动调优", "调整 TCP 接收窗口自动调优级别（禁用/受限/默认）"),
+    ),
+    "dns": (
+        ("DNS 检测", "对比多个 DNS 服务器的延迟与可用性"),
+        ("DoH 探测", "探测 DNS over HTTPS 服务器"),
+        ("持续 Ping", "持续 ping 某个主机观察丢包"),
+        ("一键切换 DNS", "一键切换公共 DNS（Cloudflare/Google/阿里/DNSPod）"),
+        ("切换 DNS", "给网卡设置公共 DNS，可一键还原"),
+    ),
+    "ports": (
+        ("端口与连接", "查看监听端口与活动连接"),
+        ("占用端口", "找出占用某个端口的进程"),
+        ("结束占用进程", "结束占用端口的进程"),
+    ),
+    "cleanup": (
+        ("垃圾清理", "清理临时文件、缓存、回收站、更新残留"),
+        ("浏览器缓存", "清理浏览器缓存"),
+        ("回收站", "清空回收站"),
+        ("着色器缓存", "清理 NVIDIA / AMD / DirectX 显卡着色器缓存"),
+    ),
+    "tools": (
+        ("空文件夹", "扫描并删除空文件夹"),
+        ("重复文件", "查找重复文件"),
+        ("磁盘占用", "分析目录占用空间"),
+        ("文件粉碎", "不可恢复地粉碎文件"),
+        ("空间树图", "矩形树图可视化目录占用，点击下钻定位大文件"),
+        ("批量重命名", "按序号/查找替换/正则/前后缀/日期规则批量重命名文件"),
+        ("目录重命名", "给文件夹本身改名（不递归时可用），映射表可撤销"),
+        ("仅改扩展名", "只替换文件扩展名、保留主名，如 .docx → .pdf"),
+    ),
+    "regtool": (
+        ("注册表清理", "扫描无效注册表项"),
+        ("右键菜单", "管理右键菜单项"),
+        ("备份与还原", "导出 / 还原注册表备份"),
+        ("快捷方式修复", "修复失效的快捷方式"),
+    ),
+    "systool": (
+        ("系统组件", "管理程序组件、浏览器扩展、文件校验"),
+        ("浏览器扩展", "查看和管理浏览器扩展"),
+        ("文件校验", "校验文件签名与哈希"),
+        ("Windows 功能", "枚举可选组件并启用/禁用（Hyper-V、WSL、Telnet 等）"),
+        ("功能中文说明", "每个 Windows 功能配一句中文说明，按中文也能搜到（如「沙盒」）"),
+    ),
+    "policies": (
+        ("策略诊断", "检查组策略残留"),
+        ("由你的组织管理", "清除导致“由你的组织管理”的策略残留"),
+    ),
+    "probe": (
+        ("功能自检", "探测每项功能在本机是否可用"),
+    ),
+    "settings": (
+        ("备份与恢复", "备份 / 恢复软件配置"),
+        ("导入导出", "导入 / 导出设置"),
+        ("主题", "切换浅色 / 深色与强调色"),
+        ("开机自启", "设置软件开机自启"),
+        ("显示器残留", "清理显示器枚举残留实例"),
+        ("导出日志", "汇总日志目录下的文件供排障"),
+        ("日志", "导出操作 / 启动诊断日志"),
+    ),
+    "unlock": (
+        ("文件解锁", "查询占用文件的进程并结束"),
+        ("占用进程", "查出哪些进程占用了指定文件"),
+    ),
+    "clipboard": (
+        ("剪贴板历史", "记录工具运行期间复制的文本，可搜索、固定、回填与清空"),
+    ),
+    # 1.6 / R05：撤销中心。搜索"还原/撤销/退回"都该命中，所以多给几条同义词
+    "undocenter": (
+        ("撤销中心", "把做过的改动按批次退回原值"),
+        ("还原上次改动", "用当时的备份把系统设置写回去"),
+        ("撤销", "查看可还原的操作批次"),
+        ("退回干净状态", "批量还原全部可还原的批次"),
+    ),
+    # 1.6 / R03：一键验机
+    "inspect": (
+        ("一键验机", "核对硬件与电池健康，出三档结论报告"),
+        ("电池健康", "读取电池损耗、满充容量、循环次数"),
+        ("验机报告", "导出 HTML / Markdown 硬件核对报告"),
+        ("硬盘健康", "SMART 健康结论与通电时长"),
+    ),
+    # 深度体检（热节流 / 内存特性，只读）
+    "healthcheck": (
+        ("热节流", "检测近 7 天 CPU 热节流事件（Event ID 37）"),
+        ("内存压缩", "检测系统内存压缩是否启用"),
+        ("页面合并", "检测内存页面合并是否启用"),
+        ("深度体检", "热节流事件 + 内存压缩 + 页面合并只读探测"),
+    ),
+}
+
+
+def build_index(nav, tools, extra=None):
+    """构建静态索引。nav=[(key,name,cls)]，tools=ToolHubPage.TOOLS，
+    extra=SEARCH_EXTRA。返回 list[Entry]。"""
+    extra = extra or {}
+    idx = []
+    nav_keys = {k for k, _n, _c in nav}
+    name_by_key = {k: n for k, n, _c in nav}
+    for key, name, _cls in nav:
+        idx.append(Entry(key, name, name, PAGE_HINT.get(key, "")))
+    for tool in tools:
+        tkey, _icon, tname, tdesc, _foot = tool
+        # bsod / evtlog 是弹窗不是页，点击落到它们所属的「清理与诊断」大类
+        nav_key = tkey if tkey in nav_keys else "hub"
+        idx.append(Entry(nav_key, tname, name_by_key.get("hub", "清理与诊断"), tdesc))
+    for key, items in extra.items():
+        page_name = name_by_key.get(key, key)
+        for title, desc in items:
+            idx.append(Entry(key, title, page_name, desc))
+    return idx
+
+
+def match(index, query, limit=12):
+    """小写包含匹配。权重：功能名 < 所在页 < 说明；同权重按索引原序。"""
+    q = (query or "").strip().lower()
+    if not q:
+        return []
+    scored = []
+    for i, e in enumerate(index):
+        if q in e.title.lower():
+            w = 0
+        elif q in e.page.lower():
+            w = 1
+        elif q in e.desc.lower():
+            w = 2
+        else:
+            continue
+        scored.append((w, i, e))
+    scored.sort(key=lambda x: (x[0], x[1]))
+    return [e for _w, _i, e in scored[:limit]]
+
+
+class SearchBox(QWidget):
+    """标题栏搜索框：输入 → 防抖匹配 → 下拉列表 → 点击直达页面。"""
+
+    def __init__(self, win, index):
+        super().__init__(win)
+        self.win = win
+        self.index = index
+        self._gen = 0
+        self.setObjectName("SearchBox")          # 拖动排除 / QSS 都认这个名
+        self.setFixedWidth(200)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+
+        self.ed = QLineEdit()
+        self.ed.setObjectName("SearchBox")          # 复用既有 QLineEdit#SearchBox QSS
+        self.ed.setPlaceholderText("搜索功能…")
+        self.ed.setClearButtonEnabled(True)
+        self.ed.textChanged.connect(self._on_text)
+        self.ed.returnPressed.connect(self._activate_current)
+        self.ed.installEventFilter(self)
+        lay.addWidget(self.ed)
+
+        # 弹层是 MainWindow 子控件（不用 Qt.Popup），可越出标题栏向下铺开
+        self.popup = QListWidget(win)
+        self.popup.setObjectName("SearchPopup")
+        self.popup.setFocusPolicy(Qt.NoFocus)
+        self.popup.hide()
+        self.popup.itemClicked.connect(self._on_clicked)
+
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)         # 点击空白处关闭（app 级过滤）
+
+    # ---------- 输入与匹配 ----------
+    def _on_text(self, text):
+        self._gen += 1
+        gen = self._gen
+        q = (text or "").strip()
+        if not q:
+            self._close()
+            return
+        # 防抖：一次性定时器 + 代数计数器，空闲即销毁，不常驻
+        QTimer.singleShot(250, lambda: self._do_search(q, gen))
+
+    def _do_search(self, q, gen):
+        if gen != self._gen:
+            return
+        self._show_popup(match(self.index, q, limit=12))
+
+    # ---------- 弹层 ----------
+    def _show_popup(self, entries):
+        self.popup.clear()
+        if not entries:
+            it = QListWidgetItem("未找到相关功能")
+            it.setFlags(Qt.NoItemFlags)          # 空态不可点
+            self.popup.addItem(it)
+        else:
+            for e in entries:
+                it = QListWidgetItem("%s  ——  %s" % (e.title, e.page))
+                it.setToolTip(e.desc)
+                it.setData(Qt.UserRole, e.key)
+                self.popup.addItem(it)
+            self.popup.setCurrentRow(0)
+        w = max(280, self.width())
+        row_h = self.popup.sizeHintForRow(0) or 24
+        h = min(row_h * self.popup.count() + 2 * self.popup.frameWidth() + 6, 320)
+        p = self.mapTo(self.win, self.rect().bottomLeft())
+        self.popup.setGeometry(p.x(), p.y() + 2, w, h)
+        self.popup.raise_()
+        self.popup.show()
+
+    def _close(self):
+        self._gen += 1                          # 作废在途的防抖回调
+        self.popup.hide()
+
+    def _activate_current(self):
+        row = self.popup.currentRow()
+        if row >= 0:
+            it = self.popup.item(row)
+            key = it.data(Qt.UserRole)
+            if key:
+                self._commit(key)
+
+    def _on_clicked(self, item):
+        key = item.data(Qt.UserRole)
+        if key:
+            self._commit(key)
+
+    def _commit(self, key):
+        self._close()
+        self.ed.clear()
+        self.win.goto(key)
+        self.win.setFocus()                      # 焦点交还主窗口
+
+    def _move(self, d):
+        n = self.popup.count()
+        if n <= 1:
+            return
+        cur = self.popup.currentRow()
+        if cur < 0:
+            cur = 0
+        self.popup.setCurrentRow(max(0, min(n - 1, cur + d)))
+
+    # ---------- 窄窗口 / 空白点击 ----------
+    def fit_width(self, win_w):
+        self.setVisible(win_w >= 1100)
+
+    def eventFilter(self, obj, ev):
+        if obj is self.ed:
+            if ev.type() == QEvent.KeyPress:
+                k = ev.key()
+                if k == Qt.Key_Down:
+                    self._move(1)
+                    return True
+                if k == Qt.Key_Up:
+                    self._move(-1)
+                    return True
+                if k == Qt.Key_Escape:
+                    self._close()
+                    return True
+            return False
+        if ev.type() == QEvent.MouseButtonPress and self.popup.isVisible():
+            gp = ev.globalPosition().toPoint()
+            w = QApplication.widgetAt(gp)
+            inside = False
+            x = w
+            while x is not None:
+                if x is self.ed or x is self.popup:
+                    inside = True
+                    break
+                x = x.parentWidget()
+            if not inside:
+                self._close()
+        return False

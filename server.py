@@ -1,17 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-WinToolbox backend  —  pure stdlib, no pip installs required.
-
-Serves the Fluent (blue/white) web UI from ./web and exposes a JSON API that
-performs REAL Windows operations: registry tweaks, service control, process /
-memory management, network repair, uninstall listing, junk cleanup and policy
-diagnosis.
-
-Run:  python server.py            (browser opens automatically)
 """
 import ctypes
 import ctypes.wintypes as wt
+import glob
 import json
 import os
 import re
@@ -25,56 +18,737 @@ import threading
 import time
 import uuid
 import webbrowser
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse, parse_qs, unquote
+from urllib.parse import urlparse
 
 try:
     import winreg
 except ImportError:
     winreg = None
 
-if getattr(sys, "frozen", False):
-    # PyInstaller onefile: bundled data lands in _MEIPASS, but writable state
-    # must live next to the .exe so it survives restarts.
-    ROOT = sys._MEIPASS
-    APP_DIR = os.path.dirname(sys.executable)
-else:
-    ROOT = os.path.dirname(os.path.abspath(__file__))
-    APP_DIR = ROOT
+# ---- services re-export（拆分）----
+from services._win import (
+    ROOT,
+    APP_DIR,
+    RULES_FILE,
+    DATA_ROOT,
+    CFG_DIR,
+    BACKUP,
+    DATA,
+    LOG_DIR,
+    BK_REGISTRY,
+    BK_PROFILE,
+    BK_CONTEXT,
+    BK_GPU,
+    BK_OEM,
+    BK_DRIVERS,
+    OEM_LOGO_DIR,
+    JOURNAL,
+    DISK_HIST,
+    HIVE,
+    is_admin,
+    _CHILD_SEM,
+    run,
+    _PS_PREFIX,
+    ps,
+    split_hive,
+    _hive_keys,
+    _HIVE_KEYS,
+    reg_read,
+    reg_write,
+    _delete_tree,
+    reg_delete,
+    svc_running,
+    MEMORYSTATUSEX,
+    FILETIME,
+    _k32,
+    _bad_handle,
+    _HIVE_NAMES,
+    _reg_delete_tree,
+    _CREDENTIAL,
+    _reg_key_exists,
+    _SHFILEOPSTRUCTW,
+    _SHQUERYRBINFO,
+    _FO_DELETE,
+    _FOF_SILENT,
+    _FOF_NOCONFIRMATION,
+    _FOF_ALLOWUNDO,
+    _FOF_NOERRORUI,
+    _REG_TYPE_SZ,
+    _BACKUP_HEADER,
+    _utf16z,
+    _multi_sz_bytes,
+    _hex_bytes,
+    _reg_key_to_text,
+    _reg_backup,
+    _snap_value,
+    _reg_values_snapshot,
+    _reg_backup_both,
+    _VER_DLL,
+    _SHLWAPI,
+    _SC_MANAGER_CONNECT,
+    _SERVICE_QUERY_STATUS,
+    _SERVICE_CHANGE_CONFIG,
+    _SERVICE_NO_CHANGE,
+    _SERVICE_STATUS_PROCESS,
+    _advapi,
+    _TH32CS_SNAPPROCESS,
+    _PROC_QUERY_LIMITED,
+    _PROCESSENTRY32W,
+    _PROCESS_MEMORY_COUNTERS,
+    get_process_handle_count,
+    CCH_RM_SESSION_KEY,
+    CCH_RM_MAX_APP_NAME,
+    CCH_RM_MAX_SVC_NAME,
+    ERROR_MORE_DATA,
+    _RM_APP_RM_CRITICAL,
+    RM_UNIQUE_PROCESS,
+    RM_PROCESS_INFO,
+    _rm,
+    _RM_CRITICAL,
+    _IOCTL_STORAGE_QUERY_PROPERTY,
+    _INVALID_HANDLE,
+    _STORAGE_PROTOCOL_SPECIFIC_DATA,
+    _STORAGE_PROPERTY_QUERY_HDR,
+    _IOCTL_ATA_PASS_THROUGH_DIRECT,
+    _IOCTL_SCSI_PASS_THROUGH_DIRECT,
+    _ATA_CMD_SMART,
+    _ATA_SMART_READ_DATA,
+    _ATA_SMART_LBA_MID,
+    _ATA_SMART_LBA_HIGH,
+    _ATA_FLAGS_DATA_IN,
+    _ATA_FLAGS_DRDY_REQUIRED,
+    _SCSI_IOCTL_DATA_IN,
+    _ATA_SMART_TIMEOUT,
+    _ATA_PASS_THROUGH_DIRECT,
+    _SCSI_PASS_THROUGH_DIRECT,
+    _ATA_ATTR_NAMES,
+    _SCAN_TRUNC,
+    _SCAN_TRUNC_MAX,
+    _note_enum_trunc,
+    _reg_values,
+    _subkeys,
+    _WINT_TYPES,
+    _KNOWN_FOLDERS,
+    _KNOWN_FOLDER_CACHE,
+    _GUID,
+    _guid_from_str,
+    known_folder,
+    _PROCESS_SET_INFORMATION,
+    _PROCESS_QUERY_LIMITED_INFORMATION,
+    _PROCESS_SET_QUOTA,
+    _PROCESS_QUERY_INFORMATION,
+    _THREAD_SET_INFORMATION,
+    _THREAD_QUERY_INFORMATION,
+    _TH32CS_SNAPTHREAD,
+    PDH_FMT_COUNTERVALUE,
+    _PDH_FMT_DOUBLE,
+    _PDH_FMT_NOCAP100,
+    _PDH_MORE_DATA,
+    _pdh,
+    _reg_backup_values,
+    _reg_multi_read,
+    _reg_multi_write,
+    clear_memory_list,
+    MEMORY_LIST_COMMANDS,
+    _STATUS_PRIVILEGE_NOT_HELD,
+    set_file_cache,
+    query_timer_resolution,
+    set_timer_resolution,
+)
 
-WEB = os.path.join(ROOT, "web")
-RULES_FILE = os.path.join(ROOT, "rules.json")
+from services._pure import (
+    hex_md5,
+    _val_match,
+    _merge_kv_string,
+    _SYS_NAME_HINTS,
+    _app_kind,
+    _cn_date_to_yyyymmdd,
+    _NUM8_RE,
+    norm_date,
+    _UNINST_VER_RE,
+    _UNINST_JUNK_RE,
+    _uninst_norm_name,
+    _STOP_WORDS,
+    _res_tokens,
+    _res_score,
+    _res_hit,
+    _norm_name,
+    _FT_EPOCH,
+    _ft_from_unix,
+    _unix_from_ft,
+    _norm_path,
+    _parse_iso_utc,
+    _ver_tuple,
+    _is_guid,
+    cores_to_mask,
+    _fmt_b,
+    _parse_size_text,
+    DISPLAY_CLASS_GUID,
+    VENDOR_TEMPLATES,
+    _nv_tmpl,
+    _nv_label,
+    leak_verdict,
+)
 
-# --------------------------------------------------------------------------
-# 运行时数据（配置 / 备份 / 状态 / 日志）：**全部**收进程序目录下的
-# `WinToolbox_Data\`，内部再按用途分类。早先这些东西散在程序根目录
-# （`settings.json` / `backup\` / `data\` / `gpu_alias_backup.json`），
-# 用户既分不清哪个是配置、哪个是备份，也没法整体备份或搬走。
-# 旧布局由 `migrate_legacy_layout()` 在启动时自动搬进来（见 app.main()）。
-# --------------------------------------------------------------------------
-DATA_ROOT = os.path.join(APP_DIR, "WinToolbox_Data")
-CFG_DIR = os.path.join(DATA_ROOT, "config")            # 用户配置
-BACKUP = os.path.join(DATA_ROOT, "backup")             # 备份总目录
-DATA = os.path.join(DATA_ROOT, "state")                # 运行状态快照
-LOG_DIR = os.path.join(DATA_ROOT, "log")               # 日志
-# backup\ 下的分类
-BK_REGISTRY = os.path.join(BACKUP, "registry")         # 删注册表项前导出的 .reg
-BK_PROFILE = os.path.join(BACKUP, "profile")           # 配置档案 / 导入前快照
-BK_CONTEXT = os.path.join(BACKUP, "context_menu")      # 右键菜单原始记录
-BK_GPU = os.path.join(BACKUP, "gpu")                   # 显卡改名前的原名备份
+from services.hw import (
+    _SYS_BASIC_LOCK,
+    mem_status,
+    _cpu_prev,
+    _CPU_MIN_WIN,
+    cpu_percent,
+    _SYS_BASIC,
+    _WIN_RELEASE_BY_BUILD,
+    os_release,
+    cpu_base_mhz,
+    sys_basic,
+    disks,
+    _UPTIME_CACHE,
+    uptime_seconds,
+    boot_time,
+    _VENDOR_CN,
+    _VENDOR_KEYS,
+    vendor_cn,
+    _BASEBOARD,
+    baseboard,
+    _EDID_VENDOR,
+    _MONITORS,
+    _edid_parse,
+    _FAKE_MON_NAMES,
+    _monitor_score,
+    monitors,
+    monitor_ghosts,
+    _MEM_MODULES,
+    _MEM_TYPES,
+    memory_modules,
+    _HW_EXTRA,
+    hw_extra,
+    _GPU_VRAM,
+    gpu_vram,
+    _GPU_CLASS,
+)
 
-JOURNAL = os.path.join(DATA, "journal.json")
+from services.software import (
+    UNINSTALL_ROOTS,
+    _SOFTWARE_CACHE,
+    _KB_RE,
+    _uninst_exe_missing,
+    list_software,
+    _HOTFIX_CACHE,
+    _HOTFIX_TTL,
+    _HF_DESC,
+    list_hotfix,
+    STARTUP_LOCATIONS,
+    parse_uninstall_cmd,
+    _exe_from_path,
+    _APPR_KEYS,
+    _APPR_KIND,
+    _PUB_CACHE,
+    _approved_state,
+    _ver_dll,
+    file_publisher,
+    _SVC_REG_CACHE,
+    _SVC_REG_LOCK,
+    services_registry,
+    service_reverse_deps,
+    _SVC_START_NAMES,
+    resolve_indirect,
+    service_detail,
+    find_service_for,
+    _SVC_STATE_TEXT,
+    service_state,
+    service_state_text,
+    UWP_PROTECTED,
+    _UWP_CACHE,
+    _UWP_LOCK,
+    _UWP_TTL,
+    _uwp_protected,
+    list_uwp_apps,
+    service_status,
+    list_startup,
+    list_services,
+    _svc_start_value,
+    list_tasks,
+)
 
-# 分类在**首次导入时就全部建好** —— 用户打开 WinToolbox_Data\ 能直接看到
-# 「哪里放什么」，而不是用到一个冒一个。
-for _d in (CFG_DIR, BACKUP, DATA, LOG_DIR,
-           BK_REGISTRY, BK_PROFILE, BK_CONTEXT, BK_GPU):
-    try:
-        os.makedirs(_d, exist_ok=True)
-    except OSError:
-        pass                                   # 只读介质等：别让 import 直接炸
-if not os.path.isdir(WEB):
-    os.makedirs(WEB, exist_ok=True)
+from services.net import (
+    _NET_ADAPTERS_FAIL_TTL,
+    DNS_SERVERS,
+    DNS_V6_SERVERS,
+    _ICMP,
+    _icmp_init,
+    _icmp_ping_v4,
+    ping_ms,
+    _icmp_ping_series,
+    _quality_stat,
+    net_gateway,
+    QUALITY_TARGETS,
+    net_quality,
+    _nq_path,
+    net_quality_history,
+    net_quality_sample,
+    net_quality_summary,
+    _proc_names,
+    net_connections,
+    net_port_owner,
+    _dns_probe,
+    _dns_parse_answer,
+    local_dns_servers,
+    dns_test,
+    ping_host,
+    ping_once,
+    _net_split_ep,
+    _net_ports_via_netstat,
+    net_ports,
+    _PdhQuery,
+    pdh_instances,
+    _perf_conn,
+    _PERF_CONN_TTL,
+    _perf_conn_lock,
+    _perf_conn_get,
+    _net_lock,
+    _net_state,
+    _MON_PAUSED,
+    _net_loop,
+    _NET_SAMPLE_SCRIPT,
+    _net_sample_once,
+    _net_fb_prev,
+    _net_loop_fallback,
+    net_sampler_start,
+    _net_ensure_async,
+    _parse_linkspeed,
+    _NET_META_SCRIPT,
+    _net_adapters_cache,
+    _net_adapters_lock,
+    net_adapters_all,
+    net_adapters,
+    _NET_VIRTUAL_KEYS,
+    _net_is_virtual,
+    _pick_primary,
+    _net_norm,
+    _net_span_of,
+    _match_net_instance,
+    net_info,
+)
+
+from services.disk import (
+    UNINSTALL_ROOTS,
+    _SOFTWARE_CACHE,
+    _KB_RE,
+    _uninst_exe_missing,
+    list_software,
+    parse_uninstall_cmd,
+    _in_use_dirs,
+    _IN_USE_CACHE,
+    _IMMUNE_DIRS,
+    _DRIVE_ROOT_PROTECTED,
+    _never_delete_paths,
+    _NEVER_DELETE,
+    _PROTECT_PREFIXES,
+    _is_protected_dir,
+    _parse_nvme_smart,
+    _nvme_smart,
+    _ata_taskfile,
+    _ata_scsi_cdb,
+    _parse_ata_smart,
+    _ata_smart,
+    _ata_smart_via_ata,
+    _ata_smart_via_scsi,
+    _DISK_SMART,
+    _disk_health_verdict,
+    disk_health_history,
+    _disk_hist_append,
+    _smart_hist_path,
+    smart_history,
+    smart_trend,
+    disk_smart,
+    _age_cutoff,
+    dir_size,
+    recycle_bin_size,
+    DEFAULT_SCAN_ROOTS,
+    _KNOWN_FOLDER_NAMES,
+    _DRIVE_ROOT_RE,
+    _scan_roots,
+    file_hash,
+    empty_dirs_scan,
+    duplicate_files_scan,
+    folder_usage,
+    squarify_layout,
+    dir_tree_usage,
+    _DRIVE_FIXED,
+    list_drives,
+)
+
+from services.rename import (
+    apply_rules,
+    plan_conflicts,
+    execute_rename,
+    write_map,
+    load_map,
+    undo_rename,
+    dir_entry,
+    dir_rename_allowed,
+    DIR_RENAME_RECURSIVE_BLOCK,
+)
+
+
+# ---- 惰性门面：services.httpd 会把 http.server → socket/ssl/email 拖进启动路径 ----
+# 实测 import server 时这一条静态 import 就要 ~90ms，而 httpd 只在「跑 python server.py」
+# 或显式取 S.Handler / S.WEB 等符号时才需要。用模块级 __getattr__（PEP 562）按需 import，
+# 保持 S.Handler / S.main / S.WEB / S.MIME / S.HOST / S.PORT 这些既有调用方零改动。
+_HTTPD = None
+
+
+def _httpd():
+    global _HTTPD
+    if _HTTPD is None:
+        import services.httpd as _m
+        _HTTPD = _m
+    return _HTTPD
+
+
+_HTTPD_NAMES = frozenset(("Handler", "main", "WEB", "MIME", "HOST", "PORT"))
+
+
+def __getattr__(name):
+    if name in _HTTPD_NAMES:
+        return getattr(_httpd(), name)
+    raise AttributeError("module %r has no attribute %r" % (__name__, name))
+
+
+from services.journal import (
+    journal_load,
+    journal_save,
+    snapshot_and_apply,
+    restore_rules,
+)
+
+# 撤销中心（1.6 / R05）：批次索引 + 适配器表。**只记账，不自己写系统** ——
+# 所有还原都转发到上面这些既有函数，写回逻辑只存在一份。
+# 两套名字都导出：短名（设计文档 §3.1 的 `batch_begin`）与长名
+# （页面里更易读的 `history_batch_begin`），谁都不用记另一套。
+from services.history import (
+    batch_begin,
+    batch_add,
+    batch_commit,
+    history_batch_begin,
+    history_batch_add,
+    history_batch_commit,
+    history_record,
+    history_list,
+    history_probe,
+    batch_undo,
+    undo_all,
+)
+
+# 一键验机报告（1.6 / R03）：只读采集 + 电池 + 三档结论 + 导出。
+from services.inspect import (
+    collect as inspect_collect,
+    judge as inspect_judge,
+    battery_info as inspect_battery,
+    battery_history,
+    fmt_text as inspect_fmt_text,
+    report_html as inspect_report_html,
+    report_md as inspect_report_md,
+    _verdict_from_collect as inspect_verdict_from_collect,
+    capacity_mismatch_text as inspect_capacity_mismatch,
+)
+
+
+from services.backup import (
+    _SOFT_SNAP,
+    snapshot_before,
+    snapshot_get,
+    _REG_HIVE_BY_NAME,
+    _REG_TYPE_BY_NAME,
+    _unreg_escape,
+    parse_reg_file,
+    reg_backups_list,
+    reg_backups_any,
+    reg_backup_restore,
+    _OWN_ROOT,
+    _OWN_MAX_DEPTH,
+    _OWN_MAX_KEYS,
+    _REG_NAME_BY_ID,
+    _own_dump_key,
+    own_state_export,
+    PROFILE_FORMAT,
+    PROFILE_INCLUDES,
+    PROFILE_EXCLUDES,
+    profile_build,
+    profile_normalize,
+    profile_backup_current,
+    own_state_import,
+)
+
+from services.update import (
+    GITHUB_REPO,
+    GITHUB_RELEASES_URL,
+    GH_API_PATH,
+    GITHUB_API_LATEST,
+    GH_API_MIRRORS,
+    GH_README_MIRRORS,
+    GH_BRANCHES,
+    GITEE_REPO,
+    GITEE_BRANCH,
+    GITEE_RAW,
+    GITEE_API,
+    gitee_repo,
+    LOCAL_PROXY_PORTS,
+    _PROXY_CACHE,
+    _PROXY_LOCK,
+    _net_log,
+    local_proxies,
+    _gh_get,
+    _ver_from_readme,
+    check_update,
+)
+
+from services.software import (
+    UNINSTALL_ROOTS,
+    _SOFTWARE_CACHE,
+    _KB_RE,
+    _uninst_exe_missing,
+    list_software,
+    parse_uninstall_cmd,
+)
+
+
+from services.sysctl import (
+    _task_split,
+    set_startup_enabled,
+    remove_uwp_apps,
+    set_service,
+    set_task,
+    _svc_start,
+    _svc_set_start_scm,
+    _svc_set_start,
+    _UPDATE_SVCS,
+    _UPD_POL_KEY,
+    _UPD_AU_KEY,
+    _UPD_UX_KEY,
+    _PAUSE_END_KEYS,
+    _PAUSE_ALL_KEYS,
+    set_update,
+    _DEF_POL,
+    _DEF_RT_KEY,
+    _DEF_RT_VALUE,
+    _DEF_SVCS,
+    _DEF_COMPONENTS,
+    _DEF_SELF_HEAL,
+    _DEF_TASKS,
+    _DEF_MAIN_KEY,
+    _DEF_SNAP,
+    _mp_run,
+    _mp_ok,
+    _def_snapshot_save,
+    _def_snapshot_restore_values,
+    set_defender,
+    _process_image_path,
+    _rm_get_list,
+    kill_processes,
+    trim_process,
+    trim_all,
+    _REC_ROOT,
+    _REC_KINDS,
+    _REC_MAX,
+    _REC_SKIP_TASKS,
+    _rec_ident,
+    _rec_label,
+    disabled_record_label,
+    disabled_records,
+    _rec_save,
+    disabled_record_add,
+    disabled_record_del,
+    _startup_already_off,
+    _task_state_map,
+    disabled_records_pending,
+    disabled_records_apply,
+    _CLSID_ROOTS,
+    disable_component,
+    _copy_tree,
+    _SRP_OK,
+    _SRP_NOTFOUND,
+    _SRP_ERR,
+    _rp_first_error,
+    _RP_ERR_ZH,
+    _rp_zh,
+    _rp_run,
+    _open_process,
+    _FEATURE_RISK,
+    _FEATURE_DESC,
+    feature_desc,
+    optional_features,
+    set_optional_feature,
+)
+
+
+from services.uninstall import (
+    _NV_LOCK,
+    _CPU_TEMP_LOCK,
+    _MSI_GUID_RE,
+    _UNINST_MIN_LEN,
+    uninstall_software,
+    _SKIP_ENTRIES,
+    _REG_DEL_RULES,
+    _UNINST_ROOTS,
+    _LEFTOVER_KEEP,
+    leftover_scan,
+    residual_scan,
+    residual_clean,
+    _PROC_DIR_CACHE,
+    _LEFTOVER_ROOTS,
+    _LEFTOVER_EXTRA_SKIP,
+    orphan_scan,
+    _PROC_PREV,
+    _NV_CACHE,
+    _NV_TTL,
+    _GPU_ENGINE_TYPES,
+    _gpu_conn,
+    _GPU_CONN_TTL,
+    _gpu_conn_lock,
+    _GPU_BY_PID,
+    _FAST_SCRIPT,
+    _tz_conn,
+    _TZ_TTL,
+    _tz_lock,
+    _HI_TZ,
+    _RAW_TZ,
+    _CPU_TEMP_CACHE,
+    _CPU_TEMP_TTL,
+    _CPU_TEMP_HIST,
+    _CPU_TEMP_EMA,
+    _sampler,
+)
+
+
+from services.cleanup import (
+    JUNK_RECYCLE,
+    clean_junk,
+    shred_files,
+    delete_paths,
+    reg_delete_tree,
+    registry_issue_clean,
+    shader_cache_scan,
+    shader_cache_clean,
+    SHADER_CACHE_DIRS,
+)
+
+
+from services.contextmenu import (
+    CM_SCOPES,
+    CM_STORE,
+    CM_RECORD,
+    _WINROOT,
+    context_menu_disable,
+    context_menu_enable,
+    SHELL_SUFFIX,
+    SHELL_SCOPES,
+    SENDTO_DIRS,
+    SENDTO_DISABLED,
+    OPENWITH_SUB,
+    context_shell_toggle,
+    context_shell_delete,
+    context_sendto_toggle,
+    context_openwith_delete,
+    context_menu_all,
+    context_menu_backup_all,
+    shortcut_rebuild,
+)
+
+
+from services.power import (
+    cpu_set_plan,
+    POWER_TEMPLATES,
+    _GUID_RE,
+    power_plan_activate_template,
+    power_plan_delete,
+    power_plans_states,
+    reset_power_defaults,
+    _POW_MAX_FILES,
+    _POW_MAX_DEPTH,
+    power_plan_scan_dirs,
+    power_plan_scan_pow,
+    power_plan_candidates,
+    power_plan_import_pow,
+    _EPP_GUID,
+    _PROC_SUB,
+    _PROC_GUIDS,
+    cpu_set_state,
+    set_process_affinity,
+    set_process_affinity_cores,
+    restore_process_affinity,
+    detect_busy_thread,
+    set_thread_affinity,
+    set_process_memory_priority,
+    set_process_io_priority,
+    release_working_set,
+    release_working_set_all,
+    power_action,
+    power_cancel,
+    _CPMINCORES_GUID,
+    core_parking_get,
+    core_parking_set,
+    core_parking_restore,
+    cpu_idle_get,
+    cpu_idle_set,
+    cpu_idle_restore,
+    cpu_boost_get,
+    cpu_boost_set,
+    cpu_boost_restore,
+    cpu_idle_threshold_get,
+    cpu_idle_threshold_set,
+    cpu_idle_threshold_restore,
+    sleep_timeout_get,
+    sleep_timeout_set,
+    sleep_timeout_restore,
+    disk_idle_get,
+    disk_idle_set,
+    disk_idle_restore,
+)
+
+from services.guard import (
+    PROTECTED_PROCS,
+    is_protected,
+)
+
+
+from services.gpu import (
+    CRITICAL_SERVICES,
+    _GPU_VIDEO,
+    _GPU_ENUM,
+    _GPU_VALUE_KEYS,
+    _GPU_NEVER_TOUCH,
+    _GPU_BACKUP_FILE,
+    gpu_alias_apply,
+    gpu_alias_restore,
+    nv_block_autoreinstall,
+    nv_reg_clean,
+    nv_reg_values_clean,
+    nv_filter_clean,
+    nv_dirs_clean,
+    nv_companion_clean,
+)
+
+
+from services.driver import (
+    driver_package_backup,
+    driver_package_delete,
+    driver_backup_selected,
+    driver_delete_selected,
+    driver_restore_from,
+)
+
+
+from services.oem import (
+    OEM_SUB,
+    OEM_PATH,
+    OEM_FIELDS,
+    OEM_FIELD_MAX,
+    OEM_JSON,
+    oem_apply,
+)
+
+
 
 
 def migrate_legacy_layout():
@@ -148,206 +822,39 @@ def migrate_legacy_layout():
             pass
     return moved, errs
 
-HOST, PORT = "127.0.0.1", 8760
-HIVE = {"HKLM": 0x80000002, "HKCU": 0x80000001, "HKCR": 0x80000000, "HKU": 0x80000003,
-        "HKCC": 0x80000005}
-
-# --------------------------------------------------------------------------
-# helpers
-# --------------------------------------------------------------------------
-def is_admin():
-    try:
-        return bool(ctypes.windll.shell32.IsUserAnAdmin())
-    except Exception:
-        return False
 
 
-# 子进程并发闸门：老机器上 PowerShell 起一次要 0.3~1.5s CPU，启动瞬间实测有 10 个
-# 并发（系统信息 + 性能采样 + 网卡枚举 + PDH 建连），双核机直接被顶满。这里限制同时
-# 最多 3 个，其余排队 —— 总工作量不变，但 CPU 峰值被削平。
-_CHILD_SEM = threading.Semaphore(3)
 
 
-def run(cmd, timeout=25, shell=False):
-    """Run a command, return (rc, stdout+stderr text).
-
-    受 `_CHILD_SEM` 限流；排队超过 30 秒就直接跑（宁可超限也不要卡死调用方）。
-    """
-    _got = _CHILD_SEM.acquire(timeout=30)
-    try:
-        p = subprocess.run(cmd, capture_output=True, timeout=timeout, shell=shell,
-                           creationflags=0x08000000)   # CREATE_NO_WINDOW
-        out = (p.stdout or b"") + (p.stderr or b"")
-        for enc in ("utf-8", "gbk", "latin-1"):
-            try:
-                return p.returncode, out.decode(enc)
-            except Exception:
-                continue
-        return p.returncode, out.decode("utf-8", "replace")
-    except subprocess.TimeoutExpired:
-        return -1, "TIMEOUT"
-    except Exception as e:
-        return -1, str(e)
-    finally:
-        # ⚠️ 只有真的 acquire 到了才能 release：早先无条件 release，
-        # 排队超时的那些线程会把信号量计数越加越大 —— 限流在最需要的时候
-        # （并发长任务）反而失效。
-        if _got:
-            _CHILD_SEM.release()
 
 
-_PS_PREFIX = ("[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;"
-              "$OutputEncoding=[System.Text.Encoding]::UTF8;")
 
 
-def ps(script, timeout=45):
-    """Run PowerShell with UTF-8 stdout so Chinese text survives."""
-    return run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                "-Command", _PS_PREFIX + script], timeout=timeout)
 
 
-def split_hive(path):
-    parts = path.split("\\", 1)
-    return parts[0].upper(), (parts[1] if len(parts) > 1 else "")
 
 
-# 注册表根**句柄**映射：读、写、删共用一张表 —— 早先 reg_read 少了 HKU，
-# 传 HKU 路径会被当成 HKCU 去读，读到的是另一份配置（静默读错）。
-# ⚠️ 注意别和下面 `_HIVE_NAMES`（存的是给 regedit 用的名字**字符串**）搞混：
-# 两张表名字太像会互相覆盖（改名前就踩过：reg_read 拿到字符串，整条规则库全崩）。
-def _hive_keys():
-    if winreg is None:
-        return {}
-    return {"HKCR": winreg.HKEY_CLASSES_ROOT,
-            "HKLM": winreg.HKEY_LOCAL_MACHINE,
-            "HKCU": winreg.HKEY_CURRENT_USER,
-            "HKU": winreg.HKEY_USERS,
-            "HKCC": winreg.HKEY_CURRENT_CONFIG}
 
 
-_HIVE_KEYS = _hive_keys()
 
 
-def reg_read(path, value):
-    """Return (exists, type, data)."""
-    if winreg is None:
-        return False, None, None
-    hive, sub = split_hive(path)
-    try:
-        with winreg.OpenKey(_HIVE_KEYS.get(hive) or winreg.HKEY_CURRENT_USER,
-                            sub, 0, winreg.KEY_READ) as k:
-            data, typ = winreg.QueryValueEx(k, value)
-            return True, typ, data
-    except FileNotFoundError:
-        return False, None, None
-    except OSError:
-        return False, None, None
 
 
-def reg_write(path, value, typ, data):
-    hive, sub = split_hive(path)
-    root = _HIVE_KEYS.get(hive)
-    if root is None:
-        raise ValueError("不支持的注册表根：%s" % hive)
-    with winreg.CreateKeyEx(root, sub, 0, winreg.KEY_SET_VALUE) as k:
-        t = {"REG_DWORD": winreg.REG_DWORD, "REG_SZ": winreg.REG_SZ,
-             "REG_EXPAND_SZ": winreg.REG_EXPAND_SZ}.get(typ, winreg.REG_SZ)
-        d = int(data) if t == winreg.REG_DWORD else str(data)
-        winreg.SetValueEx(k, value, 0, t, d)
 
 
-def _delete_tree(root, sub):
-    """递归删除注册表键（含所有子键）。
-
-    DeleteKeyEx 无法删除仍有子键的键，而很多规则（如经典右键菜单）写入的是
-    ...\\CLSID\\{GUID}\\InprocServer32 这种深层路径，撤销时要删掉最外层键，
-    必须先把子键清干净，否则撤销会静默失败 —— 表现就是"改回去了但没生效"。
-
-    注意：DeleteKeyEx 传入 KEY_WOW64_64KEY 会返回 WinError 87（参数错误），
-    因此这里统一用 DeleteKey（无视图参数），对 HKCU/HKLM 的 Classes 均有效。
-    """
-    try:
-        with winreg.OpenKey(root, sub, 0, winreg.KEY_READ) as k:
-            children = []
-            i = 0
-            while True:
-                try:
-                    children.append(winreg.EnumKey(k, i))
-                    i += 1
-                except OSError:
-                    break
-    except FileNotFoundError:
-        return
-    except OSError:
-        children = []
-    for c in children:
-        _delete_tree(root, sub + "\\" + c)
-    try:
-        winreg.DeleteKey(root, sub)
-    except FileNotFoundError:
-        pass
-    except OSError:
-        # 个别键受 ACL 保护，退回 reg.exe
-        hive = ("HKCU" if root == winreg.HKEY_CURRENT_USER else
-                "HKLM" if root == winreg.HKEY_LOCAL_MACHINE else
-                "HKCR" if root == winreg.HKEY_CLASSES_ROOT else "HKU")
-        run(["reg", "delete", hive + "\\" + sub, "/f"])
 
 
-def reg_delete(path, value):
-    hive, sub = split_hive(path)
-    root = _HIVE_KEYS.get(hive)
-    if root is None:
-        raise ValueError("不支持的注册表根：%s" % hive)
-    try:
-        if value is None or value == "":
-            # 键是否真的存在（避免对不存在的键做无意义操作）
-            try:
-                with winreg.OpenKey(root, sub, 0, winreg.KEY_READ):
-                    pass
-            except FileNotFoundError:
-                return True          # 已经没有这个键了，视作删除成功
-            _delete_tree(root, sub)
-            # 复核
-            try:
-                with winreg.OpenKey(root, sub, 0, winreg.KEY_READ):
-                    return False     # 仍然存在 -> 删除失败
-            except FileNotFoundError:
-                return True
-        with winreg.OpenKey(root, sub, 0, winreg.KEY_SET_VALUE) as k:
-            winreg.DeleteValue(k, value)
-        return True
-    except FileNotFoundError:
-        return False
-    except OSError:
-        return False
 
 
-def hex_md5(b):
-    import hashlib
-    return hashlib.md5(b).hexdigest()
 
 
-# --------------------------------------------------------------------------
-# system info / metrics
-# --------------------------------------------------------------------------
-class MEMORYSTATUSEX(ctypes.Structure):
-    _fields_ = [("dwLength", wt.DWORD), ("dwMemoryLoad", wt.DWORD),
-                ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
-                ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
-                ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
-                ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
 
 
-class FILETIME(ctypes.Structure):
-    _fields_ = [("dwLowDateTime", wt.DWORD), ("dwHighDateTime", wt.DWORD)]
 
 
-_k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
 
 # ---- 进程句柄 / 工作集 API：必须显式声明签名（64 位下的两个经典坑）----
-# 1) 不声明 argtypes 时 ctypes 按 C int 转换参数 —— SetProcessWorkingSetSize 的
-#    SIZE_T(-1) 超出 int 范围，直接抛 "OverflowError: int too long to convert"
 #    （argument 2），内存整理整条链路全废；
 # 2) 不声明 restype 时 OpenProcess 返回的 64 位句柄被按「有符号 32 位」解析，
 #    高位句柄会被截断成负数（CloseHandle/SetProcessWorkingSetSize 随即失败）。
@@ -385,597 +892,70 @@ _k32.QueryFullProcessImageNameW.restype = wt.BOOL
 _INVALID_HANDLE = 0xFFFFFFFFFFFFFFFF
 
 
-def _bad_handle(h):
-    return not h or h in (-1, _INVALID_HANDLE)
 
-# ---- 带缓存的重查询一律加锁（单飞）----
-# 这些函数都跑在后台线程里，而 UI 侧有 1 秒心跳 + 两个常驻采样线程会并发调用它们。
-# 没锁时会出现「缓存击穿」：两个线程同时看到缓存为空 → 同一条 PowerShell / nvidia-smi
-# 被同时发出去两份（实测启动瞬间 sys_basic 跑 2 遍、nvidia-smi 同一秒跑 2 遍）。
-_SYS_BASIC_LOCK = threading.Lock()
-_NV_LOCK = threading.Lock()
-_CPU_TEMP_LOCK = threading.Lock()
 _GPU_AGG_LOCK = threading.Lock()
-_NET_ADAPTERS_FAIL_TTL = 5.0     # 网卡信息查询失败后的退避时间
 
 
-def mem_status():
-    m = MEMORYSTATUSEX()
-    m.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
-    _k32.GlobalMemoryStatusEx(ctypes.byref(m))
-    return m
 
 
-_cpu_prev = {"idle": 0, "kernel": 0, "user": 0}
 
 
-def cpu_percent():
-    i, k, u = FILETIME(), FILETIME(), FILETIME()
-    if not _k32.GetSystemTimes(ctypes.byref(i), ctypes.byref(k), ctypes.byref(u)):
-        return 0.0
-
-    def val(f):
-        return (f.dwHighDateTime << 32) | f.dwLowDateTime
-    ni, nk, nu = val(i), val(k), val(u)
-    di, dk, du = ni - _cpu_prev["idle"], nk - _cpu_prev["kernel"], nu - _cpu_prev["user"]
-    _cpu_prev.update(idle=ni, kernel=nk, user=nu)
-    total = dk + du
-    if total <= 0:
-        return 0.0
-    return max(0.0, min(100.0, (total - di) * 100.0 / total))
 
 
-_SYS_BASIC = {"v": None}
-
-# Windows 功能更新代号：build number → 发布名（注册表读不到 DisplayVersion 时兜底）
-_WIN_RELEASE_BY_BUILD = {
-    10240: "1507", 10586: "1511", 14393: "1607", 15063: "1703",
-    16299: "1709", 17134: "1803", 17763: "1809", 18362: "1903",
-    18363: "1909", 19041: "2004", 19042: "20H2", 19043: "21H1",
-    19044: "21H2", 19045: "22H2",
-    22000: "21H2", 22621: "22H2", 22631: "23H2",
-    26100: "24H2", 26200: "25H2",
-}
 
 
-def os_release():
-    """Windows 功能更新代号 + 完整内部版本号，如 ("25H2", "26200.9168")。
-
-    优先读注册表 DisplayVersion（微软维护的权威值，Win10 1903 起才有）；
-    读不到时用 build number 查表兜底。两者都没有就返回 ("", "")。
-    """
-    rel, build, ubr = "", 0, 0
-    if winreg is not None:
-        try:
-            k = winreg.OpenKey(
-                winreg.HKEY_LOCAL_MACHINE,
-                r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
-                0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY)
-            try:
-                def q(n):
-                    try:
-                        return winreg.QueryValueEx(k, n)[0]
-                    except OSError:
-                        return None
-                rel = str(q("DisplayVersion") or "").strip()
-                build = int(q("CurrentBuildNumber") or q("CurrentBuild") or 0)
-                ubr = int(q("UBR") or 0)
-            finally:
-                winreg.CloseKey(k)
-        except Exception:
-            pass
-    if not rel and build:
-        rel = _WIN_RELEASE_BY_BUILD.get(build, "")
-    return rel, (("%d.%d" % (build, ubr)) if build else "")
 
 
-def cpu_base_mhz():
-    """CPU 标称基准频率(MHz)：CallNtPowerInformation 的 MaxMhz（任务管理器「基准速度」同源）。
-
-    注册表 ~MHz 在 Win11 上会跟随当前频率浮动，不可作基准值来源；API 失败时才退回它。
-    """
-    try:
-        class _PPI(ctypes.Structure):
-            _fields_ = [("Number", wt.ULONG), ("MaxMhz", wt.ULONG),
-                        ("CurrentMhz", wt.ULONG), ("MhzLimit", wt.ULONG),
-                        ("MaxIdleState", wt.ULONG), ("CurrentIdleState", wt.ULONG)]
-        arr = (_PPI * (os.cpu_count() or 1))()
-        rc = ctypes.windll.powrprof.CallNtPowerInformation(11, None, 0, arr, ctypes.sizeof(arr))
-        if rc == 0 and arr[0].MaxMhz:
-            return int(arr[0].MaxMhz)
-    except Exception:
-        pass
-    if winreg is not None:
-        try:
-            k = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
-                               r"HARDWARE\DESCRIPTION\System\CentralProcessor\0")
-            v = int(winreg.QueryValueEx(k, "~MHz")[0])
-            winreg.CloseKey(k)
-            return v
-        except OSError:
-            pass
-    return 0
 
 
-def sys_basic():
-    """One PowerShell round-trip instead of three (keeps /api/sysinfo fast).
 
-    首次约 1.8s，之后进程内缓存直接返回（OS 版本 / CPU / 核数开机后不会变）。
-    """
-    with _SYS_BASIC_LOCK:
-        if _SYS_BASIC["v"] is not None:
-            return _SYS_BASIC["v"]
-        rc, out = ps("$o=Get-CimInstance Win32_OperatingSystem; "
-                     "$p=Get-CimInstance Win32_Processor | Select-Object -First 1; "
-                     "'{0}|||{1}|||{2}|||{3}|||{4}|||{5}' -f $o.Caption,$o.Version,$o.OSArchitecture,"
-                     "$p.Name,$p.NumberOfCores,$p.NumberOfLogicalProcessors")
-        f = out.strip().split("|||")
-        if len(f) < 6:
-            f = (f + [""] * 6)[:6]
-        try:
-            cores, logical = int(f[4]), int(f[5])
-        except Exception:
-            cores = logical = os.cpu_count() or 1
-        res = {"caption": f[0].strip(), "version": f[1].strip(), "arch": f[2].strip(),
-               "cpu": f[3].strip() or "Unknown CPU", "cores": cores, "logical": logical}
-        # CPU 标称基准频率（任务管理器「基准速度」同源：CallNtPowerInformation 的 MaxMhz；
-        # 注册表 ~MHz 在 Win11 上会跟随当前频率浮动，仅作兜底）
-        res["base_mhz"] = cpu_base_mhz()
-        # 功能更新代号（24H2 / 25H2…）+ 完整内部版本号（26200.9168）
-        rel, full = os_release()
-        res["release"], res["build_full"] = rel, full
-        # 只有真读到东西才写永久缓存：WMI/PowerShell 偶发失败（冷启动、杀软拦截、
-        # 执行策略受限）时若把空结果缓存下来，这台机器整个会话都显示空白且不再自愈。
-        if res["cpu"] and res["caption"]:
-            _SYS_BASIC["v"] = res
-        return res
 
-def disks():
-    res = []
-    for letter in "CDEFGHIJKLMNOPQRSTUVWXYZ":
-        d = letter + ":\\"
-        if os.path.exists(d):
-            try:
-                t, u, f = shutil.disk_usage(d)
-                res.append({"drive": d, "total": t, "used": t - f, "free": f,
-                            "percent": round((t - f) * 100.0 / t, 1)})
-            except Exception:
-                pass
-    return res
 
 
 # GetTickCount64 返回 ULONGLONG，ctypes 默认按「有符号 32 位」解析 ——
 # 连续开机超过 24.8 天就会变成负数，界面上的运行时长直接读不出来。
 _k32.GetTickCount64.restype = ctypes.c_ulonglong
 
-_UPTIME_CACHE = {"t": 0.0, "v": None}
 
 
-def uptime_seconds():
-    """开机时长（秒）。
-
-    首选 GetTickCount64（已修正 restype）；异常或数值不合理时回退 WMI
-    （`(Get-Date) - LastBootUpTime`，结果缓存 60s，避免反复起进程）；都失败返回 None。
-    """
-    try:
-        v = int(_k32.GetTickCount64() / 1000)
-        if v > 0:
-            return v
-    except Exception:
-        pass
-    now = time.time()
-    if _UPTIME_CACHE["v"] is not None and now - _UPTIME_CACHE["t"] < 60:
-        return _UPTIME_CACHE["v"]
-    rc, out = ps("[int]((Get-Date) - "
-                 "(Get-CimInstance Win32_OperatingSystem).LastBootUpTime).TotalSeconds",
-                 timeout=25)
-    m = re.findall(r"-?\d+", out or "")
-    if rc == 0 and m:
-        v = int(m[-1])
-        if v > 0:
-            _UPTIME_CACHE["t"], _UPTIME_CACHE["v"] = now, v
-            return v
-    return None
 
 
-def boot_time():
-    """开机时刻（本地时间，如 2026-09-24 12:03）；取不到返回 ""。"""
-    u = uptime_seconds()
-    if not u:
-        return ""
-    try:
-        return time.strftime("%Y-%m-%d %H:%M", time.localtime(time.time() - u))
-    except Exception:
-        return ""
 
 
-# --------------------------------------------------------------------------
-# 硬件标识：主板 / 显示器（EDID）/ 内存条 —— 都是一次查询 + 进程内缓存，
-# 不进 1 秒心跳；UI 侧只在「系统信息」刷新时取一次。
-# --------------------------------------------------------------------------
-_VENDOR_CN = [
-    ("asustek", "华硕"), ("asus", "华硕"), ("micro-star", "微星"), ("msi", "微星"),
-    ("gigabyte", "技嘉"), ("asrock", "华擎"), ("biostar", "映泰"), ("colorful", "七彩虹"),
-    ("maxsun", "铭瑄"), ("onda", "昂达"), ("soyo", "梅捷"), ("ecs ", "精英"),
-    ("foxconn", "富士康"), ("pegatron", "和硕"), ("compal", "仁宝"), ("quanta", "广达"),
-    ("clevo", "蓝天"), ("tongfang", "同方"), ("hasee", "神舟"), ("lenovo", "联想"),
-    ("hewlett", "惠普"), ("hp ", "惠普"), ("dell", "戴尔"), ("acer", "宏碁"),
-    ("samsung", "三星"), ("intel", "英特尔"), ("microsoft", "微软"), ("apple", "苹果"),
-    ("huawei", "华为"), ("supermicro", "超微"), ("razer", "雷蛇"), ("lg ", "LG"),
-    ("crucial", "英睿达"), ("micron", "镁光"), ("kingston", "金士顿"),
-    ("hynix", "海力士"), ("ramaxel", "记忆科技"), ("adata", "威刚"),
-    ("corsair", "海盗船"), ("g.skill", "芝奇"), ("teamgroup", "十铨"),
-    ("kimtigo", "金泰克"), ("gloway", "光威"), ("asgard", "阿斯加特"),
-    ("netac", "朗科"), ("a-data", "威刚"), ("transcend", "创见"), ("pny", "必恩威"),
-]
-# 长键优先，避免 "hp" 抢了 "hpe"、"asus" 抢了 "asustek"
-_VENDOR_KEYS = sorted(_VENDOR_CN, key=lambda kv: -len(kv[0]))
 
 
-def vendor_cn(name):
-    """常见厂商英文名 → 中文简称；没命中就原样返回，绝不猜。"""
-    low = (name or "").strip().lower()
-    if not low:
-        return ""
-    for key, cn in _VENDOR_KEYS:
-        if low.startswith(key.strip()):
-            return cn
-    return (name or "").strip()
 
 
-_BASEBOARD = {"v": None}
 
 
-def baseboard():
-    r"""主板厂商 + 型号。
-
-    优先注册表 `HKLM\HARDWARE\DESCRIPTION\System\BIOS`（0 开销），
-    读不到再回退 WMI Win32_BaseBoard（一次查询并缓存）。
-    """
-    if _BASEBOARD["v"] is not None:
-        return _BASEBOARD["v"]
-    man = prod = ""
-    if winreg is not None:
-        try:
-            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
-                                r"HARDWARE\DESCRIPTION\System\BIOS", 0,
-                                winreg.KEY_READ) as k:
-                def _gv(nm):
-                    try:
-                        return str(winreg.QueryValueEx(k, nm)[0]).strip()
-                    except OSError:
-                        return ""
-                man, prod = _gv("BaseBoardManufacturer"), _gv("BaseBoardProduct")
-                if not prod:                      # 部分 OEM 只填 System* 组
-                    man = man or _gv("SystemManufacturer")
-                    prod = _gv("SystemProductName")
-        except OSError:
-            pass
-    if not prod:
-        rc, out = ps("(Get-CimInstance Win32_BaseBoard).Manufacturer + '|||' + "
-                     "(Get-CimInstance Win32_BaseBoard).Product", timeout=30)
-        f = ((out or "").strip().split("|||") + ["", ""])[:2]
-        man = man or f[0].strip()
-        prod = prod or f[1].strip()
-    label = ("%s %s" % (vendor_cn(man), prod)).strip() if man else prod.strip()
-    res = {"manufacturer": man.strip(), "product": prod.strip(), "label": label}
-    if man or prod:                 # 读不到就下次重试，别把空结果永久缓存
-        _BASEBOARD["v"] = res
-    return res
 
 
-# EDID 里的三位厂商码 → 面板/整机厂中文名
-_EDID_VENDOR = {
-    "AUO": "友达", "LGD": "LG Display", "LPL": "LG Display", "LTM": "LG Display",
-    "BOE": "京东方", "SEC": "三星", "SDC": "三星", "SAM": "三星",
-    "CSO": "华星光电", "CMN": "奇美", "CMO": "奇美", "CPT": "中华映管",
-    "IVM": "冠捷", "AOC": "冠捷", "DEL": "戴尔", "ACI": "华硕", "AUS": "华硕",
-    "HWP": "惠普", "LEN": "联想", "VSC": "优派", "MSI": "微星", "BNQ": "明基",
-    "ACR": "宏碁", "PHL": "飞利浦", "SNY": "索尼", "NEC": "NEC", "PAN": "松下",
-    "SHP": "夏普", "HEC": "现代", "HIT": "日立", "TOS": "东芝", "TCL": "TCL",
-    "INL": "群创", "HKC": "惠科", "SKG": "天马",
-}
-
-_MONITORS = {"v": None}
 
 
-def _edid_parse(b):
-    """解析 128 字节 EDID 头：型号名 / 厂商码 / 商品码 / 对角尺寸。"""
-    if len(b) < 128 or bytes(b[0:8]) != b"\x00\xff\xff\xff\xff\xff\xff\x00":
-        return None
-    v = (b[8] << 8) | b[9]
-    pnp = "".join(chr(((v >> sh) & 0x1F) + 64) for sh in (10, 5, 0))
-    pnp = "".join(ch for ch in pnp if ch.isalpha())
-    code = "%04X" % ((b[11] << 8) | b[10])          # 商品码（小端）
-    w_cm, h_cm = b[21], b[22]
-    try:
-        inch = round(((w_cm ** 2 + h_cm ** 2) ** 0.5) / 2.54, 1) if (w_cm and h_cm) else None
-    except Exception:
-        inch = None
-    name = ""
-    for off in (54, 72, 90, 108):                   # 四个描述符块找 0xFC = 名称
-        blk = bytes(b[off:off + 18])
-        if len(blk) == 18 and blk[0:3] == b"\x00\x00\x00" and blk[3] == 0xFC:
-            name = blk[5:18].decode("ascii", "ignore").replace("\x00", " ").strip()
-            if name:
-                break
-    return {"name": name, "pnp": (pnp + code) if pnp else code,
-            "vendor": _EDID_VENDOR.get(pnp, pnp), "inch": inch}
 
 
-_FAKE_MON_NAMES = ("hdmi", "display", "generic", "default", "vga", "dvi", "dp")
 
 
-def _monitor_score(m):
-    """给一块屏打分，用来把虚拟显示器的伪 EDID 排到后面。"""
-    score = 0
-    name = (m.get("name") or "").strip()
-    low = name.lower()
-    if name and not any(low.startswith(x) for x in _FAKE_MON_NAMES) and len(name) >= 4:
-        score += 1                              # 型号名像真的（B156HAN15.H / DELL U2419H）
-    if m.get("pnp", "")[:3] in _EDID_VENDOR:
-        score += 1                              # 厂商码可识别
-    inch = m.get("inch") or 0
-    if 8 <= inch <= 34:
-        score += 1                              # 笔记本内置屏 / 常见桌面显示器
-    return score
 
 
-def monitors():
-    """显示器：解析注册表里每块屏的 EDID（毫秒级，且不依赖虚拟显示器配合）。
-
-    虚拟显示器一般没有 EDID，自然被过滤掉；结果按屏幕尺寸从大到小排序。
-    """
-    if _MONITORS["v"] is not None:
-        return _MONITORS["v"]
-    out, seen = [], set()
-    root = r"SYSTEM\CurrentControlSet\Enum\DISPLAY"
-    if winreg is not None:
-        try:
-            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, root, 0,
-                                winreg.KEY_READ) as rk:
-                subs = [winreg.EnumKey(rk, i) for i in range(winreg.QueryInfoKey(rk)[0])]
-        except OSError:
-            subs = []
-        for sub in subs:
-            try:
-                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, root + "\\" + sub, 0,
-                                    winreg.KEY_READ) as sk:
-                    insts = [winreg.EnumKey(sk, i)
-                             for i in range(winreg.QueryInfoKey(sk)[0])]
-            except OSError:
-                continue
-            for inst in insts:
-                base = root + "\\" + sub + "\\" + inst
-                try:
-                    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
-                                        base + "\\Device Parameters", 0,
-                                        winreg.KEY_READ) as dp:
-                        raw = winreg.QueryValueEx(dp, "EDID")[0]
-                except OSError:
-                    continue
-                # ⚠️ Windows 会给「非活跃 / 历史残留」的显示实例分配一个**全零伪
-                # ContainerID**（{00000000-0000-0000-ffff-…}）。笔记本内置屏每次
-                # 重装显卡驱动都会多留一份，不去掉就会显示成"三块一模一样的屏"。
-                ghost = False
-                try:
-                    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base, 0,
-                                        winreg.KEY_READ) as bk:
-                        cid = str(winreg.QueryValueEx(bk, "ContainerID")[0])
-                    ghost = cid.lower().strip("{}").startswith(
-                        "00000000-0000-0000-ffff-")
-                except OSError:
-                    pass
-                info = _edid_parse(bytes(raw))
-                if not info:
-                    continue
-                # 去重键用「型号键 + 实例」而不是型号名：
-                # 两台同型号显示器（双屏很常见）型号名完全一样，按名字去重会丢掉一台。
-                key = (sub, inst)
-                if key in seen:
-                    continue
-                seen.add(key)
-                info["_ghost"] = ghost
-                info["_score"] = _monitor_score(info)
-                out.append(info)
-
-    # 剔除伪容器实例（同一块屏的历史残留）。但**全部**都是伪容器时（个别机型 /
-    # 虚拟机）就不过滤 —— 宁可多显示一条，也不能一块屏都不剩。
-    real = [m for m in out if not m.get("_ghost")]
-    if real:
-        out = real
-    for m in out:
-        m.pop("_ghost", None)
-
-    # 排序：先"像真屏"的（型号名正常 / 厂商可识别 / 尺寸在面板常见区间），
-    # 再按尺寸从大到小 —— 虚拟显示器驱动常伪造 EDID（型号写成 HDMI2.0、尺寸离谱），
-    # 这样真正的内置屏 / 外接屏会排在前面，虚拟屏退到提示里。
-    out.sort(key=lambda x: (-x.pop("_score", 0), -(x["inch"] or 0)))
-    if out:                     # 读不到 EDID 就别缓存空结果（外接屏可能稍后才枚举到）
-        _MONITORS["v"] = out
-    return out
 
 
-def monitor_ghosts():
-    """列出 `Enum\\DISPLAY` 下的**伪容器残留实例**（ContainerID 全零）。
-
-    这些是同一块屏在重装显卡驱动 / 换接口后留下的历史记录 —— Windows 自己已经
-    不再使用（`monitors()` 会把它们剔除），但会一直累积。
-
-    ⚠️ **只读，不删**：`HKLM\\SYSTEM\\CurrentControlSet\\Enum` 是 SYSTEM 拥有的
-    受保护树，Administrators 连 `DELETE` / `WRITE_DAC` 都拿不到（实测 err5），
-    要删必须先改 ACL 拿所有权 —— 风险远大于收益（改坏了会导致显示枚举异常）。
-    正确的清理途径是设备管理器「查看 → 显示隐藏的设备」后卸载灰色图标。
-
-    返回 `[{"branch","instance","path","name","inch"}]`。
-    """
-    out = []
-    if winreg is None:
-        return out
-    root = r"SYSTEM\CurrentControlSet\Enum\DISPLAY"
-    try:
-        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, root, 0, winreg.KEY_READ) as rk:
-            subs = [winreg.EnumKey(rk, i) for i in range(winreg.QueryInfoKey(rk)[0])]
-    except OSError:
-        return out
-    for sub in subs:
-        try:
-            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, root + "\\" + sub, 0,
-                                winreg.KEY_READ) as sk:
-                insts = [winreg.EnumKey(sk, i)
-                         for i in range(winreg.QueryInfoKey(sk)[0])]
-        except OSError:
-            continue
-        for inst in insts:
-            path = root + "\\" + sub + "\\" + inst
-            try:
-                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path, 0,
-                                    winreg.KEY_READ) as k:
-                    cid = str(winreg.QueryValueEx(k, "ContainerID")[0])
-            except OSError:
-                continue
-            if not cid.lower().strip("{}").startswith("00000000-0000-0000-ffff-"):
-                continue
-            info = {}
-            try:
-                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
-                                    path + "\\Device Parameters", 0,
-                                    winreg.KEY_READ) as dp:
-                    info = _edid_parse(bytes(winreg.QueryValueEx(dp, "EDID")[0])) or {}
-            except OSError:
-                pass
-            out.append({"branch": sub, "instance": inst,
-                        "path": "HKLM\\" + path,
-                        "name": info.get("name") or "—",
-                        "inch": info.get("inch") or 0})
-    return out
 
 
-_MEM_MODULES = {"v": None}
-_MEM_TYPES = {20: "DDR", 21: "DDR2", 24: "DDR3", 26: "DDR4", 27: "LPDDR",
-              28: "LPDDR2", 29: "LPDDR3", 30: "LPDDR4", 34: "DDR5", 35: "LPDDR5"}
 
 
-def memory_modules():
-    """内存条明细：厂商 / 容量字节 / 频率 / 颗粒类型（一次 WMI 查询并缓存）。"""
-    if _MEM_MODULES["v"] is not None:
-        return _MEM_MODULES["v"]
-    # 用 -join 拼字段，避免在 PowerShell 里再套一层带引号的格式串（引号转义最容易翻车）
-    rc, out = ps("Get-CimInstance Win32_PhysicalMemory | ForEach-Object { "
-                 "@($_.Manufacturer,$_.Capacity,$_.Speed,$_.ConfiguredClockSpeed,"
-                 "$_.PartNumber,$_.SMBIOSMemoryType) -join '|||' }", timeout=30)
-    res = []
-    for line in (out or "").splitlines():
-        f = [x.strip().strip('"') for x in line.split("|||")]
-        if len(f) < 6:
-            continue
-
-        def _num(x):
-            try:
-                return int(float(x or 0))
-            except ValueError:
-                return 0
-
-        res.append({"manufacturer": f[0], "capacity": _num(f[1]),
-                    "speed": _num(f[3]) or _num(f[2]), "part": f[4],
-                    "type": _MEM_TYPES.get(_num(f[5]), "")})
-    if res:                         # 查不到就当没查到，下次重试（否则内存页永久空白）
-        _MEM_MODULES["v"] = res
-    return res
 
 
-_HW_EXTRA = {"v": None}
 
 
-def hw_extra(force=False):
-    """物理磁盘（型号 / 容量 / 接口）与声卡列表：一次 PowerShell 查完，进程内只查一次。"""
-    if _HW_EXTRA["v"] is not None and not force:
-        return _HW_EXTRA["v"]
-    rc, out = ps(
-        "Get-CimInstance Win32_DiskDrive | ForEach-Object { "
-        "'DD|' + $_.Model + '|' + $_.Size + '|' + $_.InterfaceType }; "
-        "Get-CimInstance Win32_SoundDevice | ForEach-Object { "
-        "if ($_.Name) { 'SD|' + $_.Name } }; "
-        "Get-CimInstance Win32_VideoController | ForEach-Object { "
-        "if ($_.Name) { 'VC|' + $_.Name + '|' + $_.AdapterRAM } }", timeout=30)
-    disks, sounds, vcs = [], [], []
-    for line in (out or "").splitlines():
-        line = line.strip()
-        if line.startswith("DD|"):
-            p = line.split("|")
-            if len(p) >= 4:
-                try:
-                    size = int(float(p[2] or 0))
-                except ValueError:
-                    size = 0
-                disks.append({"model": p[1].strip(), "size": size,
-                              "iface": p[3].strip()})
-        elif line.startswith("SD|"):
-            nm = line.split("|", 1)[1].strip()
-            if nm:
-                sounds.append({"name": nm})
-        elif line.startswith("VC|"):
-            p = line.split("|")
-            if len(p) >= 3:
-                try:
-                    ram = int(float(p[2] or 0))
-                except ValueError:
-                    ram = 0
-                vcs.append({"name": p[1].strip(), "ram": ram})
-    res = {"disks": disks, "sounds": sounds, "vcs": vcs}
-    if disks or sounds or vcs:   # 成功才缓存（失败下次再试）
-        _HW_EXTRA["v"] = res
-    return res
 
 
-_GPU_VRAM = {"v": None}
 
 
-def gpu_vram():
-    """每块显卡的显存字节数：读注册表 HardwareInformation.qwMemorySize。
-
-    WMI 的 AdapterRAM 是 32 位、超过 4GB 会截断成 4294967295，所以走注册表 64 位值。
-    """
-    if _GPU_VRAM["v"] is not None:
-        return _GPU_VRAM["v"]
-    out = {}
-    if winreg is not None:
-        try:
-            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _GPU_CLASS) as k:
-                n = winreg.QueryInfoKey(k)[0]
-                for i in range(n):
-                    sub = winreg.EnumKey(k, i)
-                    if not re.match(r"^\d{4}$", sub):
-                        continue
-                    try:
-                        with winreg.OpenKey(k, sub) as sk:
-                            def q(v, _sk=sk):
-                                try:
-                                    return winreg.QueryValueEx(_sk, v)[0]
-                                except OSError:
-                                    return None
-                            name = q("DriverDesc") or ""
-                            mem = q("HardwareInformation.qwMemorySize")
-                            if isinstance(mem, bytes):
-                                mem = int.from_bytes(mem[:8], "little")
-                            try:
-                                mem = int(mem or 0)
-                            except (TypeError, ValueError):
-                                mem = 0
-                            if name:
-                                out[name] = mem
-                    except OSError:
-                        continue
-        except FileNotFoundError:
-            pass
-    if out:                     # 读不到就别永久缓存（驱动装完/重插显卡后应能自愈）
-        _GPU_VRAM["v"] = out
-    return out
 
 
-# --------------------------------------------------------------------------
+
 # optimize rules engine
-# --------------------------------------------------------------------------
 def load_rules():
     with open(RULES_FILE, "r", encoding="utf-8") as f:
         return json.load(f)["rules"]
@@ -992,10 +972,6 @@ def load_rules_with_state():
 
 def optimize_applied_list():
     """本机**当前已生效**的优化项（`rule_state()` 实时读系统判定，不靠记录）。
-
-    为什么不做「用户点过哪些」的流水记录：那个记录会与系统真实状态脱节
-    （用户可能在软件外改回去、或换了台机器）。以系统实际状态为准最诚实，
-    也正是配置档案要带走的东西。
     """
     out = []
     for r in load_rules():
@@ -1016,8 +992,6 @@ def optimize_profile_ids():
 
 def optimize_missing(ids):
     """档案里带了的优化项里，本机**还没生效**的那些（返回完整规则项）。
-
-    找不到对应规则（档案来自更新/更旧的规则库）的一律忽略 —— 不猜、不硬套。
     """
     want = {str(i) for i in (ids or [])}
     if not want:
@@ -1035,28 +1009,10 @@ def optimize_missing(ids):
     return out
 
 
-def _val_match(data, want, mode="eq"):
-    """规则值比较：mode="contains" 用于复合字符串，其余走 int 宽容比较。"""
-    if mode == "contains":
-        return str(want) in str(data or "")
-    try:
-        return int(data) == int(want)
-    except (TypeError, ValueError):
-        return str(data).strip() == str(want).strip()
 
 
 def rule_state(rule):
     """Return True if the rule currently reads as 'already optimized'.
-
-    支持两个可选字段（数据驱动，写在 rules.json 的规则里）：
-      match: "contains" —— 复合字符串（如 DirectXUserGlobalSettings 的
-              "GpuPreference=2;AutoHDR...;"）按「包含」判定。整串相等是错的：
-              用户在设置里调过 AutoHDR / 窗口化优化之后，串里多了别的参数，
-              整串比较会**永远显示未生效**，而点应用还会把已有参数整串抹掉。
-      altChecks: [{key, value, data}, ...] —— 等效手段。同一个效果可以通过
-              不同路径达成（禁用更新可以写策略键，也可以直接禁 wuauserv 服务；
-              关快速启动可以用 powercfg /h off）。主键没命中但任一 altCheck
-              命中，同样算已生效 —— 否则就会「我明明设置了，它还说没设置」。
     """
     ck = rule.get("checkKey")
     if not ck:
@@ -1085,25 +1041,6 @@ def rule_state(rule):
     return False
 
 
-def _merge_kv_string(cur, piece):
-    """把 "GpuPreference=2;" 这类段合并进 "A=1;B=2;" 复合串。
-
-    规则：同键段**替换**、其余原样保留、无则追加。整串覆盖会抹掉用户在
-    设置 App 里调好的 AutoHDR / 窗口化优化等参数（实测踩过）。
-    """
-    piece = str(piece).strip().rstrip(";")
-    key = piece.split("=", 1)[0].strip()
-    parts = [p.strip() for p in str(cur or "").split(";") if p.strip()]
-    out, replaced = [], False
-    for p in parts:
-        if p.split("=", 1)[0].strip().lower() == key.lower():
-            out.append(piece)
-            replaced = True
-        else:
-            out.append(p)
-    if not replaced:
-        out.append(piece)
-    return "".join(s + ";" for s in out if s)
 
 
 def apply_op(op, reverse=False):
@@ -1166,270 +1103,47 @@ def apply_op(op, reverse=False):
         return False, "%s: %s" % (type(e).__name__, str(e)[:100])
 
 
-def journal_load():
-    try:
-        with open(JOURNAL, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return []
 
 
-def journal_save(items):
-    with open(JOURNAL, "w", encoding="utf-8") as f:
-        json.dump(items, f, ensure_ascii=False, indent=1)
 
 
-def snapshot_and_apply(rules, ids):
-    """Backup the affected registry values, then apply the selected rules."""
-    chosen = [r for r in rules if r["id"] in ids]
-    journal = journal_load()
-    entry = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "items": []}
-    for r in chosen:
-        for op in r.get("optimize", []):
-            if op.get("op", "").startswith("reg") and op.get("key"):
-                ex, typ, data = reg_read(op["key"], op.get("value", ""))
-                entry["items"].append({"key": op["key"], "value": op.get("value", ""),
-                                       "existed": ex,
-                                       "type": {1: "REG_SZ", 2: "REG_EXPAND_SZ", 3: "REG_BINARY",
-                                                4: "REG_DWORD", 7: "REG_MULTI_SZ"}.get(typ, "REG_SZ"),
-                                       "data": data if not isinstance(data, bytes) else None})
-    journal.insert(0, entry)
-    journal_save(journal[:50])
-
-    results = []
-    for r in chosen:
-        ok = True
-        msg = ""
-        for op in r.get("optimize", []):
-            good, m = apply_op(op, reverse=False)
-            ok = ok and good
-            if m:
-                msg = m.strip().splitlines()[0] if m.strip() else ""
-        # 应用后复核：从系统重新读取，确认真的达到了 optimizedValue。
-        # 这一步专门用来兜住"保存成功但系统没生效"的情况。
-        verified = rule_state(r) if ok else None
-        if ok and verified is False:
-            ok = False
-            msg = "已写入，但系统读回与目标不一致"
-        results.append({"id": r["id"], "name": r["name"], "ok": ok, "msg": msg,
-                        "verified": verified})
-    return results
 
 
-def restore_rules(rules, ids):
-    """The `restore` array describes the desired end state explicitly, so it is
-    executed with reverse=False (e.g. {"op":"reg_del"} deletes a value)."""
-    chosen = [r for r in rules if r["id"] in ids]
-    results = []
-    for r in chosen:
-        ok = True
-        msg = ""
-        for op in r.get("restore", []):
-            good, m = apply_op(op, reverse=False)
-            ok = ok and good
-            if m:
-                msg = m.strip().splitlines()[0] if m.strip() else ""
-        results.append({"id": r["id"], "name": r["name"], "ok": ok, "msg": msg})
-    return results
 
 
-# --------------------------------------------------------------------------
-# software / startup / services
-# --------------------------------------------------------------------------
-UNINSTALL_ROOTS = [
-    ("HKLM", r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", winreg.KEY_WOW64_64KEY if winreg else 0),
-    ("HKLM", r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall", 0),
-    ("HKCU", r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", 0),
-]
 
 
-# 名称关键词：命中即视为系统组件（运行库 / SDK / 更新补丁 等）
-_SYS_NAME_HINTS = ("visual c++", "redistributable", ".net ", "windows sdk",
-                   "windows software development kit", "运行库", "runtime",
-                   "update for", "hotfix", "driver")
 
 
-def _app_kind(name, publisher, sys_comp, parent=""):
-    """区分「系统自带 / 商店」与「自己安装」的软件。
 
-    系统类判定（任一命中）：SystemComponent=1（驱动/运行库/系统组件）、有 ParentKeyName、
-    发行商是 Microsoft / Windows、名称里带运行库 / SDK / 更新之类关键词。
+
+
+
+
+
+
+def invalidate_software_cache():
+    """清空「已安装程序」的内存缓存，强制下次 list_software() 重读注册表。
+
+    为什么需要：`list_software(force=False)` 命中 `_SOFTWARE_CACHE` 就直接回放旧
+    数据。页面的 `sess_invalidate()` 只清自己那层 `run_cached` 缓存，**清不到这里**
+    —— 于是「点刷新按钮，列表纹丝不动」，用户以为刷新是假的。
     """
-    pub = (publisher or "").strip().lower()
-    low = (name or "").strip().lower()
-    if sys_comp in (1, "1") or parent:
-        return "system"
-    if "microsoft" in pub or pub in ("windows", "microsoft windows"):
-        return "system"
-    for kw in _SYS_NAME_HINTS:
-        if kw in low:
-            return "system"
-    return "user"
+    _SOFTWARE_CACHE["data"] = None
 
 
-_SOFTWARE_CACHE = {"data": None}
-
-# 更新补丁（Windows Updates 视图）的识别：KB 编号 / "Update for ..." / 安全更新
-_KB_RE = re.compile(r"(KB\d{5,7}|\bUpdate for\b|Security Update|Hotfix|"
-                    r"更新程序|更新包|安全更新)", re.I)
 
 
-def list_software(force=False):
-    """枚举已安装程序（带内存缓存：二次调用秒返回；force=True 强制重读）。
-
-    字段比常见的更全：除名称/版本/发布者/大小/日期外，还包括
-    `uninstall`/`quiet`（卸载命令）、`location`（安装目录）、`icon`（图标）、
-    `modify`（修改/修复命令）、`url`（官网）、`bit`（32/64 位）、`kb`（是否系统更新补丁）。
-    缓存让「切换分类 / 排序 / 重新搜索」不再反复读注册表。
-    """
-    if not force and _SOFTWARE_CACHE["data"] is not None:
-        return _SOFTWARE_CACHE["data"]
-    out = []
-    if winreg is None:
-        return out
-    for hive, sub, flag in UNINSTALL_ROOTS:
-        root = winreg.HKEY_LOCAL_MACHINE if hive == "HKLM" else winreg.HKEY_CURRENT_USER
-        try:
-            with winreg.OpenKey(root, sub, 0, winreg.KEY_READ | flag) as k:
-                n = winreg.QueryInfoKey(k)[0]
-                for i in range(n):
-                    try:
-                        name = winreg.EnumKey(k, i)
-                        with winreg.OpenKey(k, name) as sk:
-                            def q(v, default=""):
-                                try:
-                                    return winreg.QueryValueEx(sk, v)[0]
-                                except OSError:
-                                    return default
-                            dn = q("DisplayName")
-                            if not dn or dn.startswith("${{") or dn.startswith("${"):
-                                continue      # NVIDIA 等未解析的 ARP 变量名，不是真名字
-                            pub = q("Publisher") or ""
-                            # 系统组件不再跳过：标记成 system，交给 UI 分类显示
-                            out.append({
-                                "key": hive + "\\" + sub + "\\" + name,
-                                "name": dn,
-                                "version": q("DisplayVersion"),
-                                "publisher": pub,
-                                "size": q("EstimatedSize", 0),
-                                "date": q("InstallDate"),
-                                "uninstall": q("UninstallString"),
-                                "quiet": q("QuietUninstallString"),
-                                "location": q("InstallLocation"),
-                                "icon": q("DisplayIcon"),
-                                "modify": q("ModifyPath") or q("ModifyString"),
-                                "url": (q("URLInfoAbout") or q("URLUpdateInfo")
-                                        or q("HelpLink") or ""),
-                                # 32/64 位：Wow6432Node 视图 = 32 位；HKLM 主视图 = 64 位；
-                                # HKCU 的 ARP 项来源不确定，留空不标
-                                "bit": ("32" if "WOW6432Node" in sub
-                                        else ("64" if hive == "HKLM" else "")),
-                                "kb": bool(_KB_RE.search(dn)),
-                                "kind": _app_kind(dn, pub, q("SystemComponent", 0),
-                                                  q("ParentKeyName")),
-                            })
-                    except OSError:
-                        continue
-        except FileNotFoundError:
-            continue
-    seen = set()
-    uniq = []
-    for it in out:
-        sig = (it["name"], it["version"], it["publisher"])
-        if sig in seen:
-            continue
-        seen.add(sig)
-        uniq.append(it)
-    uniq.sort(key=lambda x: x["name"].lower())
-    _SOFTWARE_CACHE["data"] = uniq          # 缓存：分类/排序/搜索不再重读注册表
-    return uniq
 
 
-# --------------------------------------------------------------------------
-# 已安装的 Windows 更新补丁
-#
-# ⚠️ 为什么不能靠 ARP 名单：Win10 累积更新早已搬离「应用和功能」，
-#    本机 350 条 ARP 里带 KB 号的**一条都没有**，靠名字正则永远筛不出东西
-#    （表现为「更新补丁」分类永远空白，但权限其实是好的）。
-#
-# 权威来源是 CIM 的 Win32_QuickFixEngineering（PowerShell 侧是 Get-HotFix），
-# 纯注册表拿不到：CBS\Packages 下RollupFix 包的 Source 值里也没有 KB 号。
-# --------------------------------------------------------------------------
-_HOTFIX_CACHE = {"t": 0.0, "data": None}
-_HOTFIX_TTL = 300          # 补丁列表很少变，缓存 5 分钟
-_HF_DESC = {"Security Update": "安全更新", "Update": "更新",
-            "Hotfix": "修补程序", "Service Pack": "服务包"}
 
 
-def list_hotfix(force=False):
-    """已安装的更新补丁：[{kb, name, desc, date, by}]，date 为 YYYYMMDD。
-
-    读不到（PowerShell 被策略拦 / CIM 服务停）时返回 []，不抛异常。
-    """
-    if not force and _HOTFIX_CACHE["data"] is not None and \
-            time.time() - _HOTFIX_CACHE["t"] < _HOTFIX_TTL:
-        return _HOTFIX_CACHE["data"]
-    rows = []
-    rc, out = ps("Get-HotFix | Select-Object HotFixID,Description,InstalledOn,InstalledBy "
-                 "| Sort-Object InstalledOn -Descending | ConvertTo-Json -Compress",
-                 timeout=90)
-    if rc == 0 and out and out.strip():
-        try:
-            import json as _json
-            data = _json.loads(out)
-        except Exception:
-            data = None
-        if isinstance(data, dict):
-            data = [data]                # 只有一条时 ConvertTo-Json 返回对象
-        for d in (data or []):
-            kb = str(d.get("HotFixID") or "").strip()
-            if not kb:
-                continue
-            desc = str(d.get("Description") or "").strip()
-            # ConvertTo-Json 的 DateTime 是 {"DateTime":"2026年10月2日 0:00:00"}
-            dt = d.get("InstalledOn")
-            if isinstance(dt, dict):
-                dt = dt.get("DateTime") or ""
-            rows.append({"kb": kb, "desc": desc,
-                         "name": "%s %s" % (kb, _HF_DESC.get(desc, desc)),
-                         "date": _cn_date_to_yyyymmdd(str(dt or "")),
-                         "by": str(d.get("InstalledBy") or "")})
-    _HOTFIX_CACHE["t"] = time.time()
-    _HOTFIX_CACHE["data"] = rows
-    return rows
 
 
-def _cn_date_to_yyyymmdd(s):
-    """「2026年10月2日 0:00:00」/「2026-10-02」/「2026/10/02」→ 20261002。"""
-    s = (s or "").strip()
-    m = re.search(r"(\d{4})\s*[年/-]\s*(\d{1,2})\s*[月/-]\s*(\d{1,2})", s)
-    if m:
-        try:
-            return "%04d%02d%02d" % (int(m.group(1)), int(m.group(2)), int(m.group(3)))
-        except (ValueError, TypeError):
-            return ""
-    m = re.search(r"(\d{1,2})/(\d{1,2})/(\d{4})", s)      # 美式 M/D/YYYY
-    if m:
-        try:
-            return "%04d%02d%02d" % (int(m.group(3)), int(m.group(1)), int(m.group(2)))
-        except (ValueError, TypeError):
-            return ""
-    return ""
 
 
-# --------------------------------------------------------------------------
-# 软件条目右键动作
-#
-# 这些动作会**真的操作系统**（打开资源管理器 / 浏览器 / 注册表、删注册表键），
-# 因此统一写成可打桩的普通函数；设环境变量 WTB_NO_BROWSER=1 可让它们在测试中
-# 只返回成功、不弹任何窗口。
-# --------------------------------------------------------------------------
-_HIVE_NAMES = {
-    "HKLM": "HKEY_LOCAL_MACHINE",
-    "HKCU": "HKEY_CURRENT_USER",
-    "HKCR": "HKEY_CLASSES_ROOT",
-    "HKU": "HKEY_USERS",
-}
+
+
 
 
 def _no_gui():
@@ -1480,10 +1194,6 @@ def open_store(name):
 
 def _user_reg_root_label():
     """regedit 的 LastKey 前缀：简中是「计算机」、繁体是「電腦」、其它是「Computer」。
-
-    原先用 `(lang & 0x3ff) == 0x04` 判「简体中文」—— 0x0404(zh-TW) / 0x0C04(zh-HK)
-    的低 10 位也是 0x04，繁体系统会被判成简体，写出「计算机」这个不存在的根节点名，
-    regedit 定位就失效了。
     """
     try:
         lang = ctypes.windll.kernel32.GetUserDefaultUILanguage()
@@ -1498,10 +1208,6 @@ def _user_reg_root_label():
 
 def open_regedit(key_path):
     """打开注册表编辑器并定位到指定键。
-
-    regedit 官方支持的定位方式：把完整键路径写进
-    `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Applets\\Regedit\\LastKey`，
-    再以 `regedit -m`（打开上次位置）启动。
     """
     if winreg is None or not key_path:
         return False
@@ -1542,22 +1248,10 @@ def run_detached(cmd):
         return False, "启动失败：%s" % e
 
 
-def _reg_delete_tree(hive_root, sub):
-    """递归删除注册表键（含所有子键与值）—— 等价于 Win32 `RegDeleteTree`。"""
-    try:
-        import ctypes
-        adv = ctypes.windll.advapi32
-        return adv.RegDeleteTreeW(ctypes.c_void_p(int(hive_root)),
-                                  ctypes.c_wchar_p(sub)) == 0
-    except Exception:
-        return False
 
 
 def force_remove_entry(key_path):
     """强制移除程序的 Uninstall 条目。
-
-    只删注册表条目、**不动程序文件** —— 用于卸载程序已损坏、无法正常卸载的情形。
-    返回 {ok, msg}。带安全阀：仅允许删 Uninstall 列表下的键。
     """
     if winreg is None:
         return {"ok": False, "msg": "当前环境无法访问注册表。"}
@@ -1576,43 +1270,10 @@ def force_remove_entry(key_path):
     return {"ok": False, "msg": "删除失败（可能需要管理员权限，或该条目已被移除）。"}
 
 
-STARTUP_LOCATIONS = [
-    ("HKLM", r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run"),
-    ("HKLM", r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run"),
-    ("HKCU", r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run"),
-    ("HKLM", r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce"),
-    ("HKCU", r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce"),
-]
 
 
-# --------------------------------------------------------------------------
-# 软件卸载执行
-#
-# 旧实现把整条 UninstallString 丢给 `cmd /c start ""`：无引号且含空格的路径
-# 会被空格截断（C:\Program Files\Foo\unins000.exe 直接打不开）；而且命令一发出
-# 就立刻返回 —— 卸载还没跑完就弹残留扫描，自然什么都扫不到。
-# 现在：解析命令行 → CreateProcess 直接启动（exe 统一加引号）→ 等卸载真正结束
-# （顶层进程退出 + 该程序的 Uninstall 注册表键消失，双判据）。
-# --------------------------------------------------------------------------
-_MSI_GUID_RE = re.compile(r"\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-"
-                          r"[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}")
 
 
-def parse_uninstall_cmd(cmd):
-    """解析 UninstallString → (exe, args_str)：展开环境变量、剥离外层引号，
-    无引号时按 `.exe/.com/.bat/.cmd` 边界切分（路径本身可能含空格）。"""
-    s = os.path.expandvars((cmd or "").strip())
-    if not s:
-        return "", ""
-    if s.startswith('"'):
-        end = s.find('"', 1)
-        if end > 0:
-            return s[1:end], s[end + 1:].strip()
-        return s[1:].strip(), ""
-    m = re.search(r"\.(?:exe|com|bat|cmd)(?=\s|$)", s, re.I)
-    if m:
-        return s[:m.end()], s[m.end():].strip()
-    return s, ""
 
 
 def _msi_guid(cmd):
@@ -1638,23 +1299,101 @@ def _arp_key_exists(key_path):
     return False
 
 
+
+
+
+
+def _uninst_window_alive(name, install_dirs=()):
+    """有没有「属于这个程序」的可见顶层窗口 —— 卸载界面还开着就返回 True。
+
+    为什么需要这个：卸载器常见「launcher 形态」—— Uninstall.exe 起一个子进程
+    显示 GUI 后**自己立刻退出**。这时 Popen 句柄已有返回码、进程名也匹配不到了，
+    光看进程会误判成「已关闭」，于是刚弹出界面就提示「似乎取消了卸载」
+    （希沃 EasiNote5 实测如此）。窗口才代表「用户还在用它」。
+
+    判定顺序（任一命中即算「还开着」）：
+      1. 归一化后标题与归一化后程序名**相等**（任何长度都认，最硬的证据）；
+      2. 归一化后**双向包含**，且较短一方 ≥ 3 个字符（「确定要卸载希沃白板？」
+         这类标题也算命中，它就是它的卸载窗口）；
+      3. 传了 install_dirs 时，窗口所属进程的 exe 落在安装目录内（最准的一条）。
+         这条与 `_uninst_procs_alive` 的目录判据同口径，不引入新的误判风险。
+    """
+    if os.name != "nt" or not name:
+        return False
+    _kw = _uninst_norm_name(name)
+    dirs = [os.path.normcase(os.path.abspath(d)) for d in (install_dirs or ()) if d]
+    if not _kw and not dirs:
+        return False                             # 没有任何可匹配的线索 → 不阻塞
+    try:
+        import ctypes as _ct
+        _u32 = _ct.windll.user32
+        _hit = []
+        _img_cache = {}                          # pid → 归一化 exe 路径（省重复查询）
+
+        def _pid_exe(pid):
+            if pid in _img_cache:
+                return _img_cache[pid]
+            try:
+                px = _process_image_path(pid) or ""
+            except Exception:                    # noqa: BLE001
+                px = ""
+            px = os.path.normcase(os.path.abspath(px)) if px else ""
+            _img_cache[pid] = px
+            return px
+
+        def _in_dirs(pid):
+            px = _pid_exe(pid)
+            if not px:
+                return False
+            for d in dirs:
+                if px == d or px.startswith(d + os.sep):
+                    return True
+            return False
+
+        def _cb(hwnd, _lp):
+            try:
+                if not _u32.IsWindowVisible(hwnd):
+                    return True
+                _n = _u32.GetWindowTextLengthW(hwnd)
+                if _n <= 0:
+                    return True
+                _buf = _ct.create_unicode_buffer(_n + 1)
+                _u32.GetWindowTextW(hwnd, _buf, _n + 1)
+                _t = _uninst_norm_name(_buf.value)
+                if not _t:
+                    return True
+                # ① 归一化后相等：程序名「希沃白板 5」↔ 标题「希沃白板」
+                if _kw and _t == _kw:
+                    _hit.append(_t)
+                    return False                 # 找到一个就够，停止枚举
+                # ② 归一化后双向包含（较短一方 ≥ 3 才认，避免 "QQ"/"5" 误命中）
+                if (_kw and len(_t) >= _UNINST_MIN_LEN
+                        and len(_kw) >= _UNINST_MIN_LEN
+                        and (_kw in _t or _t in _kw)):
+                    _hit.append(_t)
+                    return False
+                # ③ 窗口所属进程的 exe 在安装目录里 → 这就是它的窗口
+                if dirs:
+                    _pv = _ct.c_ulong(0)
+                    _u32.GetWindowThreadProcessId(hwnd, _ct.byref(_pv))
+                    _pid = int(_pv.value or 0)
+                    if _pid and _in_dirs(_pid):
+                        _hit.append("pid:%d" % _pid)
+                        return False
+            except Exception:                    # noqa: BLE001
+                pass
+            return True
+
+        _PROC = _ct.WINFUNCTYPE(_ct.c_bool, _ct.c_void_p, _ct.c_void_p)
+        _u32.EnumWindows(_PROC(_cb), 0)
+        return bool(_hit)
+    except Exception:                            # noqa: BLE001
+        return False
+
+
 def _uninst_procs_alive(exe="", install_dirs=(), extra_names=(), proc=None,
                         match_name=True):
     """卸载程序是否还在运行 —— 判定「用户关掉自带卸载程序了没有」。
-
-    为什么不能只看 Popen 的那个进程：卸载器普遍是**先自我复制到 %TEMP% 再重启**
-    （NSIS 的 Unins000.exe / Au_.exe 就是这个套路），于是父进程瞬间退出、
-    真正干活的在别处跑。只看父进程会立刻误判"已结束"，在用户还没操作完时就
-    去扫残留 —— 扫到的是一堆"还没被删"的正常文件。
-
-    信号（任一命中即认为还在跑）：
-      1) 传进来的 `proc` 句柄仍存活；
-      2) 进程名与卸载程序 exe 同名（覆盖「复制到 %TEMP% 再启动」的副本）；
-      3) 进程 exe 路径落在该程序的安装目录里（覆盖换名字的子进程）；
-      4) 显式补充的候选文件名（extra_names）。
-
-    `match_name=False` 用于 MSI：`msiexec.exe` 是全局公共宿主，按名字匹配会把
-    别的安装/卸载也算进来，只能靠 proc 句柄 + 安装目录。
     """
     if proc is not None:
         try:
@@ -1685,227 +1424,16 @@ def _uninst_procs_alive(exe="", install_dirs=(), extra_names=(), proc=None,
     return False
 
 
-def uninstall_software(key_path, cmd, timeout=1800, install_dirs=(), on_wait=None,
-                       quiet=False):
-    """执行卸载并**等它真正结束**（后台线程调用，可能运行几十分钟）。
-
-    - MSI（含 {GUID}）：直接用 `msiexec /x {GUID}`，`quiet=True` 用 `/qn`（全静默）、
-      否则 `/qb`（带基础进度条，能看见在装）；
-    - 普通 exe：解析出 exe 与参数，exe 加引号后交 CreateProcess（不走 cmd，避免
-      空格/引号解析坑）；卸载程序文件不存在时直接报"疑似残留注册表项"。
-
-    **`quiet` 由调用方决定用哪条命令**（勾选「卸载字符串」时走静默）：
-    默认走 `UninstallString`（弹自带界面），`quiet=True` 时走 `QuietUninstallString`
-    （7-Zip 的 `Uninstall.exe /S` 那种，不弹界面）—— 批量卸载时省事。
-
-    **完成判据**：以「卸载程序进程全部关闭」为主 —— 用户要的就是
-    「关掉自带卸载程序之后才去扫残留」。早先只看 Popen 那个进程 + 注册表键，
-    两个都不准：
-      · 卸载器自我复制到 %TEMP% 重启 → 父进程秒退，误判"已结束"；
-      · 注册表键先被删、进程还在清文件 → 此时去扫会扫到"还没删完"的正常文件。
-    关闭之后再看 Uninstall 注册表键，据此区分：
-      completed（键已消失 = 真卸载完了）/ cancelled（键还在 = 用户取消了）/
-      timeout（一直没关，可能弹了 UAC 或界面被最小化）。
-
-    返回新增 `mode` 字段，供 UI 决定"是否自动进入残留扫描"。
-    """
-    cmd = (cmd or "").strip()
-    if not cmd:
-        return {"ok": False, "msg": "该程序没有卸载命令", "mode": "error"}
-    guid = _msi_guid(cmd)
-    exe = ""
-    is_msi = bool(guid and re.search(r"msiexec", cmd, re.I))
-    if is_msi:
-        exe = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"),
-                           "System32", "msiexec.exe")
-        line = '"%s" /x %s %s /norestart' % (exe, guid,
-                                             "/qn" if quiet else "/qb")
-    else:
-        exe, args = parse_uninstall_cmd(cmd)
-        if not exe:
-            return {"ok": False, "msg": "无法解析卸载命令", "mode": "error"}
-        if exe.lower().endswith((".bat", ".cmd")):
-            line = '"%s" %s' % (os.environ.get("ComSpec", "cmd.exe"),
-                                subprocess.list2cmdline([exe] + (args.split() if args else [])))
-        else:
-            probe = exe if os.path.isabs(exe) else (shutil.which(exe) or exe)
-            if os.path.isabs(probe) and not os.path.exists(probe):
-                return {"ok": False, "exe": exe, "left": True, "mode": "error",
-                        "msg": "卸载程序文件不存在：%s\n该注册表项可能是卸载残留，"
-                               "可直接用「扫描卸载残留」清理。" % exe}
-            line = '"%s" %s' % (probe, args)
-    try:
-        proc = subprocess.Popen(line, shell=False)
-    except Exception as e:
-        return {"ok": False, "exe": exe, "mode": "error",
-                "msg": "启动卸载程序失败：%s" % str(e)[:160]}
-    t0 = time.time()
-    deadline = t0 + max(60, int(timeout))
-    # 卸载器自我复制到 %TEMP% 重启时，副本名字可能变（Au_.exe 之类），
-    # 用「卸载程序同目录里的可执行文件」补一份候选名，提高识别率。
-    extra = set()
-    if not is_msi:
-        try:
-            ud = os.path.dirname(exe)
-            if ud and os.path.isdir(ud):
-                for nm in os.listdir(ud)[:80]:
-                    if nm.lower().endswith((".exe", ".bat", ".cmd")):
-                        extra.add(nm.lower())
-        except OSError:
-            pass
-    dirs = list(install_dirs or ())
-    left = True
-    mode = "timeout"
-    seen_gone_at = None
-    started = False
-    while time.time() < deadline:
-        alive = _uninst_procs_alive(exe, dirs, extra, proc=proc,
-                                    match_name=not is_msi)
-        if alive:
-            started = True
-        gone = not _arp_key_exists(key_path)
-        # 主判据：卸载程序进程已全部关闭 → 用户已经关掉自带卸载程序
-        if started and not alive:
-            # 关掉后再给 8 秒确认注册表（NSIS 会先删键、再慢慢清文件）
-            for _ in range(8):
-                if not _arp_key_exists(key_path):
-                    break
-                time.sleep(1.0)
-            left = _arp_key_exists(key_path)
-            mode = "completed" if not left else "cancelled"
-            break
-        # 次级：注册表键消失但进程还在（正在清理文件）→ 最多再等 120 秒
-        if gone:
-            if seen_gone_at is None:
-                seen_gone_at = time.time()
-            elif time.time() - seen_gone_at > 120:
-                left = False
-                mode = "completed"
-                break
-        if on_wait is not None:
-            try:
-                on_wait(int(time.time() - t0), alive)
-            except Exception:
-                pass
-        time.sleep(1.2)
-    else:
-        # 一直没关掉：可能弹了 UAC / 界面被最小化 / 装了个常驻更新器
-        left = _arp_key_exists(key_path)
-        mode = "completed" if not left else "timeout"
-    if mode == "completed":
-        msg = ""
-    elif mode == "cancelled":
-        msg = ("卸载程序已关闭，但程序仍在「已安装」列表中 —— "
-               "看起来是取消了卸载（没有真正卸载）。")
-    else:
-        msg = ("卸载程序还没关闭（已等待 %d 秒）。可能是弹了 UAC 授权框、"
-               "卸载窗口被最小化，或该卸载程序会常驻后台。" % int(time.time() - t0))
-    return {"ok": not left, "exe": exe, "left": left, "mode": mode,
-            "secs": int(time.time() - t0), "msg": msg}
 
 
-# ---- 残留扫描（常见检查位置）----
-# 旧实现只扫 5 个根目录的**第一层**，漏掉最常见的第二层：
-#   %LOCALAPPDATA%\Programs\<名>（VSCode / Electron 类全在这）、
-#   C:\Program Files\<厂商>\<名>、%APPDATA%\<厂商>\<名>；
-# 注册表同样只扫第一层，漏掉 HKCU\SOFTWARE\<厂商>\<产品>、Uninstall 残留键、启动项与服务。
-_STOP_WORDS = {"inc", "ltd", "llc", "corp", "co", "gmbh", "limited", "company",
-               "software", "technologies", "technology", "studio", "team", "the",
-               "app", "desktop", "client", "setup", "update", "official", "tool",
-               # 品类通用词：命中它们会把无关程序也扫进来（如 downloader 命中
-               # Xbox Accessories、video 命中 MPC-BE），一律不作为匹配 token
-               "video", "downloader", "download", "player", "manager", "editor",
-               "viewer", "converter", "browser", "music", "photo", "code", "drive",
-               "notes", "note", "reader", "writer", "mail", "chat", "suite", "office",
-               "tools", "utility", "utilities", "system", "service", "driver",
-               "runtime", "library", "home", "pro", "plus", "lite", "free", "portable",
-               "media", "audio", "image", "graphics", "design", "master", "cleaner",
-               "assistant", "center", "panel", "control", "windows", "microsoft",
-               "premium", "edition", "ultimate", "professional", "standard", "basic"}
-_SKIP_ENTRIES = {"microsoft", "windows", "windowsapps", "common files", "internet explorer",
-                 "windows nt", "windows defender", "windows mail", "windows media player",
-                 "windows portable devices", "windows security", "temp", "temporary",
-                 "packages", "crashdumps", "d3dscache", "connecteddevicesplatform",
-                 "nvidia", "nvidia corporation", "intel", "amd", "realtek", "google",
-                 "mozilla", "apple", "adobe", "public", "default", "all users",
-                 "system volume information", "$recycle.bin", "classes", "policies",
-                 "clients", "wow6432node", "microsoft corporation"}
 
 
-def _res_tokens(name, publisher, extra=()):
-    """匹配 token：规范化全名（**先剥掉版本号/位数**，否则 "7-Zip 24.09 (x64)"
-    会变成 "7zip2409x64" 而匹配不上 "7-Zip"）+ 去停用词后的独立词（≥5 字符）。"""
-    full, words = set(), set()
-    for src in [name or "", publisher or ""] + list(extra or ()):
-        s = re.sub(r"[^\w\u4e00-\u9fff]+", " ", src or "").strip().lower()
-        if not s:
-            continue
-        full.add(s.replace(" ", ""))
-        # 只剥"多位数/点位版本号"与位数标记；单个数字保留（"7-Zip" 的 7 是名字一部分）
-        s2 = re.sub(r"\b(?:v?\d{2,}(?:[.\d]+)?|x64|x86|amd64|i386|bit|beta|alpha|rc|final|edition)\b",
-                    " ", s, flags=re.I)
-        s2 = re.sub(r"\s+", " ", s2).strip()
-        if s2:
-            full.add(s2.replace(" ", ""))
-            parts = s2.split()
-            # 前两词拼接与首词：补齐 "7-Zip → 7zip"、"WinRAR 7 → winrar" 这类
-            if len(parts) >= 2:
-                full.add(parts[0] + parts[1])
-            if len(parts[0]) >= 5 and parts[0] not in _STOP_WORDS:
-                full.add(parts[0])
-            for w in parts:
-                if len(w) >= 5 and w not in _STOP_WORDS:
-                    words.add(w)
-    return full, (words - full)
 
 
-def _lev_close(a, b, cap=2):
-    """编辑距离是否 ≤ cap（快速带长度/首字符预筛）。同款思路容错
-    目录名与程序名的拼写差异；首字符必须一致 —— 否则 "video" 会误配 "4kvideo"。"""
-    if a == b:
-        return True
-    if abs(len(a) - len(b)) > cap or min(len(a), len(b)) < 5:
-        return False
-    if not a or not b or a[0] != b[0]:
-        return False
-    la, lb = len(a), len(b)
-    prev = list(range(lb + 1))
-    for i in range(1, la + 1):
-        cur = [i] + [0] * lb
-        best = cur[0]
-        ca = a[i - 1]
-        for j in range(1, lb + 1):
-            cur[j] = min(prev[j] + 1, cur[j - 1] + 1,
-                         prev[j - 1] + (0 if ca == b[j - 1] else 1))
-            if cur[j] < best:
-                best = cur[j]
-        if best > cap:
-            return False
-        prev = cur
-    return prev[lb] <= cap
 
 
-def _res_score(entry, full, words, fuzzy=True):
-    """命中强度：2 = 全名精确/近似匹配（可靠）；1 = 仅独立词匹配（可能与同名
-    品类混淆，低置信 → UI 默认不勾选）；0 = 未命中。"""
-    el = re.sub(r"[^\w\u4e00-\u9fff]+", " ", (entry or "")).strip().lower()
-    if not el:
-        return 0
-    eln = el.replace(" ", "")
-    if eln in full:
-        return 2
-    if fuzzy:
-        for f in full:
-            if len(f) >= 6 and _lev_close(eln, f, 2):
-                return 2
-    if set(el.split()) & words:
-        return 1
-    return 0
 
 
-def _res_hit(entry, full, words, fuzzy=True):
-    """是否命中（含低置信）。"""
-    return _res_score(entry, full, words, fuzzy) > 0
 
 
 def _walk2(base, depth=2):
@@ -1998,9 +1526,6 @@ def _scan_reg_arp(full, words, cap):
 
 def _scan_reg_startup(full, words, cap):
     """Run / RunOnce 启动项里的残留（值名或可执行名匹配）。
-
-    结构里 path=键路径、value=值名（**不拼箭头** —— UI 曾用「sub  →  值名」拼成
-    字符串，回传时既解析不出 hive 也定位不到值，导致勾选后删不掉）。
     """
     out = []
     for hive, sub in STARTUP_LOCATIONS:
@@ -2048,22 +1573,64 @@ def _scan_reg_services(full, words, cap):
     return out
 
 
-class _CREDENTIAL(ctypes.Structure):
-    """Windows 凭据管理器条目（CredEnumerateW 返回结构）。"""
-    _fields_ = [
-        ("Flags", wt.DWORD),
-        ("Type", wt.DWORD),
-        ("TargetName", wt.LPWSTR),
-        ("Comment", wt.LPWSTR),
-        ("LastWritten", wt.FILETIME),
-        ("CredentialBlobSize", wt.DWORD),
-        ("CredentialBlob", ctypes.POINTER(ctypes.c_byte)),
-        ("Persist", wt.DWORD),
-        ("AttributeCount", wt.DWORD),
-        ("Attributes", ctypes.c_void_p),
-        ("TargetAlias", wt.LPWSTR),
-        ("UserName", wt.LPWSTR),
-    ]
+
+
+def _scan_reg_software(full, words, cap=40, publisher=""):
+    """HKCU\\Software / HKLM\\SOFTWARE（含 WOW6432Node）下的**一级子键**残留。
+
+    这是软件写设置 / 许可证 / 缓存最常见的位置，而原来的扫描只覆盖
+    Uninstall / Run / Installer 这些**系统固定位置**，完全不进 Software 子树 ——
+    实际效果是「文件删干净了，注册表里的配置键全留着」。
+
+    只查一级子键（厂商名或产品名），不往下深挖：深挖误报率高，而且一级子键
+    整键删除已经能带走下面所有东西。系统组件 / 运行时就靠 _LEFTOVER_KEEP 排除。
+    """
+    out = []
+    if winreg is None:
+        return out
+    targets = (
+        ("HKCU", winreg.HKEY_CURRENT_USER, r"Software"),
+        ("HKLM", winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE"),
+        ("HKLM", winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node"),
+    )
+    seen = set()
+    for hive, root, base in targets:
+        try:
+            with winreg.OpenKey(root, base, 0,
+                                winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as k:
+                cnt = winreg.QueryInfoKey(k)[0]
+                for i in range(cnt):
+                    try:
+                        nm = winreg.EnumKey(k, i)
+                    except OSError:
+                        continue
+                    low = nm.lower().strip()
+                    # 白名单：系统组件 / 共享运行时 / 驱动，「没有卸载登记」是正常的
+                    if low in _LEFTOVER_KEEP or any(
+                            low.startswith(w + " ") or low == w
+                            for w in _LEFTOVER_KEEP):
+                        continue
+                    if not _res_hit(nm, full, words):
+                        continue
+                    p = base + "\\" + nm
+                    sig = (hive, p.lower())
+                    if sig in seen:
+                        continue
+                    seen.add(sig)
+                    # ⚠️ 厂商级键要标低置信：HKCU\Software\Adobe 是所有 Adobe 产品
+                    # 共用的，删掉会波及 PS 等其它产品。判据：子键名恰好等于发布商名，
+                    # 或发布商名以它开头（如 "Adobe" vs "Adobe Systems"）。
+                    _nm_low = nm.lower().strip()
+                    _pub_low = (publisher or "").lower().strip()
+                    _vendor = bool(_pub_low) and (
+                        _nm_low == _pub_low or _pub_low.startswith(_nm_low))
+                    out.append({"hive": hive, "path": p, "tag": "软件配置键",
+                                "weak": _vendor})
+                    if len(out) >= cap:
+                        return out
+        except OSError:
+            continue
+    return out
 
 
 def _scan_reg_eventlog(full, words, cap):
@@ -2091,9 +1658,6 @@ def _scan_reg_eventlog(full, words, cap):
 
 def _scan_credentials(full, words, cap):
     """Windows 凭据管理器里的**登录凭据**（登录数据的典型残留位置）。
-
-    列出所有 TargetName（如 `git:https://github.com`、
-    `LegacyGeneric:target=XXX`），按程序 token 匹配；删除走 CredDeleteW。
     """
     out = []
     try:
@@ -2125,13 +1689,11 @@ def _scan_credentials(full, words, cap):
 
 def _task_list_raw():
     """全量计划任务的 `(路径, 名称)` 列表。
-
     ⚠️ **不要用 `schtasks /query`** —— 它和 `reg.exe` / `sc.exe` 一样在
     「程序黑名单」里，会被安全策略直接拦掉（实测本机`run(["schtasks",...])`
     返回 rc=2、一个字节输出都没有）。**返回空列表还看不出是「没有任务」还是
     「被拦了」**，那是最坏的一种失败方式。
 
-    改走 PowerShell 的 `Get-ScheduledTask`（实测可读到209 条）。
     """
     rc, out = ps("Get-ScheduledTask | ForEach-Object { "
                  "'{0}|||{1}' -f $_.TaskPath, $_.TaskName }", timeout=120)
@@ -2143,16 +1705,6 @@ def _task_list_raw():
     return rows
 
 
-def _task_split(full_name):
-    """`\\Microsoft\\Windows\\Defrag\\ScheduledDefrag` → (TaskPath, TaskName)。
-
-    末段是任务名，前面拼回路径（含结尾反斜杠）。传进来的也可能不带前导反斜杠。
-    """
-    s = str(full_name or "").strip().replace("/", "\\")
-    if "\\" not in s:
-        return "\\", s
-    path, _sep, name = s.rpartition("\\")
-    return (path + "\\") if path else "\\", name
 
 
 def _scan_tasks(full, words, cap):
@@ -2191,15 +1743,11 @@ def _cred_exists(target, ctype=1):
 
 def _task_exists(name):
     """该计划任务是否仍在。
-
     ⚠️ 这里原来是 `run(["schtasks", "/query", "/tn", name])` + `rc == 0`
     —— **`schtasks.exe` 被安全策略拦掉后 rc 恒为 2，于是这个函数恒返回
     False**。假阴性比抛异常危险得多：快照复查会把「**还在**的计划任务」
     判成「已经删干净」，于是残留扫描报告「已处理干净」，用户以为清完了。
 
-    改成 `Get-ScheduledTask -TaskName/-TaskPath`，顺带把 `rc == 0` 这种
-    弱判定换成「哨兵互斥 + 逐行精确匹配」（同 `_rp_run` 的教训：
-    PowerShell 出错时退出码仍然是 0）。
     """
     path, tname = _task_split(name)
     if not tname:
@@ -2290,48 +1838,8 @@ def _scan_msi_folders(full, words, cap):
     return out
 
 
-def _reg_key_exists(hive_s, sub, value=""):
-    """注册表项是否还存在（64/32 视图都试）。
-
-    value 非空时判断的是「该值名是否存在于 sub 键下」（启动项是「键 → 值名」，
-    键永远在、只有值会被清掉）。
-    """
-    if winreg is None or not sub:
-        return False
-    root = {"HKLM": winreg.HKEY_LOCAL_MACHINE, "HKCU": winreg.HKEY_CURRENT_USER}.get(hive_s)
-    if root is None:
-        return False
-    for flag in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
-        try:
-            with winreg.OpenKey(root, sub, 0, winreg.KEY_READ | flag) as k:
-                if not value:
-                    return True
-                try:
-                    winreg.QueryValueEx(k, value)
-                    return True
-                except OSError:
-                    continue
-        except OSError:
-            continue
-    return False
 
 
-# 注册表残留的可删范围：按 tag 精确校验，绝不按「路径层数」一刀切 ——
-# 旧实现只放行 SOFTWARE\<一层>，导致「产品键」(两层)、「卸载项」(4 层)、
-# 「启动项」(带值名)、「服务」全被拒绝：扫得到、删不掉，用户点删除只会看到
-# 「拒绝（超出安全范围）」。现在逐类给出各自的精确模式。
-_REG_DEL_RULES = (
-    # (tag, 路径正则, 是否删值)
-    ("厂商键", r"^SOFTWARE(?:\\WOW6432Node)?\\[^\\]+$", False),
-    ("产品键", r"^SOFTWARE(?:\\WOW6432Node)?\\[^\\]+\\[^\\]+$", False),
-    ("卸载项", r"^SOFTWARE\\(?:WOW6432Node\\)?Microsoft\\Windows\\"
-              r"CurrentVersion\\Uninstall\\[^\\]+$", False),
-    ("启动项", r"^SOFTWARE\\(?:WOW6432Node\\)?Microsoft\\Windows\\"
-              r"CurrentVersion\\Run(?:Once)?$", True),
-    ("服务", r"^SYSTEM\\CurrentControlSet\\Services\\[^\\]+$", False),
-    ("日志源", r"^SYSTEM\\CurrentControlSet\\Services\\EventLog\\Application\\[^\\]+$",
-     False),
-)
 
 
 def _reg_del_ok(entry):
@@ -2350,406 +1858,151 @@ def _reg_del_ok(entry):
     return False, False
 
 
-_SOFT_SNAP = {}
 
 
-def snapshot_before(key_path, name, publisher="", location="", uninstall_cmd=""):
-    """卸载前基线（首次快照的思路）：记录当前与程序相关的
-    目录与注册表项。卸载后复查其中**仍存在**的项 —— 语义上就是确定的残留。
 
-    **两层记录**（本次补上第二层）：
-      ① 名字匹配（`residual_scan`）—— 覆盖面广，但路径必须"名字像"才进候选；
-      ② **安装目录的精确快照** —— 该程序自己的安装目录里，卸载后**还剩什么**。
-    第二层是「该删而没删」的硬证据，比 ① 的名字猜测确定得多。
 
-    为什么只对**安装目录**做快照、不做全量：实测 Program Files 全量拍一次
-    1.8 秒（11 万文件）还行，但加上整个 %LOCALAPPDATA% / %APPDATA% 要
-    **20.3 秒**（47 万文件）—— 用户要干等 20 秒才能开始卸载，不可接受。
-    而且 Program Files 里本来就有别人的文件，"仍在"根本不能当残留；
-    只有**该程序自己的安装目录**里"仍在"才等于"该删没删"。
-    """
-    r = residual_scan(name, publisher, location, uninstall_cmd, key_path, cap=80)
-    # 安装目录快照（精确层）。卸载后重扫对比 → 「该删没删」的确定残留。
-    dirs = []
-    try:
-        dirs = install_dir_candidates(key_path, location, uninstall_cmd)
-    except Exception:
-        dirs = []
-    fs = {}
-    if dirs:
+
+
+
+
+
+
+
+def _installed_index():
+    """已安装应用的「可识别名字」集合 → 用来判断某个目录还有没有主。"""
+    names = set()
+    if winreg is None:
+        return names
+    for hive, root in _UNINST_ROOTS:
+        hkey = _HIVE_KEYS.get(hive)
+        if hkey is None:
+            continue
         try:
-            fs, _d = _im_snapshot(dirs)
-        except Exception:
-            fs = {}
-    _SOFT_SNAP[key_path or name] = {
-        "files": [f["path"] for f in r.get("files") or []],
-        "reg": r.get("reg") or [],
-        "t": time.time(),
-        "fs_dirs": dirs,
-        "fs": fs,
-    }
-    return {"files": len(r.get("files") or []), "reg": len(r.get("reg") or []),
-            "install_dirs": len(dirs), "install_files": len(fs)}
-
-
-def snapshot_get(key_path, name=""):
-    return _SOFT_SNAP.get(key_path or name)
-
-
-def residual_scan(name, publisher="", location="", uninstall_cmd="",
-                  key_path="", base=None, cap=80):
-    """卸载后的残留扫描：只定位、不删除。返回 {"files", "reg", "tokens"}。
-
-    覆盖范围（常见检查位置）：
-      目录：安装目录多来源（InstallLocation / Inno Setup: App Path / 卸载程序目录）、
-            ProgramFiles(+x86) / ProgramData / LOCALAPPDATA / LOCALAPPDATA\\Programs /
-            APPDATA / LocalLow（两层）、各盘根目录、桌面与开始菜单快捷方式、
-            **启动文件夹**、Recent 使用痕迹（一层）、**用户主目录点目录**（.vscode 等）、
-            WER 崩溃报告（两层）；
-      注册表：SOFTWARE（含 WOW6432Node）两层、四处已安装列表、MSI Installer\\Folders
-              索引、Run/RunOnce 启动项、服务键、**事件日志源**；
-      登录数据 / 守护：**Windows 凭据管理器**（CredEnumerateW，按程序名匹配 target）、
-              **计划任务**（Get-ScheduledTask，系统任务除外）；
-      base： 卸载前快照 —— 其中**仍存在**的项标记为「卸载前已有」（确定残留）。
-    """
-    dir_dirs = install_dir_candidates(key_path, location, uninstall_cmd)
-    extra = [os.path.basename(d.rstrip("\\/")) for d in dir_dirs if d]
-    full, words = _res_tokens(name, publisher, extra)
-
-    files, seen = [], set()
-
-    def add(path, tag, weak=False):
-        key = os.path.abspath(path).lower()
-        if key in seen:
-            return
-        seen.add(key)
-        try:
-            sz = dir_size(path, cap=8000)[0] if os.path.isdir(path) else os.path.getsize(path)
-        except OSError:
-            sz = 0
-        files.append({"path": path, "kind": "dir" if os.path.isdir(path) else "file",
-                      "bytes": sz, "tag": tag, "weak": weak})
-
-    # 0) 卸载前快照 —— 两层，语义上最确定的残留放最前
-    if base:
-        # ① 名字匹配到的候选里，仍存在的
-        for p in base.get("files") or []:
-            if os.path.exists(p):
-                add(p, "卸载前已有")
-        # ② 安装目录精确 diff：卸载**确实删掉了一部分**、但还剩这些 → 硬证据
-        _old_fs = base.get("fs") or {}
-        _fs_dirs = base.get("fs_dirs") or []
-        if _old_fs and _fs_dirs:
-            try:
-                _new_fs, _nd = _im_snapshot(_fs_dirs)
-            except Exception:
-                _new_fs = {}
-            _gone_n = sum(1 for k in _old_fs if k not in _new_fs)
-            _kept = [(k, v[1]) for k, v in _new_fs.items() if k in _old_fs]
-            # 只在「删了一部分、又剩一部分」时才逐条列 ——
-            #   · 一个都没删（_gone_n==0）→ 卸载没生效，目录级提示就够（见下）；
-            #   · 全删干净（_kept 空）→ 没有残留，别报噪音。
-            if _gone_n and _kept:
-                def _sz(_p):
+            with winreg.OpenKey(hkey, root, 0, winreg.KEY_READ) as k:
+                n = winreg.QueryInfoKey(k)[0]
+                subs = []
+                for i in range(min(n, 4000)):
                     try:
-                        return os.path.getsize(_p)
+                        subs.append(winreg.EnumKey(k, i))
                     except OSError:
-                        return 0
-                _kept.sort(key=lambda kv: -_sz(kv[1]))
-                for _k, _p in _kept[:40]:
-                    add(_p, "该删没删")
-    
-    # 1) 安装目录 / 卸载程序目录仍在 → 最典型的残留
-    for d in dir_dirs:
-        add(d, "安装目录")
-
-    # 2) 常见位置扫描
-    roots = []
-    for kk in ("ProgramFiles", "ProgramFiles(x86)", "ProgramData",
-               "LOCALAPPDATA", "APPDATA"):
-        p = os.environ.get(kk)
-        if p and os.path.isdir(p):
-            roots.append((p, "程序目录" if kk.startswith("ProgramFiles") else "用户数据"))
-    local = os.environ.get("LOCALAPPDATA") or ""
-    if local and os.path.isdir(os.path.join(local, "Programs")):
-        roots.append((os.path.join(local, "Programs"), "用户程序目录"))
-    for drive in ("C", "D", "E", "F"):
-        r = drive + ":\\"
-        if os.path.isdir(r):
-            roots.append((r, "磁盘根目录"))
-
-    # 快捷方式 / 使用痕迹 / 崩溃报告
-    up = os.environ.get("USERPROFILE") or ""
-    dat = os.environ.get("ProgramData") or ""
-    shallow = [
-        (os.path.join(up, "Desktop"), "桌面快捷方式", 1),
-        (os.path.join(os.environ.get("PUBLIC") or r"C:\Users\Public", "Desktop"),
-         "桌面快捷方式", 1),
-        (os.path.join(up, r"AppData\Roaming\Microsoft\Windows\Start Menu\Programs"),
-         "开始菜单", 1),
-        # 启动文件夹（开机自启的快捷方式，卸载后常残留）
-        (os.path.join(up, r"AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup"),
-         "启动文件夹", 1),
-        (os.path.join(dat, r"Microsoft\Windows\Start Menu\Programs\Startup"),
-         "启动文件夹", 1),
-        (os.path.join(up, r"AppData\Roaming\Microsoft\Windows\Recent"), "使用痕迹", 1),
-        (os.path.join(up, r"AppData\LocalLow"), "用户数据", 2),
-        (os.path.join(dat, r"Microsoft\Windows\WER"), "崩溃报告", 2),
-        (os.path.join(local, r"Microsoft\Windows\WER"), "崩溃报告", 2),
-    ]
-
-    for bdir, tag in roots:
-        depth = 1 if tag == "磁盘根目录" else 2
-        for path, _lv in _walk2(bdir, depth):
-            if len(files) >= cap:
-                break
-            sc = _res_score(os.path.basename(path), full, words)
-            if sc:
-                add(path, tag, weak=(sc == 1))
-        if len(files) >= cap:
-            break
-    for bdir, tag, depth in shallow:
-        if len(files) >= cap or not bdir or not os.path.isdir(bdir):
-            continue
-        for path, _lv in _walk2(bdir, depth):
-            nm = os.path.splitext(os.path.basename(path))[0]   # 快捷方式去 .lnk
-            sc = _res_score(nm, full, words)
-            if sc:
-                add(path, tag, weak=(sc == 1))
-
-    # 2.5) 用户主目录下的点目录（.vscode / .android / .gradle / .config …）——
-    # 工具类程序把配置与登录态放这里，卸载后常整目录留下。
-    if up and os.path.isdir(up):
-        try:
-            for nm in os.listdir(up):
-                if len(files) >= cap:
-                    break
-                if not nm.startswith(".") or len(nm) < 3:
-                    continue
-                sc = _res_score(nm, full, words)
-                if sc:
-                    add(os.path.join(up, nm), "用户配置", weak=(sc == 1))
+                        break
         except OSError:
-            pass
-
-    # 3) 注册表 + MSI 目录索引 + 登录凭据 + 计划任务
-    regs = []
-    if winreg is not None and (full or words):
-        regs += _scan_reg_products(full, words, cap)
-        regs += _scan_reg_arp(full, words, cap)
-        for p in _scan_msi_folders(full, words, cap):     # 目录 → 并入文件项
-            add(p, "MSI 目录")
-        regs += _scan_reg_startup(full, words, cap)
-        regs += _scan_reg_services(full, words, cap)
-        regs += _scan_reg_eventlog(full, words, cap)
-        regs += _scan_credentials(full, words, cap)       # 登录数据
-        regs += _scan_tasks(full, words, cap)
-        if base:
-            for rg in base.get("reg") or []:
-                if _item_exists(rg):
-                    item = {k: rg.get(k) for k in
-                            ("hive", "path", "value", "kind", "ctype")
-                            if rg.get(k) is not None}
-                    item["tag"] = "卸载前已有"
-                    regs.append(item)
-    uniq, seen_reg = [], set()
-    for rg in [r for r in regs if r.get("tag") == "卸载前已有"] + regs:
-        k = (rg.get("hive"), rg.get("path"))
-        if k in seen_reg:
             continue
-        seen_reg.add(k)
-        uniq.append(rg)
-    return {"files": files, "reg": uniq[:cap], "tokens": sorted(full | words)}
+        for sub in subs:
+            full = root + "\\" + sub
+            vals = {}
+            for nm, _t, data in _reg_values(hive, full, cap=200):
+                vals[str(nm).lower()] = data
+            disp = str(vals.get("displayname") or "").strip()
+            if not disp:
+                continue                  # 没名字的卸载项（补丁/组件）→ 不进索引
+            nm = _norm_name(disp)
+            if nm:
+                names.add(nm)
+            # ⚠️ 光比 DisplayName 不够：AppData 下的目录名常是**厂商名**或
+            #    内部代号（`Netease` / `Logishrd`），跟「网易云音乐」「罗技 G HUB」
+            #    对不上 → 全被判成孤儿（实测误报 455 项）。所以把发行商和
+            #    InstallLocation 的**每一段路径**都当别名收进索引。
+            pub = str(vals.get("publisher") or "").strip()
+            if pub:
+                pn = _norm_name(pub)
+                if len(pn) >= 4:          # 太短的（AMD 这类）交给 KEEP 名单
+                    names.add(pn)
+            loc = str(vals.get("installlocation") or "").strip()
+            if loc:
+                for seg in re.split(r"[\\/]+", loc):
+                    sn = _norm_name(seg)
+                    if len(sn) >= 3 and sn not in ("program files", "program files x86",
+                                                   "programdata", "c", "d", "e"):
+                        names.add(sn)
+    return names
 
 
-def residual_clean(files, regs):
-    """删除所选残留。文件**优先移入回收站**（可还原），注册表整键删除前先
-    导出 .reg 备份（删除一律先留退路）。
+def _has_owner(dirname, names):
+    """这个目录名能否对上某个已安装应用。
 
-    返回 {"ok": bool, "msg": [...], "backups": [...], "backup_dir": str}。
+    ⚠️ 判断刻意偏宽松（包含关系就算「有主」）——**宁可漏报也不误报**：
+    把别人正在用的目录当残留报出来，比少报几个严重得多。
     """
-    msgs = []
-    ok = True
-    allowed_roots = [os.path.abspath(os.environ.get(k, "")).lower() for k in
-                     ("ProgramFiles", "ProgramFiles(x86)", "ProgramData",
-                      "LOCALAPPDATA", "APPDATA")]
-    # 新增扫描位置对应的可删范围：LocalLow、用户/公共桌面、开始菜单快捷方式
-    up = os.environ.get("USERPROFILE") or ""
-    for extra in (os.path.join(up, "AppData", "LocalLow"),
-                  os.path.join(up, "Desktop"),
-                  os.path.join(os.environ.get("PUBLIC") or r"C:\Users\Public", "Desktop")):
-        if extra and os.path.isdir(extra):
-            allowed_roots.append(os.path.abspath(extra).lower())
-    allowed_roots = [r for r in allowed_roots if r]
-    # 磁盘根：扫描覆盖了 C/D/E/F 根下的直接子项（如 D:\SomeApp），删除范围
-    # 必须与之对齐 —— 否则又是「扫得到、删不掉」。只放行**直接子项**，
-    # 盘根本身永远不可删。
-    # 注意统一小写：pl 已 lowercase，盘符若留大写会永远匹配不上
-    drive_roots = [(d + ":\\").lower() for d in ("C", "D", "E", "F", "G")
-                   if os.path.isdir(d + ":\\")]
-    # 危险动作的最后一跳不依赖上游过滤：先过 _is_protected_dir（任意层级的
-    # 系统 / 容器目录硬闸），再看是否落在允许的根目录内，最后**优先送回收站**
-    # （可还原）—— 删除一律先留退路。
-    stamp = time.strftime("%Y%m%d_%H%M%S")
-    backups = []
-    for it in files or []:
-        p = (it.get("path") or "").strip()
-        if _is_protected_dir(p):
-            msgs.append("拒绝（系统/容器目录，不允许删除）：%s" % p)
-            ok = False
+    d = _norm_name(dirname)
+    if not d or len(d) < 3:
+        return True                       # "bin" / "x86" 这类短名 → 不判残留
+    for nm in names:
+        if len(nm) < 3:
             continue
-        pl = os.path.abspath(p).lower()
-        okp = any(pl.startswith(r + os.sep) for r in allowed_roots)
-        if not okp:
-            par = os.path.dirname(pl)
-            okp = (pl.rstrip("\\") != par.rstrip("\\") and
-                   any(par.rstrip("\\") == r.rstrip("\\") for r in drive_roots))
-        if not okp:
-            msgs.append("拒绝（不在允许的目录内）：%s" % p)
-            ok = False
-            continue
-        if not os.path.exists(p):
-            msgs.append("跳过（已不存在）：%s" % p)
-            continue
-        recycled, note = _recycle_one(p)
-        if recycled == "recycled":
-            msgs.append("已移入回收站（可还原）：%s" % p)
-            continue
-        if recycled == "gone":               # 已不在原处，别再删一次
-            msgs.append("已删除（%s）：%s" % (note, p))
-            continue
-        try:
-            if os.path.isdir(p):
-                shutil.rmtree(p)
-            else:
-                os.remove(p)
-            msgs.append("已删除%s：%s"
-                        % ("（%s）" % note if note else "", p))
-        except Exception as e:
-            ok = False
-            msgs.append("失败：%s（%s）" % (p, str(e)[:80]))
-    for it in regs or []:
-        kind = it.get("kind") or "reg"
-        if kind == "cred":
-            target = (it.get("path") or "").strip()
-            if it.get("hive") != "CRED" or not target:
-                msgs.append("拒绝（凭据项无效）：%s" % target)
-                ok = False
-                continue
-            try:
-                rc = ctypes.windll.advapi32.CredDeleteW(
-                    ctypes.c_wchar_p(target), int(it.get("ctype") or 1), 0)
-                if rc:
-                    msgs.append("已删除登录凭据：%s" % target)
-                else:
-                    ok = False
-                    msgs.append("删除凭据失败（可能被系统保护）：%s" % target)
-            except Exception as e:
-                ok = False
-                msgs.append("失败：%s（%s）" % (target, str(e)[:60]))
-            continue
-        if kind == "task":
-            name = (it.get("path") or "").strip()
-            if it.get("hive") != "TASK" or not name or \
-                    name.lower().startswith("microsoft\\"):
-                msgs.append("拒绝（系统任务不可删）：%s" % name)
-                ok = False
-                continue
-            # ⚠️ 原来走 `schtasks /delete`—— 同样被安全策略拦（rc 恒 2），
-            # 会报「删除任务失败」但其实一次都没试。改走
-            # `Unregister-ScheduledTask`，**删完再回读确认它真的没了**。
-            _tp, _tn = _task_split(name)
-            st, why = _rp_run(
-                "$ErrorActionPreference='Stop';"
-                "try {"
-                "  Unregister-ScheduledTask -TaskName '%s' -TaskPath '%s' "
-                "    -Confirm:$false -ErrorAction Stop; '%s'"
-                "} catch { '%s' + $_.Exception.Message }"
-                % (_tn.replace("'", "''"), _tp.replace("'", "''"),
-                   _SRP_OK, _SRP_ERR))
-            if st == "ok" and not _task_exists(name):
-                msgs.append("已删除计划任务：%s" % name)
-            else:
-                ok = False
-                msgs.append("删除任务失败：%s（%s）"
-                            % (name, why or "回读发现任务仍在"))
-            continue
-        hive = it.get("hive")
-        path = (it.get("path") or "").strip()
-        value = (it.get("value") or "").strip()
-        allowed, is_value = _reg_del_ok(it)
-        if not allowed:
-            msgs.append("拒绝（超出安全范围）：%s\\%s" % (hive, path))
-            ok = False
-            continue
-        root = winreg.HKEY_LOCAL_MACHINE if hive == "HKLM" else winreg.HKEY_CURRENT_USER
-        try:
-            if is_value:
-                # 启动项：键是系统的，只能删自己那个值
-                with winreg.OpenKey(root, path, 0,
-                                    winreg.KEY_SET_VALUE | winreg.KEY_WOW64_64KEY) as k:
-                    winreg.DeleteValue(k, value)
-                msgs.append("已删除启动项：HK%s\\%s → %s"
-                            % ("LM" if hive == "HKLM" else "CU", path, value))
-            else:
-                bk = _reg_backup(hive, path, stamp)
-                if not bk:
-                    # 备份失败就不删 —— 删除动作一律先留退路
-                    ok = False
-                    msgs.append("跳过（备份失败，未删除）：%s\\%s" % (hive, path))
-                    continue
-                backups.append(bk)
-                _delete_tree(root, path)
-                msgs.append("已删除注册表：HK%s\\%s"
-                            % ("LM" if hive == "HKLM" else "CU", path))
-        except Exception as e:
-            ok = False
-            msgs.append("失败：%s\\%s（%s）" % (hive, path, str(e)[:80]))
-    if backups:
-        msgs.append("注册表已备份 %d 个 .reg 文件 → %s（双击可还原）"
-                    % (len(backups), BK_REGISTRY))
-    return {"ok": ok, "msg": msgs, "backups": backups,
-            "backup_dir": BK_REGISTRY if backups else ""}
+        if d in nm or nm in d:
+            return True
+    return False
 
 
-# ==========================================================================
-# 安装监视
-#
-# 用法：装软件前先开启监视 —— 先记录当前状态、再运行
-# 安装包、最后列出这次安装**动了什么**并可一键清掉。这是「事前记录」，
-# 比事后靠名字猜残留准得多。
-#
-# 刻意**不存两份全量快照**：实测 HKLM\SOFTWARE 全递归要 29.9 秒 / 61 万个键。
-#   · 文件系统 —— 存基线（normcase 路径 → mtime，10 万条约 4 秒），停止时重扫
-#     对比，能**准确区分**新增 / 修改 / 删除；
-#   · 注册表 —— 只存「浅层基线」（HKLM/HKCU 下 SOFTWARE 的直接子键名，几千个
-#     字符串），停止时用 QueryInfoKey 的 LastWriteTime **剪枝**（某键写入时间早于
-#     起点就整棵跳过）。实测 29.9 秒 → 0.0~0.4 秒。
-#
-# 安全边界：新增的可以清（送回收站）；**修改过的只报告不处理** —— 它覆盖了原有
-# 内容，删掉只会弄坏原来的程序。
-#
-# 已知边界：安装程序若刻意把新文件 mtime 改旧（少数安装器保留原时间戳），
-# 这类抓不到。对「刚装完想反悔」这个主用途影响不大。
-# ==========================================================================
-_FT_EPOCH = 11644473600          # 1601-01-01 → 1970-01-01 的秒数
+def _leftover_confidence(path):
+    """按目录内容给置信度（借鉴成熟卸载工具的 ConfidenceLevel 分级思路，不抄代码）。
+    """
+    try:
+        ents = []
+        with os.scandir(path) as it:
+            for e in it:
+                ents.append(e)
+                if len(ents) > 200:
+                    break
+    except OSError:
+        return "low", 0, 0
+    n = len(ents)
+    size = dir_size(path, cap=3000)[0]
+    if n == 0:
+        return "high", 0, size
+    noise = (".log", ".tmp", ".temp", ".cache", ".dat", ".ini", ".db", ".dmp",
+             ".old", ".bak", ".wer", ".etl")
+    small = all(e.is_file() and e.name.lower().endswith(noise) for e in ents)
+    if small and size < 5 * 1024 * 1024:
+        return "mid", n, size
+    return "low", n, size
+
+
+
+
+
+
+
+
+# 这些目录本身及其上层绝不允许作为「残留」被整个删掉
+_PROTECTED_ROOTS = (
+    "c:\\windows", "c:\\program files", "c:\\program files (x86)",
+    "c:\\programdata", "c:\\users",
+)
+
+
+def _path_is_protected(path):
+    """是不是受保护目录（系统目录本身、或盘符根）→ 一律拒绝删除。"""
+    try:
+        p = os.path.normcase(os.path.normpath(os.path.abspath(path)))
+    except Exception:                                        # noqa: BLE001
+        return True
+    if len(p) <= 3:                                          # "c:\\" 这种盘根
+        return True
+    for r in _PROTECTED_ROOTS:
+        if p == r:
+            return True
+    # 在某个在用程序的安装目录里（含等于）→ 也拒绝
+    for d in _IN_USE_CACHE["dirs"] or ():
+        if p == d:
+            return True
+    return False
+
+
+
+
+
+
 _IM_REG_ROOTS = (("HKLM", r"SOFTWARE"), ("HKCU", r"SOFTWARE"))
 
 _MONITOR = {"active": False, "since": 0.0, "started": "", "user_data": False,
             "roots": [], "files": {}, "dirs": {}, "reg_top": {}}
 
 
-def _ft_from_unix(u):
-    """unix 秒 → 注册表用的 100ns FILETIME。"""
-    return int((float(u) + _FT_EPOCH) * 10000000)
 
 
-def _unix_from_ft(ft):
-    """FILETIME → unix 秒（无效返回 0.0）。"""
-    try:
-        return (float(ft) / 10000000.0) - _FT_EPOCH if ft else 0.0
-    except (TypeError, ValueError):
-        return 0.0
 
 
 def _im_hive(label):
@@ -2761,9 +2014,6 @@ def _im_hive(label):
 
 def install_monitor_roots(user_data=False):
     """监视范围：默认只盯「安装会碰的位置」。
-
-    %LOCALAPPDATA% / %APPDATA% 各自有 12 万 / 3.7 万个文件（实测 +7 秒 / +3 秒），
-    所以放进可选项 —— 装绿色软件、或要连配置一起记录时才需要。
     """
     out = []
     for k in ("ProgramFiles", "ProgramFiles(x86)", "ProgramData"):
@@ -2827,9 +2077,6 @@ def _im_snapshot(roots, cap=600000):
 
 def _im_top_baseline():
     """注册表浅层基线：HKLM/HKCU 下 SOFTWARE 的直接子键名。
-
-    用来判断「这次装的是哪个厂商」—— 安装程序必然新建自己的厂商根，这是最
-    有价值的信号，而几千个字符串几乎不耗时。
     """
     out = {}
     for label, sub in _IM_REG_ROOTS:
@@ -2851,9 +2098,6 @@ def _im_top_baseline():
 
 def _im_scan_reg(since_ft, skip=(), cap=1500):
     """剪枝扫描注册表改动：LastWriteTime 早于起点 → 整棵子树跳过。
-
-    实测 HKLM\\SOFTWARE（61 万个键）从 29.9 秒降到 0.0~0.4 秒 —— 监视期间只有
-    极少数路径被写过，绝大多数子树在根上就被剪掉。
     """
     out = []
     if winreg is None:
@@ -3016,162 +2260,22 @@ def install_monitor_stop(cap=3000):
             "truncated": len(files_out) > cap or len(reg_out) > cap}
 
 
-# --------------------------------------------------------------------------
-# 全机「卸载残留」扫描（孤儿项 / 残留检测）
-#
-# 与 residual_scan 的分工：那个是「卸载某个程序之后」针对它的复查；
-# 本函数不需要任何选中项，直接找整机里**已经失去主人**的东西：
-#   A 孤儿卸载项  —— ARP 里有条目，但它的卸载程序已经不存在了（最确定的残留）
-#   B 孤儿启动项 / 孤儿服务 —— 指向的可执行文件已不存在
-#   C 失效快捷方式 —— 桌面 / 开始菜单里指向不存在目标的 .lnk
-#   D 疑似残留目录 —— 常见位置下没有任何已注册程序认领的目录（需人工确认，
-#      默认不勾选）
-# 结果结构与 residual_scan 一致，可直接交给同一个清理对话框（复用安全白名单）。
-# --------------------------------------------------------------------------
-_IMMUNE_DIRS = {
-    "windows", "windowsapps", "winsxs", "temp", "tmp", "cache", "drivers",
-    # 容器型目录：它们只是"放东西的地方"，本身永远不是程序残留
-    "programs", "program files", "packages", "downloads", "documents",
-    "desktop", "appdata", "local", "roaming", "locallow", "public", "default",
-    "common files", "internet explorer", "windows nt", "windows defender",
-    "windows mail", "windows media player", "windows portable devices",
-    "windows security", "windows photo viewer", "windows sidebar",
-    "microsoft", "microsoft corporation", "microsoft office", "microsoft edge",
-    "microsoft.net", "msbuild", "reference assemblies", "windows kits",
-    "uninstall information", "installshield installation information",
-    "package cache", "nvidia", "nvidia corporation", "intel", "amd", "realtek",
-    "google", "mozilla", "apple", "adobe", "all users",
-    "modifiablewindowsapps", "systemapps", "node_modules", "dotnet",
-    "windows powershell", "crashdumps", "connecteddevicesplatform",
-    # 盘根上的系统级目录 —— 漏在名单外过一次就会被当成"疑似残留"扫出来，
-    # 而这几个一旦被删就是整机级灾难（用户目录 / 程序数据 / 回收站 / 恢复分区）。
-    "users", "programdata", "perflogs", "recovery", "msocache",
-    "documents and settings", "config.msi", "onedrivetemp",
-    "system volume information", "$recycle.bin",
-}
 # 目录名"像系统本体"的前缀：windows* / microsoft* 一律不碰
 _IMMUNE_PREFIXES = ("windows", "microsoft", "system32", "syswow64", "$", ".")
-# 盘根直接子项里的硬保护名单：无论扫描端怎么给，清理端都拒绝
-_DRIVE_ROOT_PROTECTED = {
-    "users", "programdata", "perflogs", "recovery", "msocache", "config.msi",
-    "documents and settings", "system volume information", "$recycle.bin",
-    "onedrivetemp", "windows", "program files", "program files (x86)",
-}
 
 
-def _norm_path(p):
-    """规范化路径用于比对（小写、去尾部分隔符、展开环境变量）。"""
-    try:
-        s = os.path.expandvars((p or "").strip().strip('"'))
-        if not s:
-            return ""
-        return os.path.normcase(os.path.abspath(s)).rstrip("\\/")
-    except Exception:
-        return ""
 
 
-def _never_delete_paths():
-    """「绝对不许删」的完整路径集合（规范化后精确比对）。
-
-    与 _IMMUNE_DIRS 的分工：那张表按**名字**拦（任何层级的同名目录都拦），
-    这张表按**完整路径**拦 —— 覆盖那些名字普通、但路径特殊的容器：
-    用户配置目录、公共目录、程序数据、各盘根、系统目录、临时目录、
-    桌面 / 文档 / 下载 / 开始菜单。
-    """
-    out = set()
-    for k in ("USERPROFILE", "PUBLIC", "ProgramData", "ProgramFiles",
-              "ProgramFiles(x86)", "LOCALAPPDATA", "APPDATA", "windir",
-              "SystemRoot", "TEMP", "TMP", "OneDrive"):
-        v = os.environ.get(k)
-        if v:
-            n = _norm_path(v)
-            if n:
-                out.add(n)
-    up = os.environ.get("USERPROFILE") or ""
-    pub = os.environ.get("PUBLIC") or r"C:\Users\Public"
-    for base, subs in ((up, ("Desktop", "Documents", "Downloads",
-                             r"AppData\LocalLow", r"AppData\Roaming",
-                             r"AppData\Roaming\Microsoft\Windows\Start Menu")),
-                       (pub, ("Desktop",))):
-        if not base:
-            continue
-        for s in subs:
-            n = _norm_path(os.path.join(base, s))
-            if n:
-                out.add(n)
-    for d in ("C", "D", "E", "F", "G"):
-        n = _norm_path(d + ":\\")
-        if n:
-            out.add(n)
-    out.discard("")
-    return out
 
 
-_NEVER_DELETE = _never_delete_paths()
-# 目录名以这些开头的一律保护。**不含 "."** —— `.vscode` / `.gradle` 这类
-# 用户主目录点目录是合法的残留候选（residual_scan 专门扫它们），不能被误杀。
-_PROTECT_PREFIXES = ("windows", "microsoft", "system32", "syswow64", "$")
 
 
-def _is_protected_dir(path):
-    """这个路径是否属于「系统 / 容器目录」—— 任何层级都判，不只看盘根一层。
-
-    为什么升级：删除端原本只保护「盘根的直接子项」，依据是一张名字表。
-    历史事故就是名字表漏了 users / programdata —— C:\\Users 被当残留扫出来，
-    又被「盘根直接子项一律放行」的规则真的 rmtree 掉。名单式保护天然会漏，
-    所以这里改成四层判定，命中任意一条即拒绝：
-      ① 完整路径命中 _NEVER_DELETE（用户目录 / 盘根 / 系统目录 / 临时目录…）
-      ② basename 命中容器或系统名单（users / appdata / local / windows …）
-      ③ basename 以 _PROTECT_PREFIXES 开头（windows* / microsoft* / $*）
-      ④ 父目录 basename 是 users —— 即 C:\\Users\\<任何人>，整个用户配置根
-    扫描端与删除端共用这一套判定，不存在「扫得到删得掉」或「删得掉但扫不出来」
-    的错位。
-    """
-    np = _norm_path(path)
-    if not np:
-        return True
-    if np in _NEVER_DELETE:
-        return True
-    base = os.path.basename(np)
-    if not base:
-        return True
-    if base in _DRIVE_ROOT_PROTECTED or base in _IMMUNE_DIRS:
-        return True
-    if base.startswith(_PROTECT_PREFIXES):
-        return True
-    par = os.path.dirname(np)
-    if not par or re.fullmatch(r"[a-z]:", par):
-        return True                       # 盘根本身（或只剩盘符）
-    if os.path.basename(par) == "users":
-        return True                       # C:\Users\<任意> —— 用户配置根
-    return False
 
 
-# --- 「送进回收站」（可还原） ------------------------------
-class _SHFILEOPSTRUCTW(ctypes.Structure):
-    _fields_ = [("hwnd", ctypes.c_void_p),
-                ("wFunc", ctypes.c_uint),
-                ("pFrom", ctypes.c_wchar_p),
-                ("pTo", ctypes.c_wchar_p),
-                ("fFlags", ctypes.c_ushort),
-                ("fAnyOperationsAborted", ctypes.c_bool),
-                ("hNameMappings", ctypes.c_void_p),
-                ("lpszProgressTitle", ctypes.c_wchar_p)]
 
 
-class _SHQUERYRBINFO(ctypes.Structure):
-    # ⚠️ 字段顺序是 cbSize → i64Size → i64NumItems（别写反，写反不报错、
-    # 只是永远查不到数：cbSize 不对时直接返回 E_INVALIDARG）
-    _fields_ = [("cbSize", ctypes.c_ulong),
-                ("i64Size", ctypes.c_longlong),
-                ("i64NumItems", ctypes.c_longlong)]
 
 
-_FO_DELETE = 0x0003
-_FOF_SILENT = 0x0004
-_FOF_NOCONFIRMATION = 0x0010
-_FOF_ALLOWUNDO = 0x0040          # ← 有了它才是「移入回收站」而不是永久删除
-_FOF_NOERRORUI = 0x0400
 
 
 def _recycle_bin_items(root):
@@ -3191,19 +2295,78 @@ def _recycle_bin_items(root):
         return -1
 
 
+def _files_in_use(paths, limit=300):
+    """探测这些路径里哪些正被占用（拿不到独占句柄）。
+
+    删除前先探一次：被占用的直接跳过并说明「关掉相关程序再试」，
+    比让 os.remove 抛 WinError 32 报一句「拒绝访问」清楚得多。
+    """
+    inuse = set()
+    if os.name != "nt":
+        return inuse
+    try:
+        import ctypes as _ct
+        _k32 = _ct.windll.kernel32
+        _GENERIC_READ = 0x80000000
+        _OPEN_EXISTING = 3
+        _BACKUP_SEMANTICS = 0x02000000      # 目录必须带这个才打得开
+        _INVALID = _ct.c_void_p(-1).value
+        for p in list(paths or [])[:limit]:
+            if not p:
+                continue
+            try:
+                if not os.path.exists(p):
+                    continue
+                _isdir = os.path.isdir(p)
+                # ⚠️ 目录**不会被进程「占用」**（没有排他目录句柄这回事）。用
+                # CreateFileW(dwShareMode=0) 去探目录，会把「权限不足 / 系统句柄」
+                # 误判成「正被程序占用」—— 用户反馈：SiNew 目录后台根本没程序，
+                # 清理却失败说「文件被使用」。目录直接跳过探测，删除失败时再由
+                # _recycle_one/_hard_delete 报真实原因（权限不足 / 非空）。
+                if _isdir:
+                    continue
+                _h = _k32.CreateFileW(
+                    _ct.c_wchar_p(p), _GENERIC_READ,
+                    0,                          # 不共享 → 能打开才算没被占用
+                    None, _OPEN_EXISTING,
+                    _BACKUP_SEMANTICS if _isdir else 0, None)
+                if _h == _INVALID or (_h & 0xFFFFFFFFFFFFFFFF) == 0xFFFFFFFFFFFFFFFF:
+                    inuse.add(p)
+                else:
+                    _k32.CloseHandle(_h)
+            except Exception:                   # noqa: BLE001
+                continue
+    except Exception:                           # noqa: BLE001
+        return inuse
+    return inuse
+
+
+def _hard_delete(path):
+    """永久删除文件/目录（不进回收站）。
+
+    只应该在用户**明确关掉「删除前备份」**时使用。默认路径永远走
+    （可还原）—— 这是本项目的既有铁律：删除动作先留退路。
+    """
+    try:
+        if os.path.isdir(path) and not os.path.islink(path):
+            import shutil as _sh
+            _sh.rmtree(path)
+        else:
+            os.remove(path)
+        return True, ""
+    except OSError as e:
+        return False, str(e)[:120]
+    except Exception as e:                                  # noqa: BLE001
+        return False, str(e)[:120]
+
+
 def _recycle_one(path):
     """把一个文件/目录送进回收站。返回 (结果, 说明)。
-
-    结果 ∈ "recycled"（确实进了回收站）/ "gone"（原处没了但没进回收站，
-    等于被永久删除）/ "nobin"（该卷没有回收站，没试）/ "failed"（没删掉）。
-
-    走 shell32!SHFileOperationW(FO_DELETE | FOF_ALLOWUNDO) —— 资源管理器自己点
-    「删除」用的就是它，同盘只改目录项不搬数据，大目录也快。
-
     ⚠️ **判定不看返回码**：实测 rc 会给出假阴性（返回 2，但文件其实已经好好
     躺在回收站里了）。这里用「文件是否还在 + 回收站项目数有没有 +1」两个事实
     来判断，避免把「已移入回收站」误报成「删除失败」，也避免把「永久删除」
     谎报成「可还原」。
+
     """
     if os.name != "nt":
         return "failed", "非 Windows 环境"
@@ -3234,19 +2397,10 @@ def _recycle_one(path):
     return "gone", "该卷回收站不可用，已永久删除"
 
 
-_REG_TYPE_SZ = "REG_SZ"
-_BACKUP_HEADER = "Windows Registry Editor Version 5.00\r\n"
 
 
 def _recycle_many(paths):
     """把一批文件/目录**一次调用**送进回收站。返回 (成功数, 失败数)。
-
-    为什么要批量：`SHFileOperationW` 的 `pFrom` 接受「多个路径用 \\0 分隔、
-    末尾再补一个 \\0」的格式，一次就能送一批 —— 垃圾清理动辄几千个文件，
-    逐个调用（`_recycle_one`）会慢到没法用。
-
-    SHFileOperation 要求同一次调用里的路径**在同一个卷**上，所以先按盘符分组。
-    判定与 `_recycle_one` 一致：**不信返回码**，看文件是否真的不在了。
     """
     if os.name != "nt":
         return 0, len(paths or ())
@@ -3291,106 +2445,24 @@ def _recycle_many(paths):
     return ok, bad
 
 
-def _utf16z(s):
-    return str(s).encode("utf-16-le") + b"\x00\x00"
 
 
-def _multi_sz_bytes(v):
-    parts = [str(x) for x in (v if isinstance(v, (list, tuple)) else [v])]
-    return ("".join(p + "\0" for p in parts) + "\0").encode("utf-16-le")
 
 
-def _hex_bytes(b):
-    return ",".join("%02x" % x for x in bytes(b))
 
 
-def _reg_key_to_text(key, sub, root_name):
-    """用 winreg 递归把一个键序列化成 .reg 正文（不等价于 reg.exe，但够还原用）。"""
-    out = []
-
-    def esc(s):
-        return str(s).replace("\\", "\\\\").replace('"', '\\"')
-
-    def walk(k, cur):
-        try:
-            n_sub, n_val, _t = winreg.QueryInfoKey(k)
-        except OSError:
-            return
-        vals = []
-        for i in range(n_val):
-            try:
-                nm, data, typ = winreg.EnumValue(k, i)
-            except OSError:
-                continue
-            vals.append((nm, data, typ))
-        subs = []
-        for i in range(n_sub):
-            try:
-                subs.append(winreg.EnumKey(k, i))
-            except OSError:
-                continue
-        out.append("")
-        out.append("[%s\\%s]" % (root_name, cur) if cur else "[%s]" % root_name)
-        for nm, data, typ in vals:
-            kname = "@" if nm == "" else '"%s"' % esc(nm)
-            if typ == winreg.REG_DWORD:
-                out.append("%s=dword:%08x" % (kname, int(data)))
-            elif typ == winreg.REG_QWORD:
-                out.append("%s=hex(b):%s"
-                           % (kname, _hex_bytes(int(data).to_bytes(8, "little"))))
-            elif typ == winreg.REG_BINARY:
-                out.append("%s=hex:%s" % (kname, _hex_bytes(data)))
-            elif typ == winreg.REG_EXPAND_SZ:
-                out.append("%s=hex(2):%s" % (kname, _hex_bytes(_utf16z(data))))
-            elif typ in (winreg.REG_MULTI_SZ, 7):
-                out.append("%s=hex(7):%s" % (kname, _hex_bytes(_multi_sz_bytes(data))))
-            else:
-                out.append('%s="%s"' % (kname, esc(data)))
-        for nm in subs:
-            try:
-                with winreg.OpenKey(k, nm, 0, winreg.KEY_READ) as sk:
-                    walk(sk, (cur + "\\" + nm) if cur else nm)
-            except OSError:
-                continue
-
-    walk(key, sub)
-    return "\r\n".join(out) + "\r\n"
 
 
-def _reg_backup(hive, sub, stamp):
-    """删除注册表键之前导出 .reg 备份，双击即可还原。
 
-    用 winreg 手工序列化，**不调用 reg.exe** —— 项目里已有这条约定：外部命令行
-    工具可能被安全策略直接拦掉（sc.exe 就这样栽过），能走 API 就走 API。
-    """
-    name = _HIVE_NAMES.get(hive)
-    root = _HIVE_KEYS.get(hive)
-    if winreg is None or not name or not sub or root is None:
-        return ""
-    d = BK_REGISTRY
-    try:
-        os.makedirs(d, exist_ok=True)
-        with winreg.OpenKey(root, sub, 0, winreg.KEY_READ) as k:
-            body = _reg_key_to_text(k, sub, name)
-    except OSError:
-        return ""
-    safe = re.sub(r"[^0-9A-Za-z_.-]+", "_", sub)[:80] or "key"
-    out = os.path.join(d, "%s_%s_%s.reg" % (stamp, hive, safe))
-    try:
-        # .reg 5.00 必须是 UTF-16LE + BOM
-        with open(out, "w", encoding="utf-16", newline="") as fh:
-            fh.write(_BACKUP_HEADER)
-            fh.write(body)
-    except OSError:
-        return ""
-    return out if os.path.exists(out) else ""
+
+
+
+
+
 
 
 def _entry_gone_exe(it):
     """一个 ARP 条目是否「已失效」—— 返回那个已不存在的卸载程序路径，否则 ""。
-
-    判定：只有卸载程序本身没了，这个程序的安装记录才算失效，
-    它指向的目录才有资格当残留候选。MSI 条目由系统维护，一律不算。
     """
     cmd = (it.get("uninstall") or it.get("quiet") or "").strip()
     if not cmd or "msiexec" in cmd.lower():
@@ -3403,19 +2475,12 @@ def _entry_gone_exe(it):
 
 def _orphan_dir_evidence(inst):
     """正向证据链：残留目录 =「已失效安装记录」指向、且仍然存在的目录。
-
-    返回 {规范化路径: {"path", "src", "why", "missing"}}。
-
-    与旧实现方向完全相反 ——
-      旧：遍历盘根与常见目录，列出「没有任何已装程序认领的目录」，**负向排除**。
-          安全性 100% 押在免疫名单上：名单漏一个名字（历史事故 users /
-          programdata）就会被扫出来，而删除端「盘根直接子项一律放行」会真的
-          rmtree 掉 —— 结构性风险，补名单只是打补丁。
       新：只认有证据的目录 —— 必须存在一条失效记录，且它记录的安装位置 /
           卸载程序目录 / 图标目录正好落在这个目录上，**正向证据**。也就是
           卸载后复查残留、检查孤立安装目录的做法：
           先确定「这是谁的」，再谈要不要删。
     代价是检出数量下降（宁可漏报），这正是安全该有的方向。
+
     """
     ev = {}
     for it in inst or []:
@@ -3437,20 +2502,94 @@ def _orphan_dir_evidence(inst):
                 continue
             if _is_protected_dir(raw):
                 continue                      # 系统 / 容器目录直接不要
+            # ⚠️ 两个「还在用」的硬判据（用户当场指出 `WorkDaddy` 101 MB 被误报）：
+            #   ① 有进程在跑 → 肯定在用，绝不是残留；
+            #   ② 目录里有**主程序 exe**（非卸载程序）→ 只是卸载器丢了或改了名，
+            #      程序本体还在。Inno Setup 常把 `unins000.exe` 改名成
+            #      「卸载 XXX.exe」，而 `_entry_gone_exe` 只认原路径 → 整目录
+            #      被误判成残留，这是本次误报的主因。
+            if _dir_in_use(raw):
+                continue
+            if _dir_has_program_exe(raw):
+                continue
             ev[np] = {"path": os.path.abspath(raw), "src": name,
                       "why": why, "missing": gone}
     return ev
 
 
+
+
+def _proc_image_dirs(max_age=15.0):
+    """正在运行的进程的可执行文件所在目录（规范化小写集合）。
+    为什么必须要这个判据：装着的软件**不一定有 InstallLocation**（绿色版/
+    自解压/商店外安装），ARP 里也可能没登记 —— 但它**正跑着**，那目录显然
+    不能算残留。实测用户当场指出「`%LOCALAPPDATA%\\Programs\\WorkDaddy`
+    （101 MB）正在用却被报成残留」。
+
+    """
+    now = time.time()
+    if now - _PROC_DIR_CACHE["ts"] < max_age:
+        return _PROC_DIR_CACHE["v"]
+    dirs = set()
+    script = ("Get-Process | ForEach-Object { try { $_.Path } catch {} } | "
+              "Where-Object { $_ }")
+    rc, out = ps(script, timeout=60)
+    for line in (out or "").splitlines():
+        p = line.strip().strip('"')
+        if not p or not os.path.isabs(p):
+            continue
+        d = os.path.dirname(p)
+        for _ in range(2):
+            if not d or len(d) <= 3:
+                break
+            nd = _norm_path(d)
+            if nd:
+                dirs.add(nd)
+            d = os.path.dirname(d)
+    _PROC_DIR_CACHE["ts"] = now
+    _PROC_DIR_CACHE["v"] = dirs
+    return dirs
+
+
+def _dir_in_use(path):
+    """这个目录（或它下面）是否有正在运行的程序。"""
+    np = _norm_path(path)
+    if not np:
+        return False
+    pre = np.rstrip("\\/") + os.sep.lower()
+    for d in _proc_image_dirs():
+        if d == np or d.startswith(pre):
+            return True
+    return False
+
+
+def _dir_has_program_exe(path, depth=2):
+    """目录里有没有「不是卸载程序」的 .exe → 程序本体大概率还在。
+    """
+    try:
+        for e in os.scandir(path):
+            if e.is_file() and e.name.lower().endswith(".exe"):
+                nm = e.name.lower()
+                if nm.startswith(("unins", "uninst", "卸载")) or "uninstall" in nm:
+                    continue                     # 卸载程序本身不算证据
+                return e.name
+            if e.is_dir() and depth > 1:
+                try:
+                    for e2 in os.scandir(e.path):
+                        if e2.is_file() and e2.name.lower().endswith(".exe"):
+                            nm = e2.name.lower()
+                            if nm.startswith(("unins", "uninst", "卸载")) or "uninstall" in nm:
+                                continue
+                            return e2.name
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return ""
+
+
 def orphan_index():
     """已装程序索引。
-
-    claimed：被「有主」的东西认领的目录 —— ARP 的 InstallLocation / 卸载程序目录 /
-             图标目录 + MSI 安装目录索引 + 所有服务的 ImagePath 目录 +
-             启动项 Exe 目录。多来源认领是精度的关键：只看 InstallLocation 会把
-             Logitech G HUB、SQL Server、MuMu 这类没写 InstallLocation 的程序
-             全报成「残留目录」（实测 111 个里大半是这类误报）。
-    toks：   所有已装软件名/发布者的特征词，供目录名比对。
     """
     claimed, toks = set(), set()
     inst = list_software()
@@ -3503,10 +2642,6 @@ def _orphan_entries(inst, cap):
 
 def _svc_exe(img):
     """服务 ImagePath → 可执行文件绝对路径。
-
-    解析不确定时返回 ""（宁可漏报也不误报）：无引号且含空格的路径无法可靠切分，
-    这类直接放弃 —— 否则 `C:\\Program Files\\...` 会被截成 `C:\\Program`，
-    把仍在运行的服务误报成孤儿（实测 edgeupdate / MySQL80 等大面积误报）。
     """
     s = str(img or "").strip()
     if not s:
@@ -3668,10 +2803,6 @@ def _orphan_services(cap):
 
 def _orphan_dirs(claimed, toks, cap, inst=None):
     """D. 残留目录 —— 走正向证据链，而不是「无人认领」。
-
-    旧实现在这里遍历盘根与常见目录、列出「没有程序认领的目录」，属负向排除；
-    详见 _orphan_dir_evidence 的说明：那条路一旦名单漏名就会删到系统目录。
-    现在只认「有失效安装记录指向」的目录，并逐条带上证据供界面显示来源。
     """
     ev = _orphan_dir_evidence(list_software() if inst is None else list(inst))
     claimed = claimed or set()
@@ -3699,24 +2830,7 @@ def _orphan_dirs(claimed, toks, cap, inst=None):
     return out[:min(cap, 45)]
 
 
-# 安装类根目录：卸载后留下的「空目录」几乎都在这几个下面
-_LEFTOVER_ROOTS = ("ProgramFiles", "ProgramFiles(x86)", "ProgramData", "LOCALAPPDATA")
 
-# 空残留扫描额外要跳过的目录名 —— 这些是 **Windows / 安装框架自己建的**，
-# 空着也不代表有程序被卸载了，报出来只会伤可信度（本机实测这类占了十几条）：
-#   templates            C:\ProgramData\Templates（系统模板）
-#   virtualstore         文件系统虚拟化重定向目录（系统）
-#   placeholdertilelogofolder  开始菜单磁贴占位图缓存（系统，本机十几条）
-#   package cache        ⚠️ **MSI 的安装包缓存，删了会导致程序无法修复/卸载**
-#   installer            C:\Windows\Installer 同类（本工具本来就刻意不收）
-#   dbg / deployment / elevateddiagnostics / history / application data /
-#   temporary internet files  都是 OS 自己建的
-_LEFTOVER_EXTRA_SKIP = {
-    "templates", "virtualstore", "placeholdertilelogofolder", "package cache",
-    "installer", "dbg", "deployment", "elevateddiagnostics", "history",
-    "application data", "temporary internet files", "publisher", "clrgen",
-    "assembly", "whesvc", "pnputil", "logs", "log", "record", "crashlogs",
-}
 
 
 def _dir_has_any_file(path, cap=500):
@@ -3791,7 +2905,6 @@ def _leftover_empty_dirs(claimed=None, cap=40, max_depth=2, toks=None):
                     continue
                 p = e.path
                 # 路径中**任意一段**命中跳过名单就跳过 —— 只查叶子名不够：
-                # `...\Microsoft Update Health Tools\Logs`、`...\Adobe Acrobat\DC`
                 # 这类要按中间段（microsoft / adobe）挡掉，否则系统/厂商目录会被
                 # 当成"卸载残留"报出来。
                 rel = os.path.normpath(p)[base_len:]
@@ -3880,410 +2993,51 @@ def _broken_shortcuts(cap):
     return out
 
 
-def orphan_scan(cap=120, should_stop=None):
-    """全机卸载残留扫描（不需要选中程序）。
-
-    返回结构与 residual_scan 相同（files / reg），可直接交给残留清理对话框 ——
-    删除沿用同一套安全白名单与注册表分类规则。
-    高置信项（孤儿卸载项 / 启动项 / 服务 / 失效快捷方式）排在前，
-    低置信项（疑似残留目录）标 weak 由用户确认。
-    """
-    claimed, toks, inst = orphan_index()
-    files, regs = [], []
-    # 每一步之间给一次「暂停」的机会（每步内部都很快，没必要再往里钻）
-    if should_stop is not None and should_stop():
-        return {"files": files, "reg": regs, "tokens": [], "stopped": True}
-    regs += _orphan_entries(inst, cap)
-    regs += _orphan_startup(cap)
-    regs += _orphan_services(cap)
-    files += _broken_shortcuts(cap)
-    if should_stop is not None and should_stop():
-        return {"files": files, "reg": regs, "tokens": [], "stopped": True}
-    files += _orphan_dirs(claimed, toks, cap, inst=inst)
-    # 空目录残留：没有失效 ARP 记录可依（程序被完全卸载时记录也没了），
-    # 只能靠「安装根下的空壳目录」判定。放在证据链之后、统一标 weak。
-    files += _leftover_empty_dirs(claimed, cap=min(cap, 60), toks=toks)
-    for f in files:                   # 统一数据契约：每项都显式带 weak
-        f.setdefault("weak", False)
-    return {"files": files[:cap], "reg": regs[:cap], "tokens": []}
 
 
-def _exe_from_path(cmd):
-    """从命令行 / 路径里提取可执行文件路径（供 UI 显示图标）。"""
-    c = (cmd or "").strip()
-    if not c:
-        return ""
-    if c.startswith('"'):
-        end = c.find('"', 1)
-        p = c[1:end] if end > 0 else c.strip('"')
-    else:
-        p = c.split(" ")[0]
-    p = os.path.expandvars(p).strip().strip('"')
-    return p if os.path.isfile(p) else ""
 
 
-# --------------------------------------------------------------------------
-# 开机启动项：启用/禁用状态、发布者、以及「定位」需要的辅助信息
-#
-# Windows 任务管理器的「禁用」**不删除** Run 值，而是在
-#     ...\Explorer\StartupApproved\Run（或 Run32 / StartupFolder）
-# 下写一条 12 字节记录：首字节最低位 = 1 表示已禁用，后 8 字节是时间戳。
-# 读它 → 能把「以前禁用过的项」也一起列出来；写它 → 就是启用/禁用。
-# --------------------------------------------------------------------------
-_APPR_KEYS = {
-    "run": r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run",
-    "run32": r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run32",
-    "folder": r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder",
-}
-# 来源子键 → StartupApproved 里的对应位置（RunOnce 不受任务管理器管理）
-_APPR_KIND = {
-    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run": "run",
-    r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run": "run32",
-}
-_PUB_CACHE = {}
 
 
-def _approved_state(kind, name):
-    """True=已启用 / False=已禁用 / None=没有记录（按启用算）。"""
-    if winreg is None or not kind or not name:
-        return None
-    sub = _APPR_KEYS.get(kind)
-    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
-        try:
-            with winreg.OpenKey(hive, sub, 0, winreg.KEY_READ) as k:
-                data, _t = winreg.QueryValueEx(k, name)
-        except OSError:
-            continue
-        if isinstance(data, (bytes, bytearray)) and data:
-            return not (int(data[0]) & 1)
-    return None
 
 
-def set_startup_enabled(hive, sub, name, folder=False, on=True):
-    """启用/禁用开机启动项：只动 StartupApproved 标志，不删 Run 值。
-
-    禁用后该项仍会出现在「启动与服务」页（状态显示「已禁用」），也仍能在
-    任务管理器里看到 —— 与 Windows 自身行为一致，随时可以再启用。
-    """
-    if winreg is None:
-        return {"ok": False, "msg": "此系统不支持注册表操作", "verified": False}
-    kind = "folder" if folder else _APPR_KIND.get(sub)
-    if not kind:
-        return {"ok": False, "verified": False,
-                "msg": "RunOnce 项不支持启用/禁用，需要时请用「移除所选启动项」。"}
-    root = winreg.HKEY_LOCAL_MACHINE if hive == "HKLM" else winreg.HKEY_CURRENT_USER
-    if on:
-        data = b"\x02\x00\x00\x00" + b"\x00" * 8
-    else:
-        ft = int((time.time() + 11644473600) * 10000000) & 0xFFFFFFFFFFFFFFFF
-        data = b"\x03\x00\x00\x00" + struct.pack("<Q", ft)
-    try:
-        k = winreg.CreateKeyEx(root, _APPR_KEYS[kind], 0, winreg.KEY_SET_VALUE)
-    except OSError as e:
-        return {"ok": False, "verified": False, "msg": "无法写入（多为权限不足）：%s" % e}
-    try:
-        winreg.SetValueEx(k, name, 0, winreg.REG_BINARY, data)
-    except OSError as e:
-        return {"ok": False, "verified": False, "msg": "写入失败：%s" % e}
-    finally:
-        winreg.CloseKey(k)
-    # 写操作一律回读复核：系统不接受就必须如实报错，不能写了就报成功
-    got = _approved_state(kind, name)
-    if got is None or got != bool(on):
-        return {"ok": False, "verified": False,
-                "msg": "写入后回读不一致，系统可能拒绝了这次修改。"}
-    # 记一笔「这是本工具禁用的」——系统里没有别的线索，换机器就靠它（见 _REC_ROOT）
-    if on:
-        disabled_record_del("startup", hive=hive, sub=sub, name=name,
-                            folder=bool(folder))
-    else:
-        disabled_record_add("startup", hive=hive, sub=sub, name=name,
-                            folder=bool(folder))
-    return {"ok": True, "verified": True,
-            "msg": "已%s「%s」" % ("启用" if on else "禁用", name)}
 
 
-_VER_DLL = None
 
 
-def _ver_dll():
-    """version.dll（文件版本资源）：按需初始化一次，签名一次写全。"""
-    global _VER_DLL
-    if _VER_DLL is None:
-        d = ctypes.WinDLL("version", use_last_error=True)
-        d.GetFileVersionInfoSizeW.argtypes = [wt.LPCWSTR, ctypes.POINTER(wt.DWORD)]
-        d.GetFileVersionInfoSizeW.restype = wt.DWORD
-        d.GetFileVersionInfoW.argtypes = [wt.LPCWSTR, wt.DWORD, wt.DWORD, ctypes.c_void_p]
-        d.GetFileVersionInfoW.restype = wt.BOOL
-        d.VerQueryValueW.argtypes = [ctypes.c_void_p, wt.LPCWSTR,
-                                     ctypes.POINTER(ctypes.c_void_p),
-                                     ctypes.POINTER(ctypes.c_uint)]
-        d.VerQueryValueW.restype = wt.BOOL
-        _VER_DLL = d
-    return _VER_DLL
 
 
-def file_publisher(path):
-    """读文件版本资源里的「公司名」（任务管理器里的「发布者」列），取不到返回 ""。"""
-    key = os.path.normcase(path or "")
-    if key in _PUB_CACHE:
-        return _PUB_CACHE[key]
-    val = ""
-    if key and os.path.isfile(path):
-        try:
-            ver = _ver_dll()
-            size = ver.GetFileVersionInfoSizeW(path, None)
-            if size:
-                buf = ctypes.create_string_buffer(size)
-                if ver.GetFileVersionInfoW(path, 0, size, buf):
-                    ptr = ctypes.c_void_p()
-                    ln = ctypes.c_uint()
-                    if (ver.VerQueryValueW(buf, "\\VarFileInfo\\Translation",
-                                           ctypes.byref(ptr), ctypes.byref(ln))
-                            and ln.value >= 4):
-                        lang, cp = struct.unpack("<HH", ctypes.string_at(ptr, 4))
-                        for field in ("CompanyName", "ProductName"):
-                            sub = "\\StringFileInfo\\%04x%04x\\%s" % (lang, cp, field)
-                            p2 = ctypes.c_void_p()
-                            l2 = ctypes.c_uint()
-                            if (ver.VerQueryValueW(buf, sub, ctypes.byref(p2),
-                                                   ctypes.byref(l2)) and l2.value):
-                                txt = (ctypes.wstring_at(p2, l2.value) or "").strip()
-                                if txt:
-                                    val = txt
-                                    break
-        except Exception:
-            val = ""
-    _PUB_CACHE[key] = val
-    return val
 
 
-_SVC_REG_CACHE = {"t": 0.0, "rows": []}
-_SVC_REG_LOCK = threading.Lock()
 
 
-def services_registry():
-    """只读注册表枚举 Win32 服务（比 CIM 快一个数量级），供「定位服务」用。
-
-    除了名称/显示名/镜像路径，还带上启动类型、登录身份、描述与依赖列表
-    —— 这些正好够「服务详情」弹窗用，不用再去起 CIM 查询。
-    """
-    with _SVC_REG_LOCK:
-        if _SVC_REG_CACHE["rows"] and time.time() - _SVC_REG_CACHE["t"] < 60:
-            return _SVC_REG_CACHE["rows"]
-    rows = []
-    if winreg is not None:
-        try:
-            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
-                                r"SYSTEM\CurrentControlSet\Services") as root:
-                n = winreg.QueryInfoKey(root)[0]
-                for i in range(n):
-                    try:
-                        nm = winreg.EnumKey(root, i)
-                    except OSError:
-                        continue
-                    try:
-                        with winreg.OpenKey(root, nm) as k:
-                            def _g(v, _k=k):
-                                try:
-                                    return winreg.QueryValueEx(_k, v)[0]
-                                except OSError:
-                                    return None
-                            typ = _g("Type")
-                            if typ is None or not (int(typ) & 0x30):
-                                continue        # 只要 Win32 服务（0x10/0x20），跳过内核驱动
-                            dep = _g("DependOnService") or []
-                            if isinstance(dep, str):
-                                dep = [dep]
-                            rows.append({"name": nm,
-                                         "display": str(_g("DisplayName") or ""),
-                                         "desc": str(_g("Description") or ""),
-                                         "img": str(_g("ImagePath") or ""),
-                                         "account": str(_g("ObjectName") or ""),
-                                         "start": int(_g("Start") if _g("Start") is not None else 3),
-                                         "type": int(typ),
-                                         "depend": [str(d) for d in dep]})
-                    except (OSError, ValueError, TypeError):
-                        continue
-        except OSError:
-            rows = []
-    with _SVC_REG_LOCK:
-        _SVC_REG_CACHE["t"] = time.time()
-        _SVC_REG_CACHE["rows"] = rows
-    return rows
 
 
-_SVC_START_NAMES = {0: "启动引导", 1: "系统加载", 2: "自动", 3: "手动", 4: "已禁用"}
 
 
-_SHLWAPI = None
 
 
-def resolve_indirect(s):
-    """把 `@文件,-资源号` 形式的**间接字符串**翻成真实文本（翻不了就原样返回）。
-
-    Windows 服务的 DisplayName / Description 大量以这种形式存放，
-    直接显示出来就是 `@%systemroot%\\system32\\spoolsv.exe,-2` 这种看不懂的东西。
-    """
-    if not s or not s.startswith("@"):
-        return s
-    global _SHLWAPI
-    try:
-        if _SHLWAPI is None:
-            d = ctypes.WinDLL("shlwapi", use_last_error=True)
-            d.SHLoadIndirectString.argtypes = [wt.LPCWSTR, wt.LPWSTR, wt.UINT,
-                                               ctypes.c_void_p]
-            d.SHLoadIndirectString.restype = ctypes.c_long
-            _SHLWAPI = d
-        buf = ctypes.create_unicode_buffer(1024)
-        if _SHLWAPI.SHLoadIndirectString(s, buf, 1024, None) == 0 and buf.value.strip():
-            return buf.value.strip()
-    except Exception:
-        pass
-    return s
 
 
-def service_detail(name):
-    """服务的只读详情：注册表信息 + 依赖关系 + 当前运行状态。
-
-    做成自绘弹窗的数据源，替代「打开 services.msc 让用户自己找」。
-    """
-    nm = (name or "").strip()
-    if not nm:
-        return {}
-    row = next((s for s in services_registry()
-                if s["name"].lower() == nm.lower()), None)
-    if row is None:
-        return {}
-    out = dict(row)
-    out["status"] = service_status(row["name"])
-    out["state_text"] = service_state_text(row["name"]) or "无法读取"
-    out["start_text"] = _SVC_START_NAMES.get(int(row.get("start") or 3), "未知")
-    out["type_text"] = "共享进程（svchost）" if (int(row.get("type") or 0) & 0x20) \
-        else "独立进程"
-    low = nm.lower()
-    out["dependents"] = [s["name"] for s in services_registry()
-                         if low in [d.lower() for d in (s.get("depend") or [])]]
-    # DisplayName / Description 多为间接字符串（@文件,-资源号），翻成人话再给界面
-    out["display_text"] = resolve_indirect(out.get("display") or "")
-    out["desc_text"] = resolve_indirect(out.get("desc") or "")
-    return out
 
 
-def find_service_for(name, exe=""):
-    """给一个启动项找它对应的服务名，找不到返回 ""。
-
-    顺序：服务名 / 显示名精确匹配 → 去掉 .exe 再比 → ImagePath 指向同一个可执行文件。
-    最后一条要排除 svchost.exe 这类被几十个服务共享的宿主，否则没有区分度。
-    """
-    nm = (name or "").strip().lower()
-    base = nm[:-4] if nm.endswith(".exe") else nm
-    exe_l = os.path.normcase(exe or "").strip().strip('"')
-    shared_host = os.path.basename(exe_l) in ("svchost.exe", "rundll32.exe", "dllhost.exe")
-    exact, by_exe = [], []
-    for s in services_registry():
-        if nm and nm in (s["name"].lower(), s["display"].lower()):
-            exact.append(s)
-            continue
-        if base and base == s["name"].lower():
-            exact.append(s)
-            continue
-        if exe_l and s.get("img") and not shared_host:
-            raw = os.path.normcase(str(s["img"]).strip().strip('"'))
-            if raw.startswith(exe_l):
-                by_exe.append(s)
-    if exact:
-        return exact[0]["name"]
-    if len(by_exe) == 1:
-        return by_exe[0]["name"]
-    return ""
 
 
-# --------------------------------------------------------------------------
-# 服务当前状态（advapi32 直读，不起任何外部进程）
-# --------------------------------------------------------------------------
-_SC_MANAGER_CONNECT = 0x0001
-_SERVICE_QUERY_STATUS = 0x0004
-_SERVICE_CHANGE_CONFIG = 0x0002
-_SERVICE_NO_CHANGE = 0xFFFFFFFF
-_SVC_STATE_TEXT = {1: "已停止", 2: "正在启动", 3: "正在停止", 4: "运行中",
-                   5: "正在继续", 6: "正在暂停", 7: "已暂停"}
+
+
 _ADVAPI32 = None
 
 
-class _SERVICE_STATUS_PROCESS(ctypes.Structure):
-    _fields_ = [("dwServiceType", wt.DWORD), ("dwCurrentState", wt.DWORD),
-                ("dwControlsAccepted", wt.DWORD), ("dwWin32ExitCode", wt.DWORD),
-                ("dwServiceSpecificExitCode", wt.DWORD), ("dwCheckPoint", wt.DWORD),
-                ("dwWaitHint", wt.DWORD), ("dwProcessId", wt.DWORD),
-                ("dwServiceFlags", wt.DWORD)]
 
 
-def _advapi():
-    """advapi32 句柄：按需初始化一次，签名一次写全。
-
-    凡是传 HANDLE 的调用都必须先把 argtypes/restype 声明清楚 ——
-    不声明时 ctypes 会按 C int 截断 64 位句柄（本项目的血泪教训）。
-    """
-    global _ADVAPI32
-    if _ADVAPI32 is None:
-        d = ctypes.WinDLL("advapi32", use_last_error=True)
-        d.OpenSCManagerW.argtypes = [wt.LPCWSTR, wt.LPCWSTR, wt.DWORD]
-        d.OpenSCManagerW.restype = ctypes.c_void_p
-        d.OpenServiceW.argtypes = [ctypes.c_void_p, wt.LPCWSTR, wt.DWORD]
-        d.OpenServiceW.restype = ctypes.c_void_p
-        d.QueryServiceStatusEx.argtypes = [ctypes.c_void_p, ctypes.c_int,
-                                           ctypes.c_void_p, wt.DWORD,
-                                           ctypes.POINTER(wt.DWORD)]
-        d.QueryServiceStatusEx.restype = wt.BOOL
-        d.CloseServiceHandle.argtypes = [ctypes.c_void_p]
-        d.CloseServiceHandle.restype = wt.BOOL
-        # 改服务启动类型（经 SCM，绕开受保护的服务键 ACL，见 _svc_set_start_scm）
-        d.ChangeServiceConfigW.argtypes = [
-            ctypes.c_void_p, wt.DWORD, wt.DWORD, wt.DWORD,
-            wt.LPCWSTR, wt.LPCWSTR, ctypes.POINTER(wt.DWORD),
-            wt.LPCWSTR, wt.LPCWSTR, wt.LPCWSTR, wt.LPCWSTR]
-        d.ChangeServiceConfigW.restype = wt.BOOL
-        _ADVAPI32 = d
-    return _ADVAPI32
 
 
-def service_state(name):
-    """服务当前状态码（1 停止 / 2 启动中 / 3 停止中 / 4 运行 / 7 暂停），失败 None。"""
-    if not name:
-        return None
-    d = _advapi()
-    hscm = d.OpenSCManagerW(None, None, _SC_MANAGER_CONNECT)
-    if _bad_handle(hscm):
-        return None
-    try:
-        hs = d.OpenServiceW(hscm, str(name), _SERVICE_QUERY_STATUS)
-        if _bad_handle(hs):
-            return None
-        try:
-            buf = _SERVICE_STATUS_PROCESS()
-            need = wt.DWORD()
-            if not d.QueryServiceStatusEx(hs, 0, ctypes.byref(buf),
-                                          ctypes.sizeof(buf), ctypes.byref(need)):
-                return None
-            return int(buf.dwCurrentState)
-        finally:
-            d.CloseServiceHandle(hs)
-    finally:
-        d.CloseServiceHandle(hscm)
 
 
-def service_state_text(name):
-    """服务状态的文字形式（查不到返回空串）。"""
-    st = service_state(name)
-    return _SVC_STATE_TEXT.get(st, "未知") if st is not None else ""
 
 
 def set_regedit_lastkey(hive, sub):
     """把 regedit 的「上次位置」写成目标键，下次启动 regedit 会展开到那里。
-
-    前缀（中文系统「计算机」/ 英文系统「Computer」）从现有值里沿用 —— 硬编码
-    「计算机\\」在英文系统上会定位不到。
     """
     if winreg is None:
         return False
@@ -4312,9 +3066,6 @@ def set_regedit_lastkey(hive, sub):
 
 def system_uses_dark():
     """系统「应用主题」是不是深色（True/False；读不到返回 None）。
-
-    `AppsUseLightTheme` = 0 表示深色。设置页选「跟随系统」时以它为兜底
-    —— Qt 的 colorScheme 在个别环境下拿不到值，注册表总是有的。
     """
     if winreg is None:
         return None
@@ -4328,163 +3079,16 @@ def system_uses_dark():
         return None
 
 
-# --------------------------------------------------------------------------
-# UWP / 商店应用（先列清单、手动勾选，再逐个卸载）
-#
-# 为什么不做一键全删：那会连「商店 / winget
-# 宿主 / 开始菜单宿主 / 运行时框架」一起卸载，删完开始菜单与搜索就废了。
-# 这里改成：列清单 → 手动勾选 → 列出来确认 → 逐个卸载 → 回读复核。
-# --------------------------------------------------------------------------
-# 下面这些包绝对动不得（删了会直接坏掉商店 / 开始菜单 / 搜索 / 运行时）
-UWP_PROTECTED = (
-    "Microsoft.WindowsStore",
-    "Microsoft.DesktopAppInstaller",          # winget 本体
-    "Microsoft.Windows.ShellExperienceHost",
-    "Microsoft.Windows.StartMenuExperienceHost",
-    "Microsoft.Windows.CloudExperienceHost",
-    "Microsoft.Windows.Search",
-    "Microsoft.Windows.Cortana",
-    "MicrosoftWindows.Client",                # Win11 外壳（CBS / WebExperience）
-    "Microsoft.AAD.BrokerPlugin",
-    "Microsoft.AccountsControl",
-    "Microsoft.UI.Xaml",
-    "Microsoft.VCLibs",
-    "Microsoft.NET.Native",
-    "Microsoft.WindowsAppRuntime",
-    "Microsoft.Services.Store.Engagement",
-    "Microsoft.StorePurchaseApp",
-    "Microsoft.Windows.SecureAssessmentBrowser",
-    "Microsoft.Windows.ParentalControls",
-    "Microsoft.Windows.SecHealthUI",
-    "Microsoft.Win32WebViewHost",
-)
-_UWP_CACHE = {"t": 0.0, "rows": []}
-_UWP_LOCK = threading.Lock()
-_UWP_TTL = 120
 
 
-def _uwp_protected(name):
-    low = (name or "").strip().lower()
-    return any(low == p.lower() or low.startswith(p.lower() + ".")
-               for p in UWP_PROTECTED)
 
 
-def list_uwp_apps(force=False):
-    """列出当前用户的 UWP / 商店应用。
-
-    两次 PowerShell：`Get-StartApps` 拿开始菜单里的友好名称（AppID 形如
-    `<PackageFamilyName>!<AppId>`，正好能对上包），`Get-AppxPackage` 拿包清单。
-    结果缓存 120 秒 —— 界面上还有搜索与筛选，不必每次重查。
-    """
-    with _UWP_LOCK:
-        if not force and _UWP_CACHE["rows"] and time.time() - _UWP_CACHE["t"] < _UWP_TTL:
-            return _UWP_CACHE["rows"]
-    friendly = {}
-    try:
-        _rc, out = ps("Get-StartApps | ForEach-Object { '{0}|||{1}' -f $_.Name,$_.AppID }",
-                      timeout=90)
-        for line in (out or "").splitlines():
-            parts = line.strip().split("|||")
-            if len(parts) >= 2 and "!" in parts[1]:
-                fam = parts[1].split("!", 1)[0].strip()
-                if fam and fam not in friendly:
-                    friendly[fam] = parts[0].strip()
-    except Exception:
-        pass
-    script = ("Get-AppxPackage | ForEach-Object { "
-              "'{0}|||{1}|||{2}|||{3}|||{4}|||{5}|||{6}|||{7}' -f "
-              "$_.Name,$_.PackageFullName,$_.PackageFamilyName,$_.Version,$_.Publisher,"
-              "$_.InstallLocation,[int]($_.IsFramework -eq $true),"
-              "[int]($_.NonRemovable -eq $true) }")
-    rc, out = ps(script, timeout=180)
-    rows = []
-    for line in (out or "").splitlines():
-        p = [x.strip() for x in line.strip().split("|||")]
-        if len(p) < 8 or not p[0]:
-            continue
-        pub = p[4]
-        rows.append({
-            "name": p[0], "full": p[1], "family": p[2], "version": p[3],
-            "publisher": (pub.split(",")[0].replace("CN=", "").strip() or pub),
-            "publisher_raw": pub, "location": p[5],
-            "framework": p[6] == "1", "non_removable": p[7] == "1",
-            "title": friendly.get(p[2]) or p[0],
-            "protected": _uwp_protected(p[0]) or p[7] == "1",
-        })
-    rows.sort(key=lambda x: (x["protected"], x["framework"], x["name"].lower()))
-    with _UWP_LOCK:
-        _UWP_CACHE["t"] = time.time()
-        _UWP_CACHE["rows"] = rows
-    return rows
 
 
-def remove_uwp_apps(items, provisioned=False):
-    """卸载选中的 UWP 应用。
-
-    `items` —— [{'full','family','name','title'}]，`full` 是 PackageFullName。
-    `provisioned` —— 同时从**系统预置镜像**里移除（新建用户不再自动装上），需管理员。
-    结束后会重新枚举一次做**回读复核** —— 只看命令返回码是不够的（本项目的规矩）。
-    """
-    packs = [x for x in (items or []) if x.get("full")]
-    if not packs:
-        return {"ok": False, "msg": "没有选中任何应用", "done": [], "failed": [],
-                "prov_done": [], "prov_failed": [], "still": []}
-    arr = ",".join("'%s'" % str(x["full"]).replace("'", "''") for x in packs)
-    script = ("$pkgs = @(%s); foreach ($p in $pkgs) { try { "
-              "Remove-AppxPackage -Package $p -ErrorAction Stop; "
-              "Write-Output ('OK,' + $p) } catch { "
-              "Write-Output ('FAIL,' + $p + ',' + $_.Exception.Message) } }" % arr)
-    rc, out = ps(script, timeout=900)
-    done, failed = [], []
-    for line in (out or "").splitlines():
-        parts = line.strip().split(",", 2)
-        if len(parts) < 2:
-            continue
-        if parts[0] == "OK":
-            done.append(parts[1])
-        elif parts[0] == "FAIL":
-            failed.append({"package": parts[1],
-                           "err": (parts[2] if len(parts) > 2 else "").strip()[:200]})
-
-    prov_done, prov_failed = [], []
-    if provisioned:
-        fams = [x["family"] for x in packs if x.get("family")]
-        if fams:
-            arr2 = ",".join("'%s'" % str(f).replace("'", "''") for f in fams)
-            script2 = ("$names = @(%s); foreach ($n in $names) { try { "
-                       "Remove-AppxProvisionedPackage -Online -PackageName $n "
-                       "-ErrorAction Stop | Out-Null; Write-Output ('OK,' + $n) } catch { "
-                       "Write-Output ('FAIL,' + $n + ',' + $_.Exception.Message) } }" % arr2)
-            _rc2, out2 = ps(script2, timeout=900)
-            for line in (out2 or "").splitlines():
-                parts = line.strip().split(",", 2)
-                if len(parts) < 2:
-                    continue
-                if parts[0] == "OK":
-                    prov_done.append(parts[1])
-                elif parts[0] == "FAIL":
-                    prov_failed.append({"package": parts[1],
-                                        "err": (parts[2] if len(parts) > 2 else "").strip()[:200]})
-
-    left = {r["full"] for r in list_uwp_apps(force=True)}
-    still = [x["full"] for x in packs if x["full"] in left]
-    msg = "已卸载 %d 个应用" % len(done)
-    if prov_done:
-        msg += "，并从系统预置中移除 %d 个" % len(prov_done)
-    if failed:
-        msg += "；%d 个失败" % len(failed)
-    if still:
-        msg = "未全部完成：成功 %d 个，仍有 %d 个留在系统里" % (len(done), len(still))
-    return {"ok": not still, "done": done, "failed": failed, "prov_done": prov_done,
-            "prov_failed": prov_failed, "still": still, "msg": msg}
 
 
 def reinstall_store_apps():
     """重装（重新注册）全部商店应用。
-
-    给「应用打不开 / 开始菜单点不动 / 图标全丢」这类损坏当修复手段：对每个
-    Appx 包用 Add-AppxPackage -Register 重注册（不重新下载，只是重建注册）。
-    几十秒到几分钟；框架包与受保护包失败属正常，按计数如实返回。
     """
     script = ("$ErrorActionPreference='SilentlyContinue';"
               "$ok=0;$fail=0;"
@@ -4505,315 +3109,28 @@ def reinstall_store_apps():
                    % (ok_n, ("，%d 个失败（框架/受保护包属正常）" % fail_n) if fail_n else "")}
 
 
-def service_status(name):
-    """查一个服务当前是不是在运行（True/False/None）。
-
-    早期版本想用 `sc query`，但那要起一个外部进程（还被部分安全策略拦），
-    而且解析命令行输出本身就脆。这里直接用 advapi32：
-    `OpenSCManager` → `OpenService` → `QueryServiceStatusEx`，几毫秒、无副作用。
-    """
-    st = service_state(name)
-    return None if st is None else (st == 4)
 
 
-def list_startup():
-    """列出全部开机启动项（含已被禁用的）。
-
-    相比旧版多了三项信息：
-      * enabled   —— 从 StartupApproved 读出的真实状态，禁用项不再"消失"
-      * publisher —— 可执行文件的公司名（任务管理器里的「发布者」）
-      * service   —— 能对应上的服务名，供右键「定位到服务」用
-    """
-    items = []
-    if winreg is None:
-        return items
-    for hive, sub in STARTUP_LOCATIONS:
-        root = winreg.HKEY_LOCAL_MACHINE if hive == "HKLM" else winreg.HKEY_CURRENT_USER
-        kind = _APPR_KIND.get(sub)
-        runonce = sub.lower().endswith("runonce")
-        try:
-            with winreg.OpenKey(root, sub, 0, winreg.KEY_READ) as k:
-                n = winreg.QueryInfoKey(k)[1]
-                for i in range(n):
-                    try:
-                        nm, val, _ = winreg.EnumValue(k, i)
-                    except OSError:
-                        continue
-                    exe = _exe_from_path(val)
-                    state = None if runonce else _approved_state(kind, nm)
-                    items.append({"hive": hive, "path": sub, "name": nm,
-                                  "cmd": val, "exe": exe,
-                                  "kind": "runonce" if runonce else kind,
-                                  "enabled": True if state is None else state,
-                                  "managed": not runonce, "folder": False,
-                                  "publisher": file_publisher(exe),
-                                  "service": find_service_for(nm, exe)})
-        except FileNotFoundError:
-            continue
-    folders = [
-        (os.path.join(os.environ.get("APPDATA", ""),
-                      r"Microsoft\Windows\Start Menu\Programs\Startup"), "HKCU"),
-        (os.path.join(os.environ.get("PROGRAMDATA", ""),
-                      r"Microsoft\Windows\Start Menu\Programs\Startup"), "HKLM"),
-    ]
-    for fd, fhive in folders:
-        if not os.path.isdir(fd):
-            continue
-        for f in os.listdir(fd):
-            full = os.path.join(fd, f)
-            state = _approved_state("folder", f)
-            items.append({"hive": fhive, "path": fd, "name": f,
-                          "cmd": full, "exe": full if os.path.isfile(full) else "",
-                          "kind": "folder", "managed": True, "folder": True,
-                          "enabled": True if state is None else state,
-                          "publisher": file_publisher(full),
-                          "service": find_service_for(os.path.splitext(f)[0], full)})
-    return items
 
 
-def list_services():
-    """Single CIM query — much faster than one Get-CimInstance per service."""
-    rc, out = ps("Get-CimInstance Win32_Service | ForEach-Object { "
-                 "'{0}|||{1}|||{2}|||{3}|||{4}' -f $_.Name,$_.DisplayName,$_.State,"
-                 "$_.StartMode,$_.PathName }",
-                 timeout=120)
-    res = []
-    for line in out.splitlines():
-        p = line.strip().split("|||")
-        if len(p) >= 4 and p[0]:
-            res.append({"name": p[0], "display": p[1], "status": p[2],
-                        "start": {"Auto": "自动", "Manual": "手动",
-                                  "Disabled": "禁用"}.get(p[3], p[3]),
-                        "exe": (p[4].strip() if len(p) > 4 else "")})
-    res.sort(key=lambda x: (x["start"] != "禁用", x["name"].lower()))
-    return res
 
 
-def _svc_start_value(name):
-    """读服务的启动类型（注册表 Start：2=自动 3=手动 4=禁用），读不到 None。"""
-    if winreg is None or not name:
-        return None
-    try:
-        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
-                            r"SYSTEM\CurrentControlSet\Services\%s" % name, 0,
-                            winreg.KEY_READ) as k:
-            return int(winreg.QueryValueEx(k, "Start")[0])
-    except (OSError, ValueError, TypeError):
-        return None
 
 
-# 禁用后**立刻**会让系统不可用的核心服务（RPC / DCOM / 会话管理 / 电源 / 即插即用 /
-# 事件日志 / WMI）。批量禁用时最怕误伤这一类 —— 一旦被禁，桌面会起不来，
-# 而这个工具本身也依赖 WMI 和事件日志，等于把自己也关掉了。
-CRITICAL_SERVICES = frozenset({
-    "rpcss", "dcomlaunch", "rpceptmapper", "lsm", "power", "plugplay",
-    "brokerinfrastructure", "systemeventsbroker", "eventlog", "winmgmt",
-    "schedule", "themes", "samss", "nsi", "profsvc",
-})
 
 
-def set_service(name, action):
-    """启停服务 / 改启动类型。
-
-    执行后**读回复核**：启动类型看注册表 `Start`、启停看当前运行状态。
-    只看 `sc` 的返回码是不够的 —— 被组策略接管、服务不存在、权限不足时
-    都可能返回 0 却没真的变（界面上就成了"点了没用还说成功"）。
-    """
-    if action == "stop":
-        rc, o = run(["sc", "stop", name])
-        got = service_state(name)
-        ok = rc == 0 and got in (None, 1, 3)      # 1=已停止 3=正在停止
-        note = "已停止" if ok else "命令返回成功，但服务仍在运行"
-    elif action == "start":
-        rc, o = run(["sc", "start", name])
-        got = service_state(name)
-        ok = rc == 0 and got in (None, 2, 4)      # 2=正在启动 4=运行中
-        note = "已启动" if ok else "命令返回成功，但服务仍未运行"
-    else:
-        cfg = {"disable": (4, "disabled", "已禁用"),
-               "auto": (2, "auto", "已改为自动"),
-               "manual": (3, "demand", "已改为手动")}.get(action)
-        if cfg is None:
-            return False, "unknown action"
-        want_start, sc_arg, note = cfg
-        rc, o = run(["sc", "config", name, "start=", sc_arg])
-        got = _svc_start_value(name)
-        ok = rc == 0 and got in (None, want_start)
-        if rc == 0 and got is not None and got != want_start:
-            note = "命令返回成功，但启动类型没变（可能被组策略接管）"
-    if ok:
-        # 只记「禁用」这一类持久状态：stop/start 是临时动作，改回自动/手动就是不禁了
-        if action == "disable":
-            disabled_record_add("service", name=name)
-        elif action in ("auto", "manual"):
-            disabled_record_del("service", name=name)
-        return True, note
-    return False, (note + "；" + (o or "").strip()[:160]).strip("；")
 
 
-def list_tasks():
-    """计划任务（任务计划程序）：名称 / 路径 / 状态 / 执行程序（供显示图标）。"""
-    rc, out = ps("Get-ScheduledTask | ForEach-Object { "
-                 "$a=$_.Actions|Select-Object -First 1;"
-                 "'{0}|||{1}|||{2}|||{3}' -f $_.TaskName,$_.TaskPath,$_.State,"
-                 "$(if($a){[string]$a.Execute}else{''}) }",
-                 timeout=120)
-    state_cn = {"Ready": "就绪", "Running": "运行中", "Disabled": "已禁用",
-                "Queued": "排队中", "Unknown": "未知"}
-    res = []
-    for line in (out or "").splitlines():
-        p = line.strip().split("|||")
-        if len(p) >= 3 and p[0]:
-            res.append({"name": p[0], "path": p[1] or "\\",
-                        "state": state_cn.get(p[2], p[2] or "未知"),
-                        "exe": (p[3].strip() if len(p) > 3 else "")})
-    # 已禁用的排后面，其余按名称排
-    res.sort(key=lambda x: (x["state"] == "已禁用", x["name"].lower()))
-    return res
 
 
-def set_task(full_name, enable):
-    """启用 / 禁用计划任务。full_name 形如 \\Microsoft\\Windows\\...\\任务名。
-
-    ⚠️ 原来走 `schtasks /change`，**同样被安全策略拦**（rc 恒 2）——
-    界面却只看 `rc == 0`，于是会弹「已禁用」而实际什么都没做
-    （与「已修好但 reg.exe 被拦」同一类错误）。
-    改走 `Enable-/Disable-ScheduledTask`，并**回读复核**。
-    """
-    path, tname = _task_split(full_name)
-    if not tname:
-        return False, "任务名无效"
-    verb = "Enable" if enable else "Disable"
-    st, why = _rp_run(
-        "$ErrorActionPreference='Stop';"
-        "try {"
-        "  %s-ScheduledTask -TaskName '%s' -TaskPath '%s' -ErrorAction Stop | "
-        "Out-Null; '%s'"
-        "} catch { '%s' + $_.Exception.Message }"
-        % (verb, tname.replace("'", "''"), path.replace("'", "''"),
-           _SRP_OK, _SRP_ERR))
-    if st != "ok":
-        return False, (why or "%s 失败（需要管理员权限）" % verb)
-    # 回读：只信「读回来的状态」，不信「命令返回成功」
-    path2, tname2 = _task_split(full_name)
-    rc, out = ps("Get-ScheduledTask -TaskName '%s' -TaskPath '%s' "
-                 "-ErrorAction SilentlyContinue | ForEach-Object { $_.State }"
-                 % (tname2.replace("'", "''"), path2.replace("'", "''")),
-                 timeout=90)
-    state = (out or "").strip().splitlines()
-    state = state[0].strip() if state else ""
-    if enable and state.lower() == "disabled":
-        return False, "命令已执行，但回读仍是「已禁用」（状态：%s）" % (state or "?")
-    if not enable and state.lower() not in ("disabled", ""):
-        return False, "命令已执行，但回读状态是「%s」，未变成已禁用" % (state or "?")
-    # 记一笔（Defender 自己那 4 个任务除外 —— 它们由 Defender 的快照逻辑管）
-    if any(str(full_name).startswith(p) for p in _REC_SKIP_TASKS):
-        pass
-    elif enable:
-        disabled_record_del("task", full=full_name)
-    else:
-        disabled_record_add("task", full=full_name)
-    return True, "已%s" % ("启用" if enable else "禁用")
 
 
-def _svc_start(name):
-    """Return the 'Start' DWORD of a service, or None if not readable."""
-    ex, typ, data = reg_read("HKLM\\SYSTEM\\CurrentControlSet\\Services\\" + name, "Start")
-    if ex and data is not None:
-        try:
-            return int(data)
-        except Exception:
-            return None
-    return None
 
 
-def _svc_set_start_scm(name, start):
-    """经 SCM（`ChangeServiceConfig`）改服务启动类型。返回 (ok, 说明)。
-
-    ⚠️ **为什么还需要这条路**：`SecurityHealthService` 的服务键 ACL 只给
-    `Administrators` **ReadKey**（Owner 是 SYSTEM、没有 Administrators 的写
-    权限），于是 `reg_write(..., "Start", ...)` 连管理员身份也会 Access Denied
-    —— 这就是「全关 Defender 时要先手动处理的那个前置服务」。
-    `ChangeServiceConfig` 让 **SCM 以 SYSTEM 身份**去写，绕开该键的 ACL。
-
-    与「改安全描述符 / 取得所有权」相比，这条路的优点：**不修改任何 ACL**，
-    只在服务本身上改一个启动类型 —— 不会留下更宽松的权限（改 SD 是
-    单向的、容易忘了收回来）。
-    """
-    d = _advapi()
-    hscm = d.OpenSCManagerW(None, None, _SC_MANAGER_CONNECT)
-    if _bad_handle(hscm):
-        return False, "打不开服务控制管理器（需要管理员权限）"
-    try:
-        hs = d.OpenServiceW(hscm, str(name), _SERVICE_CHANGE_CONFIG)
-        if _bad_handle(hs):
-            return False, "打开服务 %s 失败（需要管理员权限）" % name
-        try:
-            if not d.ChangeServiceConfigW(
-                    hs, _SERVICE_NO_CHANGE, int(start), _SERVICE_NO_CHANGE,
-                    None, None, None, None, None, None, None):
-                return False, "改启动类型被拒绝（WinError %s）" \
-                              % ctypes.get_last_error()
-        finally:
-            d.CloseServiceHandle(hs)
-    finally:
-        d.CloseServiceHandle(hscm)
-    return True, "Start=%d（经 SCM）" % int(start)
 
 
-def _svc_set_start(name, start):
-    """写服务 Start 值（0/1/2=自动 3=手动 4=禁用）。返回 (ok, 说明)。
-
-    ⚠️ **不能用 `reg.exe`**：本机安全策略把它放进 Program Blacklist
-    （`run(["reg", "add", ...])` 直接返回 rc=-1），而旧代码只看 rc==0
-    就当写成功 → 界面报「已暂停更新」而一个字节都没写进去。
-
-    两条写入路径，**都回读复核**：
-      ① `winreg` 直写服务键（最快，覆盖绝大多数服务）
-      ② ① 报权限错误时退回 `advapi32!ChangeServiceConfig` —— 有些服务键的
-         ACL 不给 Administrators 写权限（`SecurityHealthService` 就是），
-         只有经 SCM 才改得动。见 `_svc_set_start_scm`。
-    """
-    via_scm = False
-    try:
-        reg_write("HKLM\\SYSTEM\\CurrentControlSet\\Services\\" + name,
-                  "Start", "REG_DWORD", int(start))
-    except PermissionError:
-        ok, why = _svc_set_start_scm(name, int(start))
-        if not ok:
-            return False, why + "；winreg 直写也被拒（需要管理员权限）"
-        via_scm = True
-    except OSError as e:
-        return False, "写入失败：%s" % str(e)[:50]
-    got = _svc_start(name)
-    if got is None:
-        return False, "写入后读不回 Start 值（读取失败）"
-    if got != int(start):
-        return False, "写入未生效（读回 %s，期望 %s）" % (got, start)
-    return True, "Start=%d%s" % (int(start), "（经 SCM）" if via_scm else "")
 
 
-# (服务名, 恢复「更新」时应写回的默认值)
-# ⚠️ 2026-10-08 起：「暂停更新」**不再碰这三个服务**（只写 Pause*EndTime）。
-#    下面这套默认值只在「恢复更新」时用 —— 那是为了收拾旧版本 / 第三方工具
-#    可能留下的禁用状态，让恢复后真的收得到更新。
-# ⚠️ 两个默认值都踩过坑：
-#   · wuauserv 的出厂默认是 **3（手动 / 触发器启动）**，不是 2（自动）——
-#     Win10 1709 起它是按需拉起的触发式服务（官方文档与多方资料口径一致：
-#     "Windows Update commonly uses 3 for manual trigger start"）。写成 2 会把
-#     「恢复更新」调成自动启动，与系统默认不一致。
-#   · WaaSMedicSvc 默认也是 3（手动），早先写成 4（禁用）→ 恢复后更新组件修不好。
-_UPDATE_SVCS = (("wuauserv", 3), ("UsoSvc", 2), ("WaaSMedicSvc", 3))
-_UPD_POL_KEY = "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate"
-_UPD_AU_KEY = _UPD_POL_KEY + "\\AU"
-_UPD_UX_KEY = "HKLM\\SOFTWARE\\Microsoft\\WindowsUpdate\\UX\\Settings"
-# 判断「是否仍在暂停」只看这三个**到期时间**
-_PAUSE_END_KEYS = ("PauseUpdatesExpiryTime", "PauseFeatureUpdatesEndTime",
-                   "PauseQualityUpdatesEndTime")
-# 「恢复更新」时要清掉的暂停标记（含 StartTime，留着会让系统认为暂停过）
-_PAUSE_ALL_KEYS = _PAUSE_END_KEYS + ("PauseUpdatesStartTime",
-                                     "PauseFeatureUpdatesStartTime",
-                                     "PauseQualityUpdatesStartTime")
 
 
 def _reg_dword(key, name):
@@ -4832,38 +3149,14 @@ def _reg_str(key, name):
     return "" if (not e or d is None) else str(d).strip()
 
 
-def _parse_iso_utc(s):
-    """'2026-11-07T04:57:21Z' → aware datetime(UTC)；解析失败返回 None。"""
-    s = (s or "").strip()
-    if not s:
-        return None
-    try:
-        import datetime as _dt
-        d = _dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
-        if d.tzinfo is None:
-            d = d.replace(tzinfo=_dt.timezone.utc)
-        return d
-    except (ValueError, TypeError):
-        return None
 
 
 def update_status():
     """Windows 更新是否**真的**能工作 —— 四层判定，不能只看服务。
-
     ⚠️ 只看 wuauserv 的 Start 值是错的（本机实测踩到）：wuauserv=2（看起来完全
     正常），但 `UX\\Settings\\PauseUpdatesExpiryTime = 2026-11-07`（未来时间）
     → 更新被**暂停**，根本收不到任何补丁，而旧实现却报「已开启」，把用户误导了。
 
-    四层（任意一层命中都意味着更新用不了，全部写进 reasons 给 UI 直接显示）：
-      服务层  wuauserv Start=4                    → 服务被禁用
-      策略层  AU\\NoAutoUpdate=1                  → 策略关闭自动更新
-              WindowsUpdate\\DisableWindowsUpdateAccess=1 → 关闭所有更新功能
-      暂停层  PauseXxxExpiryTime/EndTime 在未来   → 更新被暂停
-      接管层  AU\\UseWUServer=1                   → 走企业 WSUS 服务器
-
-    `enabled` 只反映「服务与策略是否放行」（决定按钮该是开还是关）；
-    暂停 / WSUS 属于「功能没被禁、但实际拿不到更新」，用 paused / managed
-    单独返回，让界面能如实提示，又不把开关逻辑搅成多态。
     """
     import datetime as _dt
     start = _svc_start("wuauserv")
@@ -4915,157 +3208,10 @@ def update_status():
     }
 
 
-def set_update(enabled):
-    """一键开 / 关 Windows 更新。返回逐项结果，**每项都回读复核**。
-
-    ## 「关闭」= 把更新**暂停到 2099 年**，不碰服务、不写禁止策略
-
-    这是 2026-10-08 改的行为。原来是「禁用三个服务 + 写 NoAutoUpdate=1」，
-    问题很实际：
-      · 禁服务是**不可逆的副作用** —— `WaaSMedicSvc` 被拉起后还能自动改回，
-        而用户根本不知道自己「关闭」过；别的软件（驱动更新器、企业的
-        补丁基线检查）会看到「更新服务不存在」而报错。
-      · 一旦禁了服务，「开启」就必须靠重新写 Start 值 + 重启才能恢复，
-        中间那段时间用户是**裸奔**的（补丁完全收不到，且没有任何提示）。
-      · 写 `NoAutoUpdate=1` 还会被企业策略 / 域环境接管冲突。
-
-    改成「暂停」后：三个服务保持默认（`wuauserv=3` / `UsoSvc=2` /
-    `WaaSMedicSvc=3`），只往 `UX\\Settings` 写三个 Pause*EndTime = 2099 年。
-    这是 Windows 自己「设置 → Windows 更新 → 暂停更新」走的那条路 ——
-    系统完全认可，「暂停更新」按钮会真的显示成暂停到 2099-12-31。
-    要恢复只要清掉这几个值，**不需要重启**。
-
-    ## 「开启」= 清掉暂停标记，并把可能残留的旧式禁用改回来
-
-    「开启」这一侧**必须**同时做两件事，否则用户点了没反应：
-      ① 清暂停标记（`PauseXxxEndTime` / `StartTime`）
-      ② **恢复服务 Start 值 + 删 NoAutoUpdate** —— 因为本工具的旧版本
-         （以及用户手改 / 第三方工具）可能已经禁用了服务或写了策略。
-         只清暂停的话，服务还禁着，用户会以为「点了开启还是收不到更新」。
-
-    ⚠️ 写入前先记下原值（`_UPD_BACKUP`）：用户点「开启」后仍然可以自己
-    点「关闭」回到 2099，不需要恢复历史原值 —— 但把原值留一份在日志里，
-    出问题时能查。
-    """
-    results = []
-    # ⚠️ 显式转 bool：本函数是按真值分支的（`if not enabled` → 暂停），
-    # 而 `None` / `0` / `""` 都是假值 → **会静默走到「暂停」那一支**。
-    # 调用方万一传了个 None（比如从某个没取到值的配置里读出来），
-    # 用户的更新就被悄悄暂停到 2099 了 —— 这种「参数没传对就改了系统状态」
-    # 是最不该有的。转一下至少让意图明确。
-    enabled = bool(enabled)
-    # ---------- 关闭：暂停到 2099，不动服务 ----------
-    if not enabled:
-        import datetime as _dt
-        end = _dt.datetime(2099, 12, 31, 23, 59, 59,
-                           tzinfo=_dt.timezone.utc)
-        # Windows 写的是 ISO8601 UTC（带 Z），Start/End 都要
-        s_val = "2026-01-01T00:00:00Z"
-        e_val = end.strftime("%Y-%m-%dT%H:%M:%SZ")
-        for k in _PAUSE_END_KEYS:
-            try:
-                reg_write(_UPD_UX_KEY, k, "REG_SZ", e_val)
-                back = _reg_str(_UPD_UX_KEY, k)
-                results.append({"name": k, "want": "暂停到 2099-12-31",
-                                "ok": back == e_val,
-                                "note": "已写入并回读一致" if back == e_val
-                                        else "写入后回读=%r" % (back or "（空）")[:40]})
-            except OSError as e:
-                results.append({"name": k, "ok": False,
-                                "note": str(e)[:60]})
-        # StartTime 也写上：系统据此判断「处于暂停中」，只写 EndTime
-        # 在部分版本上会被当成过期而自动恢复更新。
-        try:
-            reg_write(_UPD_UX_KEY, "PauseUpdatesStartTime", "REG_SZ", s_val)
-            results.append({"name": "PauseUpdatesStartTime",
-                            "want": s_val, "ok": True, "note": "已写入"})
-        except OSError as e:
-            results.append({"name": "PauseUpdatesStartTime", "ok": False,
-                            "note": str(e)[:60]})
-        # 回读复核：让 UI 能确认「现在真的是暂停状态」
-        st = update_status()
-        results.append({
-            "name": "复核", "want": "paused=True",
-            "ok": bool(st.get("paused")),
-            "note": ("已暂停到 %s，服务保持默认（未禁用）" % st.get("paused_until")
-                     or "写入后仍读不到暂停标记")
-                if st.get("paused") else
-                ("写入后仍读不到暂停标记：%s" % "；".join(st.get("reasons") or [])[:60])})
-        return results
-
-    # ---------- 开启：清暂停 + 恢复服务与策略 ----------
-    for name, auto in _UPDATE_SVCS:
-        ok, note = _svc_set_start(name, auto)
-        results.append({"name": name, "want": auto, "ok": ok, "note": note})
-    try:
-        reg_delete(_UPD_AU_KEY, "NoAutoUpdate")
-        results.append({"name": "策略键 NoAutoUpdate", "want": "删除",
-                        "ok": True, "note": "已删除"})
-    except OSError as e:
-        results.append({"name": "策略键 NoAutoUpdate", "ok": False,
-                        "note": str(e)[:50]})
-    cleared, failed = [], []
-    for k in _PAUSE_ALL_KEYS:
-        try:
-            reg_delete(_UPD_UX_KEY, k)
-            if _reg_str(_UPD_UX_KEY, k):
-                failed.append(k)
-            else:
-                cleared.append(k)
-        except OSError as e:
-            failed.append("%s(%s)" % (k, str(e)[:24]))
-    if cleared or failed:
-        results.append({
-            "name": "更新暂停标记", "want": "清除",
-            "ok": not failed,
-            "note": ("已清除 %d 项（暂停已解除）" % len(cleared)) if not failed
-                    else "未清掉：%s" % ", ".join(failed[:3])})
-    return results
 
 
 
-# Defender 相关常量
-_DEF_POL = "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows Defender"
-_DEF_RT_KEY = _DEF_POL + "\\Real-Time Protection"
-# 「实时监控」开关的**策略**键（= 组策略「关闭实时保护」那一项）。
-# ⚠️ 别用 `DisableAntiSpyware`：微软自 2020 起在客户端 SKU 上**已忽略**它，
-#    写了也不生效（只对 Server 有效）。本工具早期版本就是写它，
-#    等于「界面报已关闭、实际 Defender 照跑」。
-_DEF_RT_VALUE = "DisableRealtimeMonitoring"
-# (服务名, 恢复「开启」时应写回的默认值)
-_DEF_SVCS = (("WinDefend", 2), ("WdNisSvc", 3), ("SecurityHealthService", 2))
 
-# ---- Defender **全关闭**要动的完整清单（用户要求「全关闭」） ----
-# 默认 Start 值来自官方/多方一致的口径（Boot/Auto/Manual），已交叉核对：
-#   Sense=3  WdBoot=0  WdFilter=0  WdNisDrv=3  WdNisSvc=3  WinDefend=2
-# 另外两项是断开「自动修复」链必需的：
-#   SecurityHealthService（Windows 安全中心 UI，键 ACL 对管理员只读）
-#   WaaSMedicSvc（更新医疗，会把改动**悄悄改回来** —— 与 wuauserv 那次同理）
-# ⚠️ WdBoot / WdFilter 默认是 **0（Boot 启动）**，不是 3 —— 恢复时写错会让
-#    Defender 的启动期驱动不加载。所以恢复优先用「关之前抓的快照」。
-_DEF_COMPONENTS = (
-    ("WinDefend", "服务", 2, "反病毒主服务（PPL 保护，运行中停不了）"),
-    ("WdNisSvc", "服务", 3, "网络检查服务"),
-    ("WdNisDrv", "驱动", 3, "网络检查驱动"),
-    ("WdFilter", "驱动", 0, "实时防护的过滤驱动（Boot 启动）"),
-    ("WdBoot", "驱动", 0, "启动期扫描驱动（Boot 启动）"),
-    ("Sense", "服务", 3, "高级威胁防护 / EDR"),
-    ("SecurityHealthService", "服务", 2, "Windows 安全中心（**键 ACL 只给管理员只读**）"),
-    ("WaaSMedicSvc", "服务", 3, "更新医疗（不禁它会**把改动改回去**）"),
-)
-# ⚠️ 这些组件**会被 Windows 自己改回来**，不是本工具没写成：
-#    WaaSMedicSvc（更新医疗）会定期把 Start 恢复成手动 —— 与 wuauserv 同理。
-#    判定「Defender 是否已实际关闭」时必须把它排除在外，否则用户永远看到
-#    「8 个里还差 1 个」，以为工具点了没用（用户 2026-10-12 就是这么反馈的）。
-_DEF_SELF_HEAL = ("WaaSMedicSvc",)
-_DEF_TASKS = (
-    r"\Microsoft\Windows\Windows Defender\Windows Defender Cache Maintenance",
-    r"\Microsoft\Windows\Windows Defender\Windows Defender Cleanup",
-    r"\Microsoft\Windows\Windows Defender\Windows Defender Scheduled Scan",
-    r"\Microsoft\Windows\Windows Defender\Windows Defender Verification",
-)
-_DEF_MAIN_KEY = "HKLM\\SOFTWARE\\Microsoft\\Windows Defender"
-_DEF_SNAP = os.path.join(DATA, "defender_orig.json")
 
 
 def defender_prereq_text():
@@ -5088,39 +3234,12 @@ def defender_prereq_text():
             "若改不动或重启后复活，需进**安全模式**再执行一次。")
 
 
-def _mp_run(script, timeout=120):
-    """跑一段 Defender 脚本，返回 `(成功?, 输出文本 或 失败原因)`。
-
-    ⚠️ **不能直接用 `_rp_run`** —— 它只回「状态」把输出丢掉了，
-    而 `Get-MpComputerStatus` 的**值**才是我们要的。所以这里自己解析：
-    逐行找哨兵，非哨兵行即输出（哨兵行本身要剔除，否则会混进数据里）。
-
-    哨兵仍用 `_SRP_OK` / `_SRP_ERR` 互斥（同 `_rp_run` 的教训：
-    PowerShell 出错时退出码仍是 0，不能只看 rc）。
-    """
-    rc, out = ps("$ErrorActionPreference='Stop';"
-                 "try { %s; '%s' } catch { '%s' + $_.Exception.Message }"
-                 % (script, _SRP_OK, _SRP_ERR), timeout=timeout)
-    lines = (out or "").splitlines()
-    if not any(x.strip() == _SRP_OK for x in lines):
-        for x in lines:
-            if x.strip().startswith(_SRP_ERR):
-                return False, _rp_zh(x.strip()[len(_SRP_ERR):].strip())[:180]
-        return False, _rp_first_error(out) or "PowerShell 没有返回结果"
-    data = [x for x in lines
-            if x.strip() != _SRP_OK and not x.strip().startswith(_SRP_ERR)]
-    return True, "\n".join(data).strip()
 
 
-def _mp_ok(script):
-    """只关心成功与否时用它（如 `Set-MpPreference`）。"""
-    ok, _why = _mp_run(script)
-    return ok, _why
 
 
 # Windows 安全中心「病毒和威胁防护 **设置**」的 URI —— 实时保护与篡改防护的
 # 开关就在那一页。3 个独立来源口径一致（winhelponline / positioniseverything /
-# pupuweb）：`windowsdefender://threatsettings`（`//threat` 只是仪表板那一页）。
 DEFENDER_SETTINGS_URI = "windowsdefender://threatsettings"
 # 兜底：走「设置」App 的 Windows 安全中心入口（要多点一下，但总能到）
 DEFENDER_SETTINGS_FALLBACK = "ms-settings:windowsdefender"
@@ -5164,6 +3283,8 @@ def defender_status():
         "'{0}|{1}|{2}' -f $s.RealTimeProtectionEnabled,"
         "$s.AntivirusEnabled,$s.IsTamperProtected")
     start = _svc_start("WinDefend")
+    # WD 服务当前是否运行中（SERVICE_RUNNING）；查不到为 None（三态，别退化成默认）
+    wd_running = svc_running("WinDefend")
     # 全关闭进度：逐个读 Start，4 = 已禁用
     starts = {n: _svc_start(n) for n, _k, _d, _x in _DEF_COMPONENTS}
     disabled = [n for n, v in starts.items() if v == 4]
@@ -5173,7 +3294,7 @@ def defender_status():
     #    以为工具没生效。这里分开算，并给出「是否已实际关闭」的结论字段。
     self_heal = [n for n in remaining if n in _DEF_SELF_HEAL]
     sticky = [n for n in remaining if n not in _DEF_SELF_HEAL]
-    base = {"start": start, "svc_starts": starts,
+    base = {"start": start, "wd_running": wd_running, "svc_starts": starts,
             "disabled": disabled, "remaining": remaining,
             "self_heal": self_heal, "sticky_remaining": sticky,
             "n_disabled": len(disabled), "n_total": len(_DEF_COMPONENTS)}
@@ -5204,366 +3325,37 @@ def defender_status():
     return base
 
 
-def _def_snapshot_save():
-    """把「关之前」的 Start 值存下来 —— 恢复时按它写回，别猜默认值。
-
-    ⚠️ 两个坑：
-      ① 为什么不直接用默认值表：`WdBoot`/`WdFilter` 默认是 **0（Boot 启动）**，
-         不是 3；写错会让 Defender 的启动期驱动不加载。快照才是可靠来源。
-      ② **值为 4（已禁用）的不记**：用户可能在本工具之前就手工关过 Defender
-         （本机就是），那时快照记下的是「已禁用」—— 恢复时写回 4 等于
-         **「点了恢复却什么都没恢复」而且是静默的**。不记 4，恢复就会退回
-         默认值表（并在界面上说明「是按默认值恢复的」）。
-    **只在还没有快照时写**：反复点「关闭」不能把禁用后的值当原始值存进去。
-    """
-    if os.path.exists(_DEF_SNAP):
-        return False, 0
-    kept, skipped = {}, []
-    for n, _k, _d, _x in _DEF_COMPONENTS:
-        v = _svc_start(n)
-        if v is None:
-            continue
-        if int(v) == 4:
-            skipped.append(n)      # 已经是禁用的，不作为「原值」
-        else:
-            kept[n] = int(v)
-    try:
-        os.makedirs(DATA, exist_ok=True)
-        with open(_DEF_SNAP, "w", encoding="utf-8") as f:
-            json.dump({"svcs": kept, "skipped_disabled": skipped,
-                       "ts": time.strftime("%Y-%m-%d %H:%M:%S")},
-                      f, ensure_ascii=False, indent=2)
-        return True, len(skipped)
-    except OSError:
-        return False, 0
-
-
-def _def_snapshot_restore_values():
-    """读快照；没有/损坏就退回默认值表（并让调用方注明是猜的）。
-
-    返回 `(名→Start, 是否是猜的, 说明)`。**值为 4 的一律不采用**（见
-    `_def_snapshot_save` 的第 ② 条），避免「恢复」把禁用值写回去。
-    """
-    svcs, note = {}, ""
-    try:
-        with open(_DEF_SNAP, encoding="utf-8") as f:
-            d = json.load(f) or {}
-        svcs = d.get("svcs") or {}
-        skipped = d.get("skipped_disabled") or []
-        if skipped:
-            note = ("快照里 %d 个组件当时已是禁用状态（你之前手工关过），"
-                    "这些按 Windows 默认值恢复" % len(skipped))
-    except (OSError, ValueError):
-        svcs, note = {}, "没有找到关闭前的快照"
-    out, guessed = {}, not svcs
-    for n, _k, dflt, _x in _DEF_COMPONENTS:
-        v = svcs.get(n)
-        if v is None or int(v) == 4:
-            out[n] = dflt
-            guessed = True
-        else:
-            out[n] = int(v)
-    return out, guessed, note
-
-
-def set_defender(enabled, progress=None):
-    """一键**全开 / 全关** Microsoft Defender。返回逐项结果，**每项都回读复核**。
-
-    `progress`（可选回调，签名 `progress(str)`）用于**上报进度**：
-    全关闭要写 8 个服务/驱动 + 4 个策略键 + 4 个计划任务，逐个回读复核要好几秒 ——
-    不报进度用户会以为「点了没反应」。它**只上报、绝不影响流程**，
-    回调抛异常也被吞掉（进度是附加品，不能让它影响主流程）。
-    ⚠️ 回调在**后台线程**里执行，实现方不得直接碰 Qt 控件。
-
-    ## 「关闭」= 全关闭（用户 2026-10-09 明确要求）
-
-    之前一版只关「实时保护」不动服务；用户要求改回**全关闭**，并要工具把
-    「需要动哪些必要服务」说清楚（他早先手工关过，已记不得是哪几个了）。
-    完整清单见 `_DEF_COMPONENTS` / `defender_prereq_text()`：
-
-      · 8 个服务/驱动 → Start=4（含 **SecurityHealthService**、**WaaSMedicSvc**）
-      · 策略键 `DisableAntiSpyware=1` + `Real-Time Protection\\DisableRealtimeMonitoring=1`
-      · `HKLM\\SOFTWARE\\Microsoft\\Windows Defender\\DisableAntiSpyware=1`
-      · 4 个 Windows Defender 计划任务 → 禁用
-
-    两个「前置」必须一起处理，否则关不干净：
-      ① **SecurityHealthService**：服务键 ACL 只给管理员 ReadKey，
-         直接写注册表会被拒 → 本工具经 **SCM（ChangeServiceConfig）** 写。
-      ② **WaaSMedicSvc**：不禁它，Windows 会把前面的改动**悄悄改回来**。
-
-    ⚠️ **普通模式下 WinDefend 是 PPL 进程、自我保护会拦写入，且改完必须
-       重启才生效**。这里如实返回「需重启」；若写入被拒，界面会提示进安全模式。
-
-    ## 「开启」= 全部还原
-
-    优先按**关闭前抓的快照**写回 Start（`data/defender_orig.json`）；
-    没有快照时退回默认值表，并**在结果里注明是猜的** ——
-    `WdBoot`/`WdFilter` 的 Boot 启动值写错会让启动期驱动不加载，不能含糊。
-    同时删策略键、清 `ServiceStartStates`、重新启用 4 个计划任务。
-    """
-    enabled = bool(enabled)
-    results = []
-    tamper = (defender_status() or {}).get("tamper")
-
-    def _pg(fmt, *a):
-        """上报一条进度（可选）。任何异常都不许打断主流程。"""
-        if progress is None:
-            return
-        try:
-            progress(fmt % a if a else fmt)
-        except Exception:
-            pass
-
-    if not enabled:
-        # ---------- 全关闭 ----------
-        # ① 先存快照（只在首次），别把「已禁用的值」当原始值
-        _pg("保存关闭前的原值快照…")
-        saved, n_skip = _def_snapshot_save()
-        if saved:
-            results.append({
-                "name": "原值快照", "want": "保存", "ok": True,
-                "note": "已记录关闭前的 Start 值，恢复时按它写回"
-                        + ("（其中 %d 个当时已是禁用状态，恢复时按默认值处理）"
-                           % n_skip if n_skip else "")})
-
-        # ② 8 个服务/驱动全设 4
-        _nc = len(_DEF_COMPONENTS)
-        for _i, (name, kind, _dflt, _desc) in enumerate(_DEF_COMPONENTS):
-            _pg("禁用服务/驱动 %d/%d：%s（%s）…", _i + 1, _nc, name, kind)
-            ok, note = _svc_set_start(name, 4)
-            results.append({"name": "%s（%s）" % (name, kind), "want": 4,
-                            "ok": ok, "note": note})
-
-        # ③ 策略键 + 反间谍键 + 实时保护策略
-        for _i, (key, val, typ) in enumerate(
-                ((_DEF_POL, "DisableAntiSpyware", "REG_DWORD"),
-                 (_DEF_RT_KEY, _DEF_RT_VALUE, "REG_DWORD"),
-                 (_DEF_MAIN_KEY, "DisableAntiSpyware", "REG_DWORD"),
-                 (_DEF_MAIN_KEY, "DisableAntiVirus", "REG_DWORD"))):
-            label = "%s \\ %s" % (key.rsplit("\\", 1)[-1], val)
-            _pg("写入策略键 %d/4：%s…", _i + 1, label)
-            try:
-                reg_write(key, val, typ, 1)
-                back = _reg_dword(key, val)
-                results.append({"name": label, "want": 1, "ok": back == 1,
-                                "note": "已写入并回读一致" if back == 1
-                                        else "写入后回读=%r" % (back,)})
-            except OSError as e:
-                results.append({"name": label, "ok": False,
-                                "note": str(e)[:60]})
-
-        # ④ 4 个计划任务
-        for _i, t in enumerate(_DEF_TASKS):
-            _pg("禁用计划任务 %d/%d：%s…", _i + 1, len(_DEF_TASKS),
-                t.rsplit("\\", 1)[-1])
-            ok, note = set_task(t, False)
-            results.append({"name": "计划任务 %s" % t.rsplit("\\", 1)[-1],
-                            "want": "禁用", "ok": ok, "note": note})
-
-        # ⑤ 回读复核：8 个组件里还有几个没被禁掉
-        _pg("复核（逐个回读）…")
-        st = defender_status()
-        left = st.get("remaining") or []
-        results.append({
-            "name": "复核", "want": "8 个组件全部禁用",
-            "ok": not left,
-            "note": ("已全部禁用（重启后生效）" if not left
-                     else "仍未禁用：%s。普通模式下 WinDefend 有 PPL 自我保护，"
-                          "请**进安全模式**再执行一次（本页有说明）"
-                          % "、".join(left))})
-    else:
-        # ---------- 全部还原 ----------
-        _pg("读取关闭前记录的原值…")
-        vals, guessed, snap_note = _def_snapshot_restore_values()
-        if guessed:
-            note = ((snap_note + "；" if snap_note else "")
-                    + "下面按 **Windows 默认值**恢复（WdBoot/WdFilter=0 Boot、"
-                      "WinDefend=2、其余=3）；若你之前手工改过，请核对一遍")
-        else:
-            note = snap_note or ("已按关闭前记录的原值恢复（%d 项）" % len(vals))
-        results.append({"name": "原值快照", "want": "读取",
-                        "ok": not guessed, "note": note})
-        _nc2 = len(_DEF_COMPONENTS)
-        for _i, (name, kind, dflt, _desc) in enumerate(_DEF_COMPONENTS):
-            _pg("恢复服务/驱动 %d/%d：%s（%s）…", _i + 1, _nc2, name, kind)
-            want = vals.get(name)
-            want = dflt if want is None else int(want)
-            ok, note = _svc_set_start(name, want)
-            results.append({"name": "%s（%s）" % (name, kind), "want": want,
-                            "ok": ok, "note": note})
-
-        for _i, (key, val) in enumerate(
-                ((_DEF_POL, "DisableAntiSpyware"),
-                 (_DEF_RT_KEY, _DEF_RT_VALUE),
-                 (_DEF_MAIN_KEY, "DisableAntiSpyware"),
-                 (_DEF_MAIN_KEY, "DisableAntiVirus"))):
-            label = "%s \\ %s" % (key.rsplit("\\", 1)[-1], val)
-            _pg("清理策略键 %d/4：%s…", _i + 1, label)
-            try:
-                reg_delete(key, val)
-                left = _reg_dword(key, val)
-                results.append({"name": label, "want": "删除",
-                                "ok": left is None,
-                                "note": "已删除" if left is None
-                                        else "删除后仍读到 %r" % (left,)})
-            except OSError as e:
-                results.append({"name": label, "ok": False,
-                                "note": str(e)[:60]})
-        # 更新侧留下的 ServiceStartStates 会让 Defender 干脆不启动
-        try:
-            reg_delete(_DEF_MAIN_KEY, "ServiceStartStates")
-            results.append({"name": "ServiceStartStates", "want": "删除",
-                            "ok": True, "note": "已删除（留着会让 Defender 不启动）"})
-        except OSError as e:
-            results.append({"name": "ServiceStartStates", "ok": False,
-                            "note": str(e)[:60]})
-
-        for _i, t in enumerate(_DEF_TASKS):
-            _pg("启用计划任务 %d/%d：%s…", _i + 1, len(_DEF_TASKS),
-                t.rsplit("\\", 1)[-1])
-            ok, note = set_task(t, True)
-            results.append({"name": "计划任务 %s" % t.rsplit("\\", 1)[-1],
-                            "want": "启用", "ok": ok, "note": note})
-
-        _pg("复核（读回实时保护状态）…")
-        st = defender_status()
-        results.append({
-            "name": "复核", "want": "实时保护恢复",
-            "ok": bool(st.get("realtime")),
-            "note": ("实时保护已恢复" if st.get("realtime")
-                     else "读回实时保护仍是关闭；**需重启**后才会真正恢复"
-                          + ("；篡改防护开着，可能被改回去" if tamper else ""))})
-
-    # 篡改防护开着时，任何写入都可能被回滚 —— 统一提示（不谎报成功）
-    if tamper and any(not r.get("ok") for r in results):
-        results.append({
-            "name": "篡改防护", "want": "需要先关闭", "ok": False,
-            "note": "**篡改防护正在开启**，Windows 会把改动改回去。"
-                    "请先在「Windows 安全中心 → 病毒和威胁防护 → 管理设置」"
-                    "里关闭篡改防护，再执行一次"})
-    return results
 
 
 
 
-# --------------------------------------------------------------------------
+
+
+
+
 # process / memory
-# --------------------------------------------------------------------------
 def list_processes(limit=200):
     """进程列表：名称 / PID / 内存 / exe / CPU% / GPU%。
 
-    一次 CIM 调用同时取回进程信息与 CPU 占用
-    （`Win32_PerfFormattedData_PerfProc_Process.PercentProcessorTime` 是「占单核百分比」，
-    除以逻辑核数换算成任务管理器口径）；GPU 占用取自 PDH GPU Engine（按 pid 聚合）。
-    CIM 不可用时退回 tasklist（此时没有 exe / CPU / GPU）。
+    ⚠️ 已改为直接走 `procs_fast`（纯 ctypes Toolhelp 快照，<10ms）。
+    原 PowerShell CIM 实现（Get-CimInstance × 2）首次调用 ~8 秒，纯拖慢首帧；
+    两者返回结构完全一致。唯一差异是 CPU% 语义：procs_fast 用两次采样差值，
+    首次调用 CPU% 为 None（需第二次采样才有值），界面已按「取不到显示 —」容错。
     """
-    temp_sampler_start()      # GPU per-pid 占用靠常驻采样线程喂养，这里确保它已启动
-    procs = []
-    script = ("$perf=@{};"
-              "Get-CimInstance Win32_PerfFormattedData_PerfProc_Process "
-              "-ErrorAction SilentlyContinue | ForEach-Object { "
-              "$perf[[int]$_.IDProcess]=$_.PercentProcessorTime };"
-              "Get-CimInstance Win32_Process | ForEach-Object { "
-              "'{0}|||{1}|||{2}|||{3}|||{4}' -f $_.Name,$_.ProcessId,"
-              "$_.WorkingSetSize,$_.ExecutablePath,$perf[[int]$_.ProcessId] }")
-    rc, out = ps(script, timeout=120)
-    ncpu = max(1, os.cpu_count() or 1)
-    for line in (out or "").splitlines():
-        p = line.strip().split("|||")
-        if len(p) < 3 or not p[0]:
-            continue
-        try:
-            pid = int(p[1])
-        except Exception:
-            continue
-        try:
-            mem = int(p[2] or 0)
-        except Exception:
-            mem = 0
-        cpu = None
-        if len(p) > 4 and p[4].strip():
-            try:
-                cpu = max(0.0, min(100.0, float(p[4]) / ncpu))
-            except Exception:
-                cpu = None
-        procs.append({"name": p[0], "pid": pid, "mem": mem,
-                      "exe": (p[3].strip() if len(p) > 3 else ""),
-                      "cpu": cpu, "gpu": None})
-    if not procs:                       # CIM 不可用时退回 tasklist
-        rc, out = run(["tasklist", "/fo", "csv", "/nh"], timeout=30)
-        for line in out.splitlines():
-            line = line.strip()
-            if not line.startswith('"'):
-                continue
-            m = re.findall(r'"([^"]*)"', line)
-            if len(m) < 5:
-                continue
-            try:
-                mem_kb = int(re.sub(r"[^\d]", "", m[4]) or 0)
-            except Exception:
-                mem_kb = 0
-            try:
-                procs.append({"name": m[0], "pid": int(m[1]),
-                              "mem": mem_kb * 1024, "exe": "",
-                              "cpu": None, "gpu": None})
-            except Exception:
-                continue
-    # GPU 占用取 PDH GPU Engine 的「按进程聚合」，由常驻采样线程持续更新。
-    # 注意：这里不能连调两次 _gpu_engine_utils() —— PDH 是速率计数器，两次采样必须间隔
-    # ≥1 秒；立刻连调只会拿到空/全 0 的结果，还会把已有缓存覆盖掉。
-    # 采样链路已建立时（_gpu_conn["last"] 非 None），没出现在聚合里的进程 = 0.0%
-    # （任务管理器口径），显示 0.0% 而不是「—」。
-    gpu_ok = _gpu_conn.get("last") is not None
-    for p in procs:
-        v = _GPU_BY_PID.get(p["pid"])
-        if v:
-            p["gpu"] = round(v, 1)
-        elif gpu_ok:
-            p["gpu"] = 0.0
-    procs.sort(key=lambda x: -x["mem"])
-    return procs[:limit]
+    return procs_fast(limit)
 
 
-# ---- 进程快照（纯 ctypes，毫秒级）——内存与性能页每秒自动刷新专用 ----
-# list_processes 每次要起一个 PowerShell 跑 CIM（约 1.4s），绝不能 1 秒一次；
-# 这里用 Toolhelp32 快照 + OpenProcess 查询，全 ctypes、不起任何子进程。
-_TH32CS_SNAPPROCESS = 0x00000002
-_PROC_QUERY_LIMITED = 0x00001000
-_PROC_PREV = {}          # pid -> (kernel_100ns, user_100ns, monotonic)
 
 
-class _PROCESSENTRY32W(ctypes.Structure):
-    _fields_ = [("dwSize", ctypes.c_ulong),
-                ("cntUsage", ctypes.c_ulong),
-                ("th32ProcessID", ctypes.c_ulong),
-                ("th32DefaultHeapID", ctypes.c_void_p),
-                ("th32ModuleID", ctypes.c_ulong),
-                ("cntThreads", ctypes.c_ulong),
-                ("th32ParentProcessID", ctypes.c_ulong),
-                ("pcPriClassBase", ctypes.c_long),
-                ("dwFlags", ctypes.c_ulong),
-                ("szExeFile", ctypes.c_wchar * 260)]
 
 
-class _PROCESS_MEMORY_COUNTERS(ctypes.Structure):
-    _fields_ = [("cb", ctypes.c_ulong),
-                ("PageFaultCount", ctypes.c_ulong),
-                ("PeakWorkingSetSize", ctypes.c_size_t),
-                ("WorkingSetSize", ctypes.c_size_t),
-                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
-                ("QuotaPagedPoolUsage", ctypes.c_size_t),
-                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
-                ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
-                ("PagefileUsage", ctypes.c_size_t),
-                ("PeakPagefileUsage", ctypes.c_size_t)]
 
 
 def _k32_gpmi():
     """GetProcessMemoryInfo：Win7+ 在 kernel32 里叫 K32GetProcessMemoryInfo，
-    老系统走 psapi。返回可调用对象（模块级缓存）。
-
     签名必须声明：不声明时 HANDLE 参数按 C int 传，64 位句柄会被截断，
     调用静默失败（内存一栏永远读成 0）。
+
     """
     global _GPMI_FN
     try:
@@ -5581,13 +3373,6 @@ def _k32_gpmi():
 
 def procs_fast(limit=60):
     """进程快照：名称 / PID / 内存 / exe / CPU% / GPU%，纯 ctypes（<10ms）。
-
-    - 名称/PID 来自 Toolhelp32 快照；工作集 / exe 路径 / CPU 时间来自
-      OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)（系统进程打不开就跳过该字段）。
-    - CPU% = 与上次快照的内核+用户时间差 ÷ 墙钟差 ÷ 逻辑核数（任务管理器口径）；
-      首帧没有基准，返回 None（界面显示「—」，下一秒就有值）。
-    - GPU% 直接复用常驻采样线程喂养的 _GPU_BY_PID（同 list_processes 口径），
-      采样链路已建立时，没出现在聚合里的进程 = 0.0%。
     """
     temp_sampler_start()      # GPU per-pid 靠常驻采样线程喂养，这里确保它已启动
     k32 = _k32
@@ -5660,290 +3445,162 @@ def procs_fast(limit=60):
     return out[:limit]
 
 
-# ---- 检查更新（启动时静默调用；失败一律 ok=False，调用方安静跳过） ----
-GITHUB_REPO = "ncbsz/WinToolbox"
-GITHUB_RELEASES_URL = "https://github.com/ncbsz/WinToolbox/releases"
-GH_API_PATH = "repos/%s/releases/latest" % GITHUB_REPO
-GITHUB_API_LATEST = "https://api.github.com/" + GH_API_PATH
+def proc_alive_name(pid):
+    """只读：pid 是否存活 + 当前映像名（Toolhelp 快照，不 OpenProcess、不注入）。
 
-# ---- 多通道：国内访问 GitHub 的可用性很飘，单点必然时不时失败 ----------------
-# 实测（2026-10 本机）：直连、gh-proxy、jsDelivr 可用；
-# kkgithub / ghfast / gitmirror 当时不可用，但镜像站寿命短，仍留在后备位里。
-GH_API_MIRRORS = [
-    ("GitHub 直连", "https://api.github.com/" + GH_API_PATH),
-    ("gh-proxy 镜像", "https://gh-proxy.com/https://api.github.com/" + GH_API_PATH),
-    ("kkgithub 镜像", "https://api.kkgithub.com/" + GH_API_PATH),
-    ("ghfast 镜像", "https://ghfast.top/https://api.github.com/" + GH_API_PATH),
-    ("gitmirror 镜像", "https://hub.gitmirror.com/https://api.github.com/" + GH_API_PATH),
-]
-# 兜底通道：README 标题里就有 `## v1.4`，纯文本比 API 更容易被镜像覆盖到
-GH_README_MIRRORS = [
-    ("GitHub raw 直连",
-     "https://raw.githubusercontent.com/%s/{br}/README.md" % GITHUB_REPO),
-    ("gh-proxy raw",
-     "https://gh-proxy.com/https://raw.githubusercontent.com/%s/{br}/README.md" % GITHUB_REPO),
-    ("jsDelivr",
-     "https://cdn.jsdelivr.net/gh/%s@{br}/README.md" % GITHUB_REPO),
-]
-GH_BRANCHES = ("main", "master")
-
-# ---- 国内直连源（可选，推荐）：Gitee 镜像 ----------------------------------
-# 只要在 Gitee 建一个同名仓库、把 README.md 同步过去，再把「用户名/仓库名」
-# 填到设置文件 settings.json 的 "update_gitee_repo"（或下面的常量），
-# 检查更新就会**优先走 Gitee 的纯国内线路** —— 不需要任何代理。
-GITEE_REPO = ""
-GITEE_BRANCH = "master"
-GITEE_RAW = "https://gitee.com/%s/raw/%s/README.md"
-GITEE_API = "https://gitee.com/api/v5/repos/%s/releases/latest"
-
-
-def gitee_repo():
-    """Gitee 镜像仓库名（settings.json 的 update_gitee_repo 优先于常量）。
-
-    读新位置（`WinToolbox_Data\\config\\settings.json`），**同时兼容 1.4 的旧位置**
-    —— 迁移失败（只读介质等）时设置仍然生效，不能因为搬家把用户配置读丢。
+    返回 `{alive: bool, name: str}`。D2「进程退出后自动关机」用它做每秒级轮询：
+    绑定时的名字与检测到的名字不一致，说明原进程已退出、PID 被别的进程复用了
+    （Windows 的 PID 会被回收重用，只判 `alive` 会把新进程当成老进程）。
+    快照本身失败时**保守返回 alive=True**：宁可下一拍再判，也不误触发关机。
     """
-    for p in (os.path.join(CFG_DIR, "settings.json"),
-              os.path.join(APP_DIR, "settings.json")):
-        try:
-            with open(p, "r", encoding="utf-8") as f:
-                v = str(json.load(f).get("update_gitee_repo") or "").strip().strip("/")
-            if v:
-                return v
-        except Exception:
-            continue
-    return GITEE_REPO.strip().strip("/")
-
-# 本机常见代理端口。「浏览器能上 GitHub、本程序不能」绝大多数是代理只配给了浏览器，
-# 或者只存在于某个终端的环境变量里 —— 双击启动的 exe 继承不到。
-LOCAL_PROXY_PORTS = (7890, 7897, 1595, 10809, 10808, 1080, 8889, 2080,
-                     33210, 8118, 7891, 20171, 12333, 2081)
-_PROXY_CACHE = {"t": 0.0, "list": []}
-_PROXY_LOCK = threading.Lock()
-
-
-def _ver_tuple(v):
-    """'v1.10.2' -> (1, 10, 2)：纯数字逐段比较，非数字段按 0。"""
-    out = []
-    for part in str(v or "").strip().lstrip("vV").split("."):
-        m = re.match(r"\d+", part)
-        out.append(int(m.group()) if m else 0)
-    return tuple(out) if out else (0,)
-
-
-def _net_log(line):
-    """检查更新的过程写进 WinToolbox_Data\\log\\update_check.log（只留最近 200 行）。
-
-    exe 是无控制台的 GUI，出错时用户只能看到「网络不可达」—— 有了这个日志，
-    任何一次失败都能直接翻出是哪一层出的问题。
-    """
+    pid = int(pid)
+    k32 = _k32
+    snap = k32.CreateToolhelp32Snapshot(_TH32CS_SNAPPROCESS, 0)
+    if _bad_handle(snap):
+        return {"alive": True, "name": ""}
     try:
-        os.makedirs(LOG_DIR, exist_ok=True)
-        p = os.path.join(LOG_DIR, "update_check.log")
-        old = []
-        if os.path.exists(p):
-            with open(p, "r", encoding="utf-8", errors="replace") as f:
-                old = f.readlines()[-200:]
-        old.append("%s  %s\n" % (time.strftime("%m-%d %H:%M:%S"), line))
-        with open(p, "w", encoding="utf-8") as f:
-            f.writelines(old[-200:])
-    except Exception:
-        pass
-
-
-def local_proxies(force=False):
-    """本机可用代理列表：先取系统/环境变量里的，再探常见端口（缓存 10 分钟）。"""
-    now = time.time()
-    with _PROXY_LOCK:
-        if not force and _PROXY_CACHE["list"] and now - _PROXY_CACHE["t"] < 600:
-            return list(_PROXY_CACHE["list"])
-        found = []
-        try:
-            import urllib.request as _u
-            for scheme, purl in (_u.getproxies() or {}).items():
-                if scheme in ("http", "https") and purl and purl not in found:
-                    found.append(purl)
-        except Exception:
-            pass
-        for port in LOCAL_PROXY_PORTS:
-            try:
-                sk = socket.socket()
-                sk.settimeout(0.25)
-                sk.connect(("127.0.0.1", port))
-                sk.close()
-            except OSError:
-                continue
-            purl = "http://127.0.0.1:%d" % port
-            if purl not in found:
-                found.append(purl)
-        _PROXY_CACHE["list"], _PROXY_CACHE["t"] = found, now
-        _net_log("可用代理: %s" % (", ".join(found) or "（无）"))
-        return list(found)
-
-
-def _gh_get(url, timeout=6, proxy=None, accept="application/vnd.github+json"):
-    """GET 一个 URL，返回 (ok, text, err)。proxy=None → 走默认 opener。"""
-    import urllib.request
-    import urllib.error
-    import ssl
-    hdr = {"User-Agent": "WinToolbox-Update-Check", "Accept": accept}
-    try:
-        if proxy:
-            op = urllib.request.build_opener(
-                urllib.request.ProxyHandler({"http": proxy, "https": proxy}),
-                urllib.request.HTTPSHandler(context=ssl.create_default_context()))
-        else:
-            op = urllib.request.build_opener()
-        with op.open(urllib.request.Request(url, headers=hdr), timeout=timeout) as r:
-            return True, r.read().decode("utf-8", "replace"), ""
-    except urllib.error.HTTPError as e:
-        return False, "", "HTTP %s" % e.code
-    except Exception as e:
-        return False, "", "%s: %s" % (type(e).__name__, str(e)[:90])
-
-
-def _ver_from_readme(text):
-    """从 README 的 `## v1.2.3` 标题里取最大版本号（兜底通道用）。"""
-    best = ""
-    for m in re.finditer(r"^#{2,3}\s*v?(\d+(?:\.\d+)+)", text or "", re.M):
-        if _ver_tuple(m.group(1)) > _ver_tuple(best or "0"):
-            best = m.group(1)
-    return best
-
-
-def check_update(current="0", timeout=6, budget=22):
-    """查最新版本：多通道依次尝试，成功即止。
-
-    通道顺序：① Gitee 国内直连（配了才走）→ ② 默认 opener（自动带环境变量/系统代理）
-    → ③ 本机探测到的代理端口 → ④ 各镜像 API（gh-proxy / kkgithub / ghfast / gitmirror）
-    → ⑤ README 纯文本兜底（raw 直连 / gh-proxy / jsDelivr）。
-
-    返回 {"ok","latest","has_new","url","notes","via","err","tried"}。
-    旧实现用 `except Exception` 把原因全吞了，界面永远只说「网络不可达」，
-    根本没法排查 —— 现在把每次尝试的结果如实带回来。
-    """
-    deadline = time.time() + max(6, budget)
-    tried = []
-    _net_log("—— 检查更新（当前 v%s）——" % current)
-
-    def hit_api(label, url, proxy=None):
-        if time.time() > deadline:
-            return None
-        ok, body, err = _gh_get(url, timeout, proxy)
-        if not ok:
-            tried.append("%s → %s" % (label, err))
-            _net_log("  [x] %-20s %s" % (label, err))
-            return None
-        try:
-            data = json.loads(body)
-        except Exception:
-            tried.append("%s → 返回非 JSON（可能被劫持）" % label)
-            _net_log("  [x] %-20s 非 JSON 响应" % label)
-            return None
-        tag = str(data.get("tag_name") or "").strip().lstrip("vV")
-        if not tag:
-            tried.append("%s → 无 tag_name（仓库还没发 Release）" % label)
-            _net_log("  [x] %-20s 无 tag_name" % label)
-            return None
-        _net_log("  [v] %-20s 成功 → v%s" % (label, tag))
-        return {"ok": True, "latest": tag,
-                "has_new": _ver_tuple(tag) > _ver_tuple(current),
-                "url": data.get("html_url") or GITHUB_RELEASES_URL,
-                "notes": str(data.get("body") or "").strip()[:800],
-                "via": label, "err": "", "tried": tried}
-
-    # ① 国内直连源优先（配了 Gitee 就走它，不需要任何代理）
-    gr = gitee_repo()
-    if gr:
-        r = hit_api("Gitee 镜像", GITEE_API % gr)
-        if r:
-            r["url"] = "https://gitee.com/%s/releases" % gr
-            return r
-        ok, body, err = _gh_get(GITEE_RAW % (gr, GITEE_BRANCH), timeout,
-                                accept="text/plain")
-        if not ok and GITEE_BRANCH != "master":
-            ok, body, err = _gh_get(GITEE_RAW % (gr, "master"), timeout,
-                                    accept="text/plain")
-        if ok:
-            v = _ver_from_readme(body)
-            if v:
-                _net_log("  [v] %-20s 成功 → v%s" % ("Gitee 镜像(README)", v))
-                return {"ok": True, "latest": v,
-                        "has_new": _ver_tuple(v) > _ver_tuple(current),
-                        "url": "https://gitee.com/%s" % gr, "notes": "",
-                        "via": "Gitee 镜像", "err": "", "tried": tried}
-        else:
-            tried.append("Gitee 镜像 → %s" % err)
-            _net_log("  [x] %-20s %s" % ("Gitee 镜像", err))
-
-    r = hit_api(GH_API_MIRRORS[0][0], GH_API_MIRRORS[0][1])
-    if r:
-        return r
-    for purl in local_proxies()[:4]:
-        r = hit_api("经 %s" % purl, GH_API_MIRRORS[0][1], proxy=purl)
-        if r:
-            return r
-    for label, url in GH_API_MIRRORS[1:]:
-        r = hit_api(label, url)
-        if r:
-            return r
-    for label, tpl in GH_README_MIRRORS:
-        for br in GH_BRANCHES:
-            if time.time() > deadline:
-                break
-            ok, body, err = _gh_get(tpl.format(br=br), timeout, accept="text/plain")
-            if not ok:
-                tried.append("%s(%s) → %s" % (label, br, err))
-                continue
-            v = _ver_from_readme(body)
-            if v:
-                _net_log("  [v] %-20s README 兜底 → v%s" % (label, v))
-                return {"ok": True, "latest": v,
-                        "has_new": _ver_tuple(v) > _ver_tuple(current),
-                        "url": GITHUB_RELEASES_URL, "notes": "",
-                        "via": "%s（README）" % label, "err": "", "tried": tried}
-    err = "；".join(tried[-3:]) if tried else "没有可用通道"
-    _net_log("  [x] 全部通道失败：%s" % err)
-    return {"ok": False, "latest": "", "has_new": False,
-            "url": GITHUB_RELEASES_URL, "notes": "", "via": "",
-            "err": err, "tried": tried}
-
-
-def trim_process(pid):
-    """把指定进程的工作集换出到页面文件（-1/-1 = 交给系统按需重新换入）。
-
-    注意：`SetProcessWorkingSetSize` 必须走已声明 argtypes 的 `_k32`，否则
-    SIZE_T(-1) 会溢出（历史 bug：ArgumentError / OverflowError: int too long
-    to convert）。且必须看返回值 —— 早期实现无论成败都 return True，
-    界面显示"已整理"而系统其实什么都没发生。
-    """
-    PROCESS_QUERY_INFORMATION = 0x0400
-    PROCESS_SET_QUOTA = 0x0100
-    h = _k32.OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_SET_QUOTA, False, int(pid))
-    if not h:
-        return False
-    try:
-        return bool(_k32.SetProcessWorkingSetSize(h, ctypes.c_size_t(-1),
-                                                  ctypes.c_size_t(-1)))
+        e = _PROCESSENTRY32W()
+        e.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
+        ok = k32.Process32FirstW(snap, ctypes.byref(e))
+        while ok:
+            if int(e.th32ProcessID) == pid:
+                return {"alive": True, "name": (e.szExeFile or "")}
+            ok = k32.Process32NextW(snap, ctypes.byref(e))
     finally:
-        _k32.CloseHandle(h)
+        k32.CloseHandle(snap)
+    return {"alive": False, "name": ""}
 
 
-def trim_all():
-    ok = 0
-    total = 0
-    for p in list_processes(limit=10 ** 6):
-        total += 1
-        if p["mem"] < 8 * 1024 * 1024:
-            continue
-        if trim_process(p["pid"]):
-            ok += 1
-    return ok, total
+def sample_process(pid):
+    """单进程轻量采样（纯 ctypes，<10ms），A4 泄漏监控用。
+
+    返回 `{pid, mem:int, threads:int, handles:int|None, alive:bool}`。
+    `handles=None` 表示句柄读不到（GetProcessHandleCount 失败 / 系统进程）；
+    `alive=False` 表示进程已退出或无权限打开（保守视为已退出）。
+    """
+    pid = int(pid)
+    k32 = _k32
+    h = k32.OpenProcess(_PROC_QUERY_LIMITED, False, pid)
+    if not h:
+        return {"pid": pid, "mem": 0, "threads": 0, "handles": None, "alive": False}
+    mem = 0
+    try:
+        pmc = _PROCESS_MEMORY_COUNTERS()
+        pmc.cb = ctypes.sizeof(_PROCESS_MEMORY_COUNTERS)
+        if _k32_gpmi()(h, ctypes.byref(pmc), pmc.cb):
+            mem = int(pmc.WorkingSetSize)
+    finally:
+        k32.CloseHandle(h)
+    threads = 0
+    snap = k32.CreateToolhelp32Snapshot(_TH32CS_SNAPPROCESS, 0)
+    if not _bad_handle(snap):
+        try:
+            e = _PROCESSENTRY32W()
+            e.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
+            ok = k32.Process32FirstW(snap, ctypes.byref(e))
+            while ok:
+                if int(e.th32ProcessID) == pid:
+                    threads = int(e.cntThreads)
+                    break
+                ok = k32.Process32NextW(snap, ctypes.byref(e))
+        finally:
+            k32.CloseHandle(snap)
+    return {"pid": pid, "mem": mem, "threads": threads,
+            "handles": get_process_handle_count(pid), "alive": True}
 
 
-# --------------------------------------------------------------------------
+
+_rm.RmStartSession.argtypes = [ctypes.POINTER(wt.DWORD), wt.DWORD,
+                               ctypes.c_wchar_p]
+_rm.RmStartSession.restype = wt.DWORD
+_rm.RmRegisterResources.argtypes = [wt.DWORD, wt.UINT,
+                                    ctypes.POINTER(ctypes.c_wchar_p),
+                                    wt.UINT, ctypes.c_void_p,
+                                    wt.UINT, ctypes.c_void_p]
+_rm.RmRegisterResources.restype = wt.DWORD
+_rm.RmGetList.argtypes = [wt.DWORD, ctypes.POINTER(wt.UINT),
+                          ctypes.POINTER(wt.UINT),
+                          ctypes.POINTER(RM_PROCESS_INFO),
+                          ctypes.POINTER(wt.DWORD)]
+_rm.RmGetList.restype = wt.DWORD
+_rm.RmEndSession.argtypes = [wt.DWORD]
+_rm.RmEndSession.restype = wt.DWORD
+_k32.TerminateProcess.argtypes = [ctypes.c_void_p, wt.UINT]
+_k32.TerminateProcess.restype = wt.BOOL
+
+
+
+
+
+
+
+def file_lockers(path):
+    """只读 RM 查占用：返回占用 path 的进程列表。
+
+    返回 [{"pid","name","path","type","critical"}]；无占用返回 []；
+    失败 raise RuntimeError(中文)。会话在 finally 里结束，不保留句柄。
+    """
+    if not path:
+        raise RuntimeError("请先指定要查询的文件或目录路径")
+    path = os.path.abspath(os.path.expandvars(str(path).strip().strip('"')))
+    if not os.path.exists(path):
+        raise RuntimeError("路径不存在：%s" % path)
+
+    session = wt.DWORD(0)
+    key = (ctypes.c_wchar * (CCH_RM_SESSION_KEY + 1))()
+    rc = _rm.RmStartSession(ctypes.byref(session), 0, key)
+    if rc != 0:
+        raise RuntimeError("无法启动 Restart Manager 会话（错误码 %d）" % rc)
+    try:
+        files = (ctypes.c_wchar_p * 1)(path)
+        rc = _rm.RmRegisterResources(session.value, 1, files, 0, None, 0, None)
+        if rc != 0:
+            raise RuntimeError("注册资源失败（错误码 %d）" % rc)
+        infos = _rm_get_list(session.value)
+        if infos is None:
+            raise RuntimeError("读取占用进程列表失败")
+        out = []
+        for info in infos:
+            pid = int(info.Process.dwProcessId)
+            atype = int(info.ApplicationType)
+            app = info.strAppName or ""
+            svc = info.strServiceShortName or ""
+            exe_path = _process_image_path(pid) or ""
+            name = os.path.basename(exe_path) if exe_path else (svc or app or "未知进程")
+            critical = atype == _RM_APP_RM_CRITICAL or name.lower() in _RM_CRITICAL
+            out.append({"pid": pid, "name": name, "path": exe_path,
+                        "type": atype, "critical": critical})
+        return out
+    finally:
+        _rm.RmEndSession(session.value)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 # network
-# --------------------------------------------------------------------------
 def net_diagnose():
     steps = []
 
@@ -5951,7 +3608,6 @@ def net_diagnose():
         steps.append({"name": name, "ok": ok, "detail": detail})
 
     # ⚠️ PowerShell 的**单引号不插值**。早先这里写的是
-    #    `ForEach-Object { '$($_.Name)|$($_.LinkSpeed)|...' }` —— 于是原样打印出
     #    表达式本身，界面上「网卡状态」的详情永远是一串 `$($_.Name)|...`，
     #    也就是「名字读不到文字」。**必须用双引号**才会展开变量。
     rc, out = ps("Get-NetAdapter | Where-Object Status -eq 'Up' | "
@@ -6059,166 +3715,14 @@ def net_repair(keys):
     return results
 
 
-# --------------------------------------------------------------------------
 # DNS test
-# --------------------------------------------------------------------------
 import random
 
-DNS_SERVERS = {
-    # 数据源：用户提供的 DnsList.json（DnsTools），已按运营商/厂商分类
-    "domestic": [
-        {"name": "114 DNS", "ip": "114.114.114.114"},
-        {"name": "114 DNS", "ip": "114.114.115.115"},
-        {"name": "阿里 AliDNS", "ip": "223.5.5.5"},
-        {"name": "阿里 AliDNS", "ip": "223.6.6.6"},
-        {"name": "百度 BaiduDNS", "ip": "180.76.76.76"},
-        {"name": "DNSPod DNS+", "ip": "119.29.29.29"},
-        {"name": "DNSPod DNS+", "ip": "182.254.116.116"},
-        {"name": "CNNIC SDNS", "ip": "1.2.4.8"},
-        {"name": "CNNIC SDNS", "ip": "210.2.4.8"},
-        {"name": "oneDNS", "ip": "117.50.11.11"},
-        {"name": "oneDNS", "ip": "117.50.22.22"},
-        {"name": "DNS派 电信/移动/铁通", "ip": "101.226.4.6"},
-        {"name": "DNS派 电信/移动/铁通", "ip": "218.30.118.6"},
-        {"name": "DNS派 联通", "ip": "123.125.81.6"},
-        {"name": "DNS派 联通", "ip": "140.207.198.6"},
-        {"name": "安徽电信 DNS", "ip": "61.132.163.68"},
-        {"name": "安徽电信 DNS", "ip": "202.102.213.68"},
-        {"name": "北京电信 DNS", "ip": "219.141.136.10"},
-        {"name": "北京电信 DNS", "ip": "219.141.140.10"},
-        {"name": "重庆电信 DNS", "ip": "61.128.192.68"},
-        {"name": "重庆电信 DNS", "ip": "61.128.128.68"},
-        {"name": "福建电信 DNS", "ip": "218.85.152.99"},
-        {"name": "福建电信 DNS", "ip": "218.85.157.99"},
-        {"name": "甘肃电信 DNS", "ip": "202.100.64.68"},
-        {"name": "甘肃电信 DNS", "ip": "61.178.0.93"},
-        {"name": "广东电信 DNS", "ip": "202.96.128.86"},
-        {"name": "广东电信 DNS", "ip": "202.96.128.166"},
-        {"name": "广东电信 DNS", "ip": "202.96.134.33"},
-        {"name": "广东电信 DNS", "ip": "202.96.128.68"},
-        {"name": "广西电信 DNS", "ip": "202.103.225.68"},
-        {"name": "广西电信 DNS", "ip": "202.103.224.68"},
-        {"name": "贵州电信 DNS", "ip": "202.98.192.67"},
-        {"name": "贵州电信 DNS", "ip": "202.98.198.167"},
-        {"name": "河南电信 DNS", "ip": "222.88.88.88"},
-        {"name": "河南电信 DNS", "ip": "222.85.85.85"},
-        {"name": "黑龙江电信 DNS", "ip": "219.147.198.230"},
-        {"name": "黑龙江电信 DNS", "ip": "219.147.198.242"},
-        {"name": "湖北电信 DNS", "ip": "202.103.24.68"},
-        {"name": "湖北电信 DNS", "ip": "202.103.0.68"},
-        {"name": "湖南电信 DNS", "ip": "222.246.129.80"},
-        {"name": "湖南电信 DNS", "ip": "59.51.78.211"},
-        {"name": "江苏电信 DNS", "ip": "218.2.2.2"},
-        {"name": "江苏电信 DNS", "ip": "218.4.4.4"},
-        {"name": "江苏电信 DNS", "ip": "61.147.37.1"},
-        {"name": "江苏电信 DNS", "ip": "218.2.135.1"},
-        {"name": "江西电信 DNS", "ip": "202.101.224.69"},
-        {"name": "江西电信 DNS", "ip": "202.101.226.68"},
-        {"name": "内蒙古电信 DNS", "ip": "219.148.162.31"},
-        {"name": "内蒙古电信 DNS", "ip": "222.74.39.50"},
-        {"name": "山东电信 DNS", "ip": "219.146.1.66"},
-        {"name": "山东电信 DNS", "ip": "219.147.1.66"},
-        {"name": "陕西电信 DNS", "ip": "218.30.19.40"},
-        {"name": "陕西电信 DNS", "ip": "61.134.1.4"},
-        {"name": "上海电信 DNS", "ip": "202.96.209.133"},
-        {"name": "上海电信 DNS", "ip": "116.228.111.118"},
-        {"name": "上海电信 DNS", "ip": "202.96.209.5"},
-        {"name": "上海电信 DNS", "ip": "108.168.255.118"},
-        {"name": "四川电信 DNS", "ip": "61.139.2.69"},
-        {"name": "四川电信 DNS", "ip": "218.6.200.139"},
-        {"name": "天津电信 DNS", "ip": "219.150.32.132"},
-        {"name": "天津电信 DNS", "ip": "219.146.0.132"},
-        {"name": "云南电信 DNS", "ip": "222.172.200.68"},
-        {"name": "云南电信 DNS", "ip": "61.166.150.123"},
-        {"name": "浙江电信 DNS", "ip": "202.101.172.35"},
-        {"name": "浙江电信 DNS", "ip": "61.153.177.196"},
-        {"name": "浙江电信 DNS", "ip": "61.153.81.75"},
-        {"name": "浙江电信 DNS", "ip": "60.191.244.5"},
-        {"name": "北京联通 DNS", "ip": "123.123.123.123"},
-        {"name": "北京联通 DNS", "ip": "123.123.123.124"},
-        {"name": "北京联通 DNS", "ip": "202.106.0.20"},
-        {"name": "北京联通 DNS", "ip": "202.106.195.68"},
-        {"name": "重庆联通 DNS", "ip": "221.5.203.98"},
-        {"name": "重庆联通 DNS", "ip": "221.7.92.98"},
-        {"name": "广东联通 DNS", "ip": "210.21.196.6"},
-        {"name": "广东联通 DNS", "ip": "221.5.88.88"},
-        {"name": "河北联通 DNS", "ip": "202.99.160.68"},
-        {"name": "河北联通 DNS", "ip": "202.99.166.4"},
-        {"name": "河南联通 DNS", "ip": "202.102.224.68"},
-        {"name": "河南联通 DNS", "ip": "202.102.227.68"},
-        {"name": "黑龙江联通 DNS", "ip": "202.97.224.69"},
-        {"name": "黑龙江联通 DNS", "ip": "202.97.224.68"},
-        {"name": "吉林联通 DNS", "ip": "202.98.0.68"},
-        {"name": "吉林联通 DNS", "ip": "202.98.5.68"},
-        {"name": "江苏联通 DNS", "ip": "221.6.4.66"},
-        {"name": "江苏联通 DNS", "ip": "221.6.4.67"},
-        {"name": "内蒙古联通 DNS", "ip": "202.99.224.68"},
-        {"name": "内蒙古联通 DNS", "ip": "202.99.224.8"},
-        {"name": "山东联通 DNS", "ip": "202.102.128.68"},
-        {"name": "山东联通 DNS", "ip": "202.102.152.3"},
-        {"name": "山东联通 DNS", "ip": "202.102.134.68"},
-        {"name": "山东联通 DNS", "ip": "202.102.154.3"},
-        {"name": "山西联通 DNS", "ip": "202.99.192.66"},
-        {"name": "山西联通 DNS", "ip": "202.99.192.68"},
-        {"name": "陕西联通 DNS", "ip": "221.11.1.67"},
-        {"name": "陕西联通 DNS", "ip": "221.11.1.68"},
-        {"name": "上海联通 DNS", "ip": "210.22.70.3"},
-        {"name": "四川联通 DNS", "ip": "119.6.6.6"},
-        {"name": "四川联通 DNS", "ip": "124.161.87.155"},
-        {"name": "天津联通 DNS", "ip": "202.99.104.68"},
-        {"name": "天津联通 DNS", "ip": "202.99.96.68"},
-        {"name": "浙江联通 DNS", "ip": "221.12.1.227"},
-        {"name": "浙江联通 DNS", "ip": "221.12.33.227"},
-        {"name": "辽宁联通 DNS", "ip": "202.96.69.38"},
-        {"name": "辽宁联通 DNS", "ip": "202.96.64.68"},
-        {"name": "江苏移动 DNS", "ip": "221.131.143.69"},
-        {"name": "江苏移动 DNS", "ip": "112.4.0.55"},
-        {"name": "安徽移动 DNS", "ip": "211.138.180.2"},
-        {"name": "安徽移动 DNS", "ip": "211.138.180.3"},
-        {"name": "山东移动 DNS", "ip": "218.201.96.130"},
-        {"name": "山东移动 DNS", "ip": "211.137.191.26"},
-        {"name": "广东移动 DNS", "ip": "221.179.38.7"},
-        {"name": "广东移动 DNS", "ip": "120.196.165.7"},
-        {"name": "广东移动 DNS", "ip": "211.136.192.6"},
-        {"name": "广东移动 DNS", "ip": "120.196.165.24"},
-    ],
-    "foreign": [
-        {"name": "Google DNS", "ip": "8.8.8.8"},
-        {"name": "Google DNS", "ip": "8.8.4.4"},
-        {"name": "IBM Quad9", "ip": "9.9.9.9"},
-        {"name": "OpenDNS", "ip": "208.67.222.222"},
-        {"name": "OpenDNS", "ip": "208.67.220.220"},
-        {"name": "V2EX DNS", "ip": "199.91.73.222"},
-        {"name": "V2EX DNS", "ip": "178.79.131.110"},
-    ],
-}
 
-# IPv6 公共 DNS（数据源同 DnsTools 的 DnsList.v6.json，取国内运营商/公共 + 国外主流）
-DNS_V6_SERVERS = [
-    {"name": "阿里 IPv6 DNS", "ip": "2400:3200::1"},
-    {"name": "阿里 IPv6 DNS", "ip": "2400:3200:baba::1"},
-    {"name": "腾讯 DNSPod IPv6", "ip": "2402:4e00::"},
-    {"name": "百度 IPv6 DNS", "ip": "2400:da00::6666"},
-    {"name": "中国电信 IPv6 DNS", "ip": "240e:4c:4008::1"},
-    {"name": "中国电信 IPv6 DNS", "ip": "240e:4c:4808::1"},
-    {"name": "中国联通 IPv6 DNS", "ip": "2408:8899::8"},
-    {"name": "中国联通 IPv6 DNS", "ip": "2408:8888::8"},
-    {"name": "中国移动 IPv6 DNS", "ip": "2409:8088::a"},
-    {"name": "下一代互联网 CNGI", "ip": "240C::6666"},
-    {"name": "下一代互联网 CNGI", "ip": "240C::6644"},
-    {"name": "CNNIC IPv6 DNS", "ip": "2001:dc7:1000::1"},
-    {"name": "Google IPv6 DNS", "ip": "2001:4860:4860::8888"},
-    {"name": "Cloudflare IPv6 DNS", "ip": "2606:4700:4700::1111"},
-    {"name": "OpenDNS IPv6", "ip": "2620:0:ccc::2"},
-    {"name": "Quad9 IPv6 DNS", "ip": "2620:fe::fe"},
-]
 
 
 def _dns_raw_query(ip, domain="www.baidu.com", timeout=2.5):
     """Send a minimal UDP DNS A-record query, return (ok, latency_ms, answer_ip).
-
-    与 DnsTools（Tauri + trust-dns-resolver）同底层原理：向目标 DNS 服务器
-    直发标准 UDP DNS 报文测往返延迟。自动兼容 IPv6 DNS 服务器地址。
     """
     sock = None
     try:
@@ -6284,459 +3788,554 @@ def _dns_raw_query(ip, domain="www.baidu.com", timeout=2.5):
                 pass
 
 
-# --------------------------------------------------------------------------
-# ICMP ping —— 与 DnsTools 一致的测速口径
-#
-# DnsTools 用 ping 测 DNS 延迟。这里直接调原生 ICMP（iphlpapi!IcmpSendEcho），
-# 而不是起 `ping.exe` 进程：对上百台服务器测速时，进程创建开销会让整体慢到不可用
-# （每台 0.5~2s）。原生 ICMP 单次往返只需毫秒级，普通用户即可发送，无需管理员。
-# --------------------------------------------------------------------------
-_ICMP = {"ready": False}
 
 
-def _icmp_init():
-    """惰性初始化 ctypes 签名。不设 argtypes 在 64 位下会指针截断而崩溃。"""
-    if _ICMP.get("ready"):
-        return _ICMP
-    try:
-        import ctypes
-        import ctypes.wintypes as wt
-
-        class IPO(ctypes.Structure):
-            _fields_ = [("Ttl", ctypes.c_ubyte), ("Tos", ctypes.c_ubyte),
-                        ("Flags", ctypes.c_ubyte), ("OptionsSize", ctypes.c_ubyte),
-                        ("OptionsData", ctypes.c_void_p)]
-
-        class REPLY(ctypes.Structure):
-            _fields_ = [("Address", wt.ULONG), ("Status", wt.ULONG),
-                        ("RoundTripTime", wt.ULONG), ("DataSize", wt.USHORT),
-                        ("Reserved", wt.USHORT), ("Data", ctypes.c_void_p),
-                        ("Options", IPO)]
-
-        ip = ctypes.windll.iphlpapi
-        ip.IcmpCreateFile.restype = ctypes.c_void_p
-        ip.IcmpSendEcho.argtypes = [ctypes.c_void_p, wt.ULONG, ctypes.c_void_p,
-                                    wt.USHORT, ctypes.c_void_p, ctypes.c_void_p,
-                                    wt.DWORD, wt.DWORD]
-        ip.IcmpSendEcho.restype = wt.DWORD
-        ip.IcmpCloseHandle.argtypes = [ctypes.c_void_p]
-        ws = ctypes.windll.ws2_32
-        ws.inet_addr.argtypes = [ctypes.c_char_p]
-        ws.inet_addr.restype = wt.ULONG
-        _ICMP.update(ready=True, ctypes=ctypes, ip=ip, ws=ws, REPLY=REPLY)
-    except Exception:
-        _ICMP["ready"] = False
-    return _ICMP
 
 
-def _icmp_ping_v4(ip_str, timeout_ms=1000, tries=2):
-    """IPv4 ICMP Echo，返回最小往返毫秒（int）；不通返回 None。"""
-    st = _icmp_init()
-    if not st.get("ready"):
-        return None
-    try:
-        ctypes = st["ctypes"]
-        dst = st["ws"].inet_addr(ip_str.encode("ascii"))
-        if dst == 0xFFFFFFFF:                 # INADDR_NONE：不是合法 IPv4
-            return None
-        h = st["ip"].IcmpCreateFile()
-        if not h or h == ctypes.c_void_p(-1).value:
-            return None
-        try:
-            payload = b"WinToolboxPing01" * 3             # 45 字节
-            rsz = ctypes.sizeof(st["REPLY"]) + len(payload) + 8
-            buf = ctypes.create_string_buffer(rsz)
-            best = None
-            for _ in range(max(1, tries)):
-                n = st["ip"].IcmpSendEcho(h, dst, payload, len(payload), None,
-                                          buf, rsz, timeout_ms)
-                if not n:
-                    break                     # 超时：本次无应答
-                rep = ctypes.cast(buf, ctypes.POINTER(st["REPLY"])).contents
-                if rep.Status == 0:           # IP_SUCCESS
-                    ms = float(rep.RoundTripTime)
-                    if best is None or ms < best:
-                        best = ms
-            return int(round(best)) if best is not None else None
-        finally:
-            st["ip"].IcmpCloseHandle(h)
-    except Exception:
-        return None
 
 
-def ping_ms(ip_str, timeout_ms=1000, tries=2):
-    """DNS 测速的延迟口径：IPv4 走原生 ICMP；IPv6 退回系统 `ping -6` 一次。"""
-    ip_str = (ip_str or "").strip()
-    if not ip_str:
-        return None
-    if ":" in ip_str:                          # IPv6：原生路径不支持，退回 ping.exe
-        try:
-            r = ping_host(ip_str, count=1)
-            return int(r["avg"]) if r.get("ok") and r.get("avg") is not None else None
-        except Exception:
-            return None
-    return _icmp_ping_v4(ip_str, timeout_ms, tries)
 
 
-def _dns_probe(ip, domain, timeout=1.5, measured=3, comm=False):
-    """单个 DNS 的延迟探测（参照 DnsTools / trust-dns-resolver 的做法）。
 
-    comm=False（默认）—— **解析延迟**：
-      热门域名（如 www.baidu.com）会被运营商缓存/透明拦截秒回，测出的 2ms 是假延迟。
-      故 1) 正常查一次拿解析结果（兼预热）；2) 再用「随机子域名」查 N 次 ——
-      任何真实解析器都必须向上游递归，拿到的才是该服务器与根/权威链路的真实耗时；取最小。
 
-    comm=True —— **通信延迟（本机 ↔ 该 DNS 服务器）**：
-      只发普通域名查询（服务器有缓存就直接应答），取多次往返的最小值。
-      不含服务器向上游递归的时间，反映的就是本机到这台服务器之间的链路快慢，
-      用来回答「换哪个 DNS 对本机更快」。
 
-    全程复用同一个已连接 socket（trust-dns 同款做法），排除建连开销。
+
+
+
+
+
+
+
+# 常见蓝屏停止码 → (英文名, 中文可能原因)。只列家用机上真会遇到的，
+# 免得表格塞满冷门码；查不到的码照常显示，只是没有解释。
+BSOD_CODES = {
+    0x0000000A: ("IRQL_NOT_LESS_OR_EQUAL", "驱动在错误的中断级别访问内存，多为驱动 Bug"),
+    0x0000001A: ("MEMORY_MANAGEMENT", "内存管理错误：内存条不良或驱动越界"),
+    0x0000001E: ("KMODE_EXCEPTION_NOT_HANDLED", "内核模式异常，常见于驱动与杀软冲突"),
+    0x00000019: ("BAD_POOL_HEADER", "内存池被写坏，通常是第三方驱动"),
+    0x00000024: ("NTFS_FILE_SYSTEM", "NTFS 文件系统错误：硬盘坏道或数据线接触不良"),
+    0x0000003B: ("SYSTEM_SERVICE_EXCEPTION", "系统服务异常，显卡/杀软驱动常见"),
+    0x00000050: ("PAGE_FAULT_IN_NONPAGED_AREA", "访问不存在的内存页：内存条或驱动"),
+    0x0000007B: ("INACCESSIBLE_BOOT_DEVICE", "启动设备不可访问：存储驱动或 BIOS 设置"),
+    0x0000007E: ("SYSTEM_THREAD_EXCEPTION_NOT_HANDLED", "系统线程异常，驱动问题居多"),
+    0x0000008E: ("KERNEL_MODE_EXCEPTION_NOT_HANDLED", "内核异常，驱动或内存"),
+    0x0000009F: ("DRIVER_POWER_STATE_FAILURE", "驱动没处理好睡眠/唤醒，网卡/蓝牙驱动常见"),
+    0x000000C2: ("BAD_POOL_CALLER", "驱动错误调用内存池"),
+    0x000000D1: ("DRIVER_IRQL_NOT_LESS_OR_EQUAL", "驱动访问非法内存地址"),
+    0x000000EF: ("CRITICAL_PROCESS_DIED", "关键进程被杀：系统文件损坏或恶意软件"),
+    0x000000F4: ("CRITICAL_OBJECT_TERMINATION", "关键对象终止：硬盘故障或内存不良"),
+    0x00000116: ("VIDEO_TDR_FAILURE", "显卡驱动超时无响应：重装/降级显卡驱动"),
+    0x00000124: ("WHEA_UNCORRECTABLE_ERROR", "硬件报错（CPU/内存/电源/过热），先查散热与内存"),
+    0x00000133: ("DPC_WATCHDOG_VIOLATION", "驱动占用 CPU 过久：SSD 固件/网卡驱动常见"),
+    0x00000139: ("KERNEL_SECURITY_CHECK_FAILURE", "内核检测到数据结构损坏，多为驱动"),
+    0xC000021A: ("STATUS_SYSTEM_PROCESS_TERMINATED", "关键系统进程被终止"),
+}
+
+
+def bsod_analyze(limit=30):
+    """蓝屏记录：事件日志 1001（BugCheck）+ 事件 41（异常关机）+ Minidump 文件。
+    ⚠️ 不自己解析 .dmp：minidump 是微软私有格式，要遍历 stream 才能拿停止码
+    （不同系统版本还不一样）；而**事件 1001 里系统已经写好了**停止码和四个
+    参数，直接读官方的，别去猜二进制。
+
     """
-    fam = socket.AF_INET6 if ":" in ip else socket.AF_INET
-    try:
-        sock = socket.socket(fam, socket.SOCK_DGRAM)
-        sock.settimeout(timeout)
-        sock.connect((ip, 53))
-    except Exception:
-        return {"ok": False, "ms": None, "answer": None}
-
-    import time as _t
-
-    def q(name):
-        """发一次查询，返回 (data, ms)；失败返回 (None, None)。"""
-        try:
-            qname = b"".join(bytes([len(label)]) + label.encode("utf-8")
-                             for label in name.split(".")) + b"\x00"
-            req = struct.pack(">HHHHHH", random.randint(0, 0xFFFF), 0x0100,
-                              1, 0, 0, 0) + qname + struct.pack(">HH", 1, 1)
-            t0 = _t.perf_counter()
-            sock.send(req)
-            data, _ = sock.recvfrom(512)
-            return data, (_t.perf_counter() - t0) * 1000.0
-        except Exception:
-            return None, None
-
-    def parse(data):
-        try:
-            flags = struct.unpack_from(">H", data, 2)[0]
-            ancount = struct.unpack_from(">H", data, 6)[0]
-            if (flags & 0x0F) == 0 and ancount > 0:
-                return _dns_parse_answer(data, domain)
-        except Exception:
-            pass
-        return None
-
-    answer = None
-    # 1) 普通域名查询：验证可用 + 解析结果；comm 模式下它本身就是最终结果
-    comm_best = None
-    rounds = max(1, measured) if comm else 1
-    for _ in range(rounds):
-        data, ms = q(domain)
-        if data is not None:
-            if answer is None:
-                answer = parse(data)
-            if ms is not None and (comm_best is None or ms < comm_best):
-                comm_best = ms
-    if comm:
-        try:
-            sock.close()
-        except Exception:
-            pass
-        return {"ok": comm_best is not None,
-                "ms": int(round(comm_best)) if comm_best is not None else None,
-                "answer": answer}
-
-    # 2) 随机子域名强制递归，测真实解析往返
-    best = None
-    last = None
-    for _ in range(measured):
-        rnd = "%012x.%s" % (random.getrandbits(48), domain)
-        data, ms = q(rnd)
-        last = data
-        if data is not None and ms is not None and (best is None or ms < best):
-            best = ms
-    try:
-        sock.close()
-    except Exception:
-        pass
-    return {"ok": last is not None,
-            "ms": int(round(best)) if best is not None else None,
-            "answer": answer}
-
-
-def _dns_parse_answer(data, domain):
-    """从 DNS 响应里解析第一条 A 记录 IP（仅用于展示解析结果）。"""
-    try:
-        qdcount = struct.unpack_from(">H", data, 4)[0]
-        ancount = struct.unpack_from(">H", data, 6)[0]
-        idx = 12
-        for _ in range(qdcount):
-            while True:
-                length = data[idx]
-                if length & 0xC0 == 0xC0:
-                    idx += 2
-                    break
-                idx += 1
-                if length == 0:
-                    break
-                idx += length
-            idx += 4
-        for _ in range(ancount):
-            if idx + 1 >= len(data):
-                break
-            while True:
-                length = data[idx]
-                if length & 0xC0 == 0xC0:
-                    idx += 2
-                    break
-                idx += 1
-                if length == 0:
-                    break
-                idx += length
-            if idx + 10 > len(data):
-                break
-            typ, cls, ttl, rdlen = struct.unpack_from(">HHIH", data, idx)
-            idx += 10
-            if typ == 1 and rdlen == 4 and idx + 4 <= len(data):
-                return ".".join(str(b) for b in data[idx:idx + 4])
-            idx += rdlen
-    except Exception:
-        pass
-    return None
-
-
-def local_dns_servers():
-    """枚举本机当前生效的 DNS 服务器（取自已启用网卡的配置），用于「本机 DNS 测速」。
-
-    纯依赖 ``ipconfig /all``，无需第三方库，Windows 专用。返回
-    ``[{"name": "本机 · <适配器名>", "ip": "<DNS IP>"}, ...]``（已去重，
-    仅包含已启用网卡）。若取不到（无网络 / 命令失败）返回空列表。
-
-    做法参照 DnsTools 的「本机 DNS」思路：拿到本机真正在用的 DNS 服务器后再逐个测速，
-    而不是只测内置公共 DNS 列表。
-    """
-    import subprocess
-    import re
-    try:
-        out = subprocess.run(
-            ["ipconfig", "/all"],
-            capture_output=True, text=True,
-            encoding="gbk", errors="ignore",
-            creationflags=0x08000000,   # CREATE_NO_WINDOW：隐藏黑窗口
-        ).stdout
-    except Exception:
-        return []
-    if not out:
-        return []
-
-    ip_re = re.compile(r"\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b")
-    servers = []
-    seen = set()
-    cur_name = None
-    cur_active = True
-    in_dns = False
-
-    def add(ip):
-        if not cur_active or ip in seen:
-            return
-        seen.add(ip)
-        label = "本机 · " + (cur_name or "未知网卡")
-        servers.append({"name": label, "ip": ip})
-
-    for raw in out.splitlines():
-        line = raw.rstrip()
-        if not line.strip():
+    events = []
+    script = (
+        "Get-WinEvent -FilterHashtable @{LogName='System'; Id=1001} "
+        "-MaxEvents %d -ErrorAction SilentlyContinue | "
+        "Where-Object { $_.ProviderName -like '*SystemErrorReporting*' } | "
+        "ForEach-Object { \"$($_.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss'))`t"
+        "$($_.Message -replace '\\s+',' ')\" }" % max(1, limit)
+    )
+    rc, out = ps(script, timeout=60)
+    for line in (out or "").splitlines():
+        line = line.strip()
+        if "\t" not in line:
             continue
-        indented = line[:1] in (" ", "\t")
-        stripped = line.strip()
-        low = stripped.lower()
-        # 适配器标题（行首无缩进、含「适配器」/「adapter」、以冒号结尾）
-        if (not indented) and ("适配器" in stripped or "adapter" in low) and stripped.endswith(":"):
-            cur_name = stripped[:-1].strip()
-            cur_active = True
-            in_dns = False
+        ts, msg = line.split("\t", 1)
+        m = re.search(r"0x([0-9a-fA-F]{8})", msg)
+        if not m:
             continue
-        # 媒体已断开 → 该适配器视为未启用
-        if "媒体已断开" in stripped or "media disconnected" in low:
-            cur_active = False
-        # DNS 服务器行（带标签的那一行，可能本身已含 1 个 IP）
-        if ("DNS 服务器" in stripped) or ("DNS Servers" in stripped):
-            in_dns = True
-            for ip in ip_re.findall(stripped):
-                add(ip)
-            continue
-        # DNS 多行延续（缩进、无冒号标签、含 IP）—— ipconfig 会把多个 DNS 折行列出
-        if in_dns and indented and (":" not in stripped):
-            ips = ip_re.findall(stripped)
-            if ips:
-                for ip in ips:
-                    add(ip)
-            else:
-                in_dns = False
-            continue
-        # 遇到下一个带冒号的属性，结束 DNS 延续区
-        if in_dns and (":" in stripped):
-            in_dns = False
-    return servers
-
-
-def dns_test(mode="mixed", domain="www.baidu.com", on_each=None):
-    """mode: domestic / foreign / mixed / ipv6 / local.
-    Returns list of {name, ip, cat, ok, ms, answer, dns_ok}.
-
-    **延迟口径 = ICMP ping**（与 DnsTools 一致）：`ms` 是 ping 往返毫秒，`ok` 表示 ping 通。
-    每台还会做一次 DNS 查询拿 `answer`（解析结果），并把能否解析记为 `dns_ok` —— 这样
-    「禁 ping 但能解析」（如 114.114.114.114）的服务器能被区分出来，而不是直接判不可用。
-
-    mode=="local"（本机 DNS 测速）：服务器集 = 本机网卡当前配置的 DNS（分类「本机在用」）
-    + 内置公共 DNS（国内/国外）；本机没配 DNS 时该部分为空，但仍会测公共 DNS。
-
-    `on_each` — 可选回调。每测完**一台**服务器就立刻调用一次（传入该台的结果 dict），
-    供界面边测边显示，不必等全部跑完。注意：回调在**线程池的工作线程**里触发，
-    实现必须是线程安全的（通常只是往 queue.Queue 里 put），不要直接碰 Qt 控件。
-    回调抛异常会被忽略，不影响整体结果。
-    """
-    if mode == "domestic":
-        src = [(s, "国内") for s in DNS_SERVERS["domestic"]]
-    elif mode == "foreign":
-        src = [(s, "国外") for s in DNS_SERVERS["foreign"]]
-    elif mode == "ipv6":
-        src = [(s, "IPv6") for s in DNS_V6_SERVERS]
-    elif mode == "local":
-        # 本机 DNS 测速 = 本机 ↔ 各 DNS 服务器的「通信延迟」。
-        # 对象：本机网卡当前配置的 DNS（标「本机在用」，便于对比"现在用的排第几"）
-        #       + 内置公共 DNS（国内 / 国外）。度量走 comm=True（不含向上游递归）。
-        src = [(s, "本机在用") for s in local_dns_servers()] + \
-              [(s, "国内") for s in DNS_SERVERS["domestic"]] + \
-              [(s, "国外") for s in DNS_SERVERS["foreign"]]
+        code = int(m.group(1), 16)
+        name, hint = BSOD_CODES.get(code, ("", ""))
+        # 参数形如 (0xffffffffc0000005, 0xfffff80012345678, ...)
+        pm = re.search(r"\(([^)]*0x[^)]*)\)", msg)
+        params = [x.strip() for x in pm.group(1).split(",")] if pm else []
+        events.append({"ts": ts.strip(), "code": code,
+                       "code_s": "0x%08X" % code, "name": name, "hint": hint,
+                       "params": params[:4]})
+    # 异常关机（事件 41）：没有转储的掉电/死机也能被记到
+    rc2, out2 = ps("Get-WinEvent -FilterHashtable @{LogName='System'; Id=41} "
+                   "-MaxEvents %d -ErrorAction SilentlyContinue | "
+                   "ForEach-Object { $_.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss') }"
+                   % max(1, limit), timeout=45)
+    hard = [x.strip() for x in (out2 or "").splitlines() if x.strip()]
+    # Minidump 目录（默认要管理员才能读；读不到 ≠ 没有）
+    dump_dir = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "Minidump")
+    dump_count = None
+    try:
+        dump_count = len([f for f in os.listdir(dump_dir)
+                          if f.lower().endswith(".dmp")])
+    except OSError:
+        dump_count = None            # None = 读不到（权限），不是 0
+    top = {}
+    for e in events:
+        top[e["code_s"]] = top.get(e["code_s"], 0) + 1
+    top_sorted = sorted(top.items(), key=lambda kv: -kv[1])
+    if events:
+        e0 = events[0]
+        common = top_sorted[0][0] if top_sorted else e0["code_s"]
+        common_hint = BSOD_CODES.get(int(common, 16), ("", ""))[1] or "未知停止码"
+        verdict = ("近 %d 次蓝屏，最近一次 %s（%s）；最常见 %s × %d 次"
+                   % (len(events), e0["ts"], e0["code_s"], common,
+                      top.get(common, 0)))
+        advice = ([e0["hint"]] if e0["hint"] else []) + [
+            "最常见停止码 %s：%s" % (common, common_hint),
+            "先更新显卡/网卡/芯片组驱动，再跑一次内存检测（mdsched.exe）。",
+            "若集中出现在睡眠唤醒后，重点查网卡与蓝牙驱动的电源管理。",
+        ]
+    elif hard:
+        verdict = "没有蓝屏转储，但有 %d 次异常关机记录" % len(hard)
+        advice = ["这类记录通常是直接掉电 / 死机 / 过热，系统来不及写转储。",
+                  "先查电源（尤其老化电源/笔记本电池）与散热（风扇积灰、硅脂干涸）。",
+                  "若偶尔伴随重启，也可能是内存条接触不良。"]
     else:
-        src = [(s, "国内") for s in DNS_SERVERS["domestic"]] + \
-              [(s, "国外") for s in DNS_SERVERS["foreign"]]
-    out = [None] * len(src)
-    # 统一成 (序号, 服务器, 分类) 三元组：并行与串行兜底共用同一入参形态，
-    # 避免「嵌套拆包」写错导致并行分支静默退化为串行。
-    jobs = [(i, s, cat) for i, (s, cat) in enumerate(src)]
+        verdict = "没查到蓝屏或异常关机记录"
+        advice = ["系统日志里没有 BugCheck(1001) 和异常关机(41) 记录，状态正常。"]
+    if dump_count is None:
+        advice.append("读不到 Minidump 目录（需管理员权限），不代表没有转储文件。")
+    return {"events": events, "hard_power": len(hard), "dump_count": dump_count,
+            "dump_dir": dump_dir, "verdict": verdict, "advice": advice,
+            "top": top_sorted}
 
-    def work(job):
-        i, s, cat = job
-        ip = s["ip"]
-        # 延迟口径 = **ICMP ping**（对齐 DnsTools）；同时做一次 DNS 查询拿解析结果，
-        # 于是「禁 ping 但能解析」的服务器（如 114）也能被正确标注，不会被误判为不可用。
-        ms = ping_ms(ip)
-        d = _dns_probe(ip, domain, comm=True)
-        r = {"name": s["name"], "ip": ip, "cat": cat,
-             "ok": ms is not None, "ms": ms,
-             "answer": d.get("answer"), "dns_ok": bool(d.get("ok"))}
-        if on_each is not None:
-            try:
-                on_each(r)
-            except Exception:
-                pass          # 推送失败（如界面已关闭）不影响测试本身
-        return i, r
 
-    # 并行探测：114 个国内 DNS 串行要跑几十秒到几分钟（大量服务器不可达时每次
-    # 都要等满超时）。单次探测是「独立 UDP socket + 阻塞收发」，无线程共享状态、
-    # 纯 IO 等待 —— 提高并发只增加文件描述符占用，无数据竞争。
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+def deep_health_check():
+    """深度体检（只读）：热节流事件 / 内存压缩 / 页面合并。
+
+    全部为只读探测，不改任何系统设置。热节流事件走事件日志
+    Kernel-Processor-Power Id=37（固件限制 CPU 频率），读不到 = 没有或权限不足。
+    """
+    res = {"ok": True, "thermal": [], "mem_compression": None,
+           "page_combining": None}
+
+    # ① 热节流事件（近 7 天，Kernel-Processor-Power Id=37）
     try:
-        from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=32) as ex:
-            for i, r in ex.map(work, jobs):
-                out[i] = r
-    except (ValueError, TypeError, AttributeError):
-        # 这几类是**代码 bug**（拆包形态不匹配、字段缺失…），不是环境问题。
-        # 一律上抛：绝不静默降级成串行掩盖过去 —— 旧实现就是在这里无声退化成
-        # 串行，让「并行从未生效」被当成「只是有点慢」藏了很久。
-        raise
-    except Exception:
-        # 仅环境类问题（线程/句柄不足等）才退化为串行，且入参形态与并行一致
-        out = [work(j)[1] for j in jobs]
-    out = [r for r in out if r]
-    out.sort(key=lambda x: (not x["ok"], x["ms"] if x["ms"] is not None else 9999))
+        script = (
+            "Get-WinEvent -FilterHashtable @{LogName='System';"
+            " ProviderName='Microsoft-Windows-Kernel-Processor-Power'; Id=37} "
+            "-MaxEvents 30 -ErrorAction SilentlyContinue | "
+            "ForEach-Object { $_.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss') }"
+        )
+        _rc, out = ps(script, timeout=45)
+        evts = [x.strip() for x in (out or "").splitlines() if x.strip()]
+        res["thermal"] = evts
+    except Exception as e:                       # noqa: BLE001
+        res["thermal"] = None
+        res["thermal_err"] = str(e)
+
+    # ② 内存压缩（1=启用 0=禁用；键不存在=系统默认）
+    try:
+        exists, _t, data = reg_read(
+            "HKLM\\SYSTEM\\CurrentControlSet\\Control\\MemoryManagement",
+            "MemoryCompression")
+        if exists:
+            res["mem_compression"] = int(data) == 1
+    except Exception:                             # noqa: BLE001
+        pass
+
+    # ③ 页面合并（DisablePageCombining：0=启用 1=禁用；键不存在=系统默认启用）
+    try:
+        exists, _t, data = reg_read(
+            "HKLM\\SYSTEM\\CurrentControlSet\\Control\\MemoryManagement",
+            "DisablePageCombining")
+        if exists:
+            res["page_combining"] = int(data) == 0
+    except Exception:                             # noqa: BLE001
+        pass
+
+    return res
+
+
+def thermal_throttle_recent(minutes=5):
+    """查最近 N 分钟内的 CPU 热节流事件（Kernel-Processor-Power Id=37）。
+
+    固件/系统因温度或功耗限制 CPU 频率时记录 Id=37。返回 {ok, count, latest}。
+    读不到 = 没有或权限不足。
+    """
+    script = (
+        "Get-WinEvent -FilterHashtable @{LogName='System';"
+        " ProviderName='Microsoft-Windows-Kernel-Processor-Power'; Id=37} "
+        "-MaxEvents 20 -ErrorAction SilentlyContinue | "
+        "Where-Object { $_.TimeCreated -gt (Get-Date).AddMinutes(-%d) } | "
+        "ForEach-Object { $_.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss') }"
+    ) % int(minutes)
+    try:
+        _rc, out = ps(script, timeout=45)
+    except Exception:                              # noqa: BLE001
+        return {"ok": False, "count": 0, "latest": None, "msg": "查询失败"}
+    if _rc != 0:
+        return {"ok": False, "count": 0, "latest": None,
+                "msg": "查询失败（PowerShell 退出码 %d）" % _rc}
+    evts = [x.strip() for x in (out or "").splitlines() if x.strip()]
+    return {"ok": True, "count": len(evts),
+            "latest": evts[0] if evts else None}
+
+
+def export_logs(path):
+    """汇总日志目录下的文件成一个文本（供排障时发出去）。
+
+    按文件名分类（操作日志 / 启动诊断 / 其他），只读，不修改任何系统设置。
+    单个日志最多截断 200KB，避免导出文件过大。
+    """
+    logs = []
+    seen = set()
+    for d in (LOG_DIR, DATA_ROOT):
+        if not os.path.isdir(d):
+            continue
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for f in names:
+            if not f.lower().endswith(".log"):
+                continue
+            full = os.path.join(d, f)
+            if full in seen:
+                continue
+            seen.add(full)
+            try:
+                logs.append((f, full, os.path.getsize(full)))
+            except OSError:
+                pass
+    if not logs:
+        return {"ok": False, "msg": "没有可导出的日志（日志目录为空）。"}
+
+    def _cat(name):
+        n = name.lower()
+        # 精确分类：新日志按文件名前缀（operation/runtime），旧日志按关键字兜底
+        if n.startswith("operation") or "uninstall" in n or "update" in n \
+                or "check" in n:
+            return "操作日志"
+        if n.startswith("runtime"):
+            return "运行时日志"
+        if "startup" in n or "boot" in n:
+            return "启动诊断"
+        return "其他日志"
+
+    lines = ["win系统工具箱 日志汇总",
+             "导出时间：%s" % time.strftime("%Y-%m-%d %H:%M:%S"), ""]
+    for name, full, size in logs:
+        lines.append("=" * 60)
+        lines.append("[%s] %s（%d 字节）" % (_cat(name), name, size))
+        lines.append("=" * 60)
+        try:
+            with open(full, "r", encoding="utf-8", errors="replace") as f:
+                content = f.read()
+            if len(content) > 200 * 1024:
+                content = content[:200 * 1024] + "\n...(截断)...\n"
+            lines.append(content)
+        except OSError as e:
+            lines.append("读取失败：%s" % e)
+        lines.append("")
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines))
+    except OSError as e:
+        return {"ok": False, "msg": "写入失败：%s" % e}
+    return {"ok": True, "path": path, "files": len(logs)}
+
+
+def read_logs(max_bytes=200 * 1024):
+    """读日志文件内容供界面「查看日志」直接显示。返回 [{name, size, text}]。
+
+    只读，不修改任何东西；单个文件最多截断 max_bytes（界面显示太长没用，
+    要完整内容用「导出日志」）。
+    """
+    out = []
+    seen = set()
+    for d in (LOG_DIR, DATA_ROOT):
+        if not os.path.isdir(d):
+            continue
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for f in names:
+            if not f.lower().endswith(".log"):
+                continue
+            full = os.path.join(d, f)
+            if full in seen:
+                continue
+            seen.add(full)
+            try:
+                size = os.path.getsize(full)
+                with open(full, "r", encoding="utf-8", errors="replace") as fh:
+                    content = fh.read()
+            except OSError:
+                continue
+            if len(content) > max_bytes:
+                content = content[:max_bytes] + "\n...(已截断，完整请用「导出日志」)..."
+            out.append({"name": f, "size": size, "text": content})
     return out
 
 
-def ping_host(host, count=4):
-    """ICMP ping a host, parse Windows `ping` output (Chinese/English locale aware).
+def boot_analysis(limit=12):
+    """开机耗时分析：诊断性能日志的事件 100（每次启动总耗时）+ 101（拖慢启动的应用）。
 
-    Returns {host, ip, ok, sent, recv, loss, avg}. `avg` is average RTT in ms.
+    ⚠️ 用 `ToXml()` 从 `EventData/Data@Name` 取值，**不解析 Message** ——
+    中文系统的 Message 是「启动时间 :  12345ms」这种本地化文案，各版本还不
+    一样；XML 里的 `BootTime` / `MainPathBootTime` 这些 Name 是稳定的。
+    （这条日志默认开启，不需要额外配置。）
     """
-    host = (host or "").strip() or "www.baidu.com"
-    rc, out = run(["ping", "-n", str(count), "-w", "1500", host], timeout=30)
-    ok = "TTL" in out.upper()
+    boots, slow = [], []
+    script = (
+        "$ErrorActionPreference='SilentlyContinue'; "
+        "$es = Get-WinEvent -LogName 'Microsoft-Windows-Diagnostics-Performance/Operational' "
+        "-MaxEvents 400; "
+        "$b = $es | Where-Object { $_.Id -eq 100 } | Select-Object -First %d; "
+        "foreach ($e in $b) {"
+        "  $x = [xml]$e.ToXml(); $d = @{};"
+        "  foreach ($n in $x.Event.EventData.Data) { $d[$n.Name] = $n.'#text' };"
+        "  \"B|$($e.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss'))|$($d['BootTime'])"
+        "|$($d['MainPathBootTime'])|$($d['BootPostBootTime'])\" }; "
+        "$s = $es | Where-Object { $_.Id -eq 101 } | Select-Object -First 40; "
+        "foreach ($e in $s) {"
+        "  $x = [xml]$e.ToXml(); $d = @{};"
+        "  foreach ($n in $x.Event.EventData.Data) { $d[$n.Name] = $n.'#text' };"
+        "  \"S|$($d['Name'])|$($d['Path'])|$($d['TotalTime'])\" }" % max(1, limit)
+    )
+    rc, out = ps(script, timeout=90)
+    for line in (out or "").splitlines():
+        line = line.strip()
+        p = line.split("|")
+        if len(p) < 2:
+            continue
+        if p[0] == "B" and len(p) >= 5:
+            def _ms(v):
+                try:
+                    return int(float(v))
+                except (TypeError, ValueError):
+                    return None
+            boots.append({"ts": p[1], "boot_ms": _ms(p[2]),
+                          "main_ms": _ms(p[3]), "post_ms": _ms(p[4])})
+        elif p[0] == "S" and len(p) >= 4:
+            try:
+                ms = int(float(p[3]))
+            except (TypeError, ValueError):
+                continue
+            slow.append({"name": p[1] or "（未记录名称）", "path": p[2] or "", "ms": ms})
+    boots = [x for x in boots if x["boot_ms"]]
+    slow.sort(key=lambda x: -x["ms"])
+    # 同一程序多次出现时合并（取最慢那次）
+    merged = {}
+    for x in slow:
+        k = (x["name"] or "").lower()
+        if k not in merged or x["ms"] > merged[k]["ms"]:
+            merged[k] = x
+    slow = sorted(merged.values(), key=lambda x: -x["ms"])[:12]
 
-    ip = None
-    m = re.search(r"\[(\d{1,3}(?:\.\d{1,3}){3})\]", out)
-    if m:
-        ip = m.group(1)
+    verdict, advice = "", []
+    if boots:
+        avg = sum(x["boot_ms"] for x in boots) / len(boots) / 1000.0
+        worst = max(boots, key=lambda x: x["boot_ms"])
+        last = boots[0]
+        verdict = ("近 %d 次开机平均 %.1f 秒，最近一次 %.1f 秒，最慢 %.1f 秒"
+                   % (len(boots), avg, (last["boot_ms"] or 0) / 1000.0,
+                      (worst["boot_ms"] or 0) / 1000.0))
+        if avg >= 60:
+            advice.append("平均超过 60 秒，偏慢：优先看下面的「拖慢启动的程序」，"
+                          "以及在「启动项」里停掉不用的自启软件。")
+        elif avg >= 30:
+            advice.append("30~60 秒属于常见区间；装了机械硬盘或自启软件多时会偏慢。")
+        else:
+            advice.append("启动速度正常。")
+        if slow:
+            advice.append("最拖时间的是「%s」（%.1f 秒）—— 不常用就禁掉自启。"
+                          % (slow[0]["name"], slow[0]["ms"] / 1000.0))
     else:
-        m = re.search(r"(?:来自|from)\s+(\d{1,3}(?:\.\d{1,3}){3})", out, re.I)
-        if m:
-            ip = m.group(1)
+        verdict = "没有读到开机耗时记录"
+        advice.append("这条日志默认开启，但部分精简系统/优化工具会关掉它；"
+                      "读不到不代表开机快。")
+    if slow and not boots:
+        advice.append("只读到了「拖慢启动的程序」（%d 个），没有总耗时记录。" % len(slow))
+    return {"boots": boots, "slow": slow, "verdict": verdict, "advice": advice}
 
-    sent = recv = loss = avg = None
-    m = re.search(r"(?:已发送|Sent)\s*=\s*(\d+)", out, re.I)
-    if m:
-        sent = int(m.group(1))
-    m = re.search(r"(?:已接收|Received)\s*=\s*(\d+)", out, re.I)
-    if m:
-        recv = int(m.group(1))
-    m = re.search(r"(\d+)%\s*(?:丢失|loss)", out, re.I)
-    if m:
-        loss = int(m.group(1))
-    m = re.search(r"(?:平均|Average)\s*=\s*(\d+)ms", out, re.I)
-    if m:
-        avg = int(m.group(1))
+
+# 常用日志（前 3 个是所有 Windows 都有的，后面几个按需存在）
+EVENT_LOGS = (
+    ("System", "系统"),
+    ("Application", "应用程序"),
+    ("Setup", "安装"),
+    ("Microsoft-Windows-WindowsUpdateClient/Operational", "Windows 更新"),
+    ("Microsoft-Windows-TaskScheduler/Operational", "计划任务"),
+    ("Microsoft-Windows-Diagnostics-Performance/Operational", "启动性能"),
+)
+
+EVENT_LEVELS = ((0, "全部"), (1, "严重"), (2, "错误"), (3, "警告"), (4, "信息"))
+
+
+def event_query(log_name="System", level=0, limit=200, keyword=""):
+    """通用事件日志查询（只读）。
+    """
+    log_name = str(log_name or "System")
+    try:
+        lim = max(1, min(int(limit or 200), 2000))
+        lvl = int(level or 0)
+    except (TypeError, ValueError):
+        lim, lvl = 200, 0
+    # 只允许白名单里的日志名，避免把用户输入直接拼进 PowerShell
+    if log_name not in [x[0] for x in EVENT_LOGS]:
+        log_name = "System"
+    _fh = "LogName='%s'" % log_name
+    if lvl:
+        _fh += "; Level=%d" % lvl
+    script = ("$ErrorActionPreference='SilentlyContinue'; "
+              "Get-WinEvent -FilterHashtable @{%s} -MaxEvents %d | "
+              "ForEach-Object { $m = ($_.Message -replace '\\s+',' '); "
+              "if ($m.Length -gt 300) { $m = $m.Substring(0,300) + '…' }; "
+              "\"$($_.TimeCreated.ToString('MM-dd HH:mm:ss'))`t"
+              "$($_.LevelDisplayName)`t$($_.ProviderName)`t$($_.Id)`t$m\" }"
+              % (_fh, lim))
+    rc, out = ps(script, timeout=90)
+    rows = []
+    kw = (keyword or "").strip().lower()
+    for line in (out or "").splitlines():
+        p = line.split("\t")
+        if len(p) < 5:
+            continue
+        rec = {"ts": p[0].strip(), "level": p[1].strip(),
+               "source": p[2].strip(), "id": p[3].strip(), "msg": "\t".join(p[4:]).strip()}
+        if kw and kw not in (rec["msg"] + " " + rec["source"] + " " + rec["id"]).lower():
+            continue
+        rows.append(rec)
+    # 三种"没有结果"要分开说，否则用户分不清「日志没记录」和「筛选太严」
+    if not (out or "").strip():
+        err = "该日志没有记录，或这条日志在这台机器上未启用"
+    elif not rows:
+        err = "有记录，但没有符合当前筛选条件的"
     else:
-        times = re.findall(r"(?:时间|time)\s*[=<>]\s*(\d+)ms", out, re.I)
-        if times:
-            avg = int(sum(int(t) for t in times) / len(times))
-
-    return {"host": host, "ip": ip, "ok": ok, "sent": sent, "recv": recv,
-            "loss": loss, "avg": avg}
+        err = ""
+    return {"rows": rows, "log": log_name, "level": lvl, "limit": lim,
+            "keyword": keyword or "", "error": err}
 
 
-def ping_once(host, timeout=1500):
-    """Single ICMP ping via Windows `ping -n 1`, return {host, ip, ok, ms}."""
-    rc, out = run(["ping", "-n", "1", "-w", str(timeout), host], timeout=10)
-    ok = "TTL" in out.upper()
-    ip = None
-    m = re.search(r"\[(\d{1,3}(?:\.\d{1,3}){3})\]", out)
-    if m:
-        ip = m.group(1)
-    else:
-        m = re.search(r"(?:来自|from)\s+(\d{1,3}(?:\.\d{1,3}){3})", out, re.I)
-        if m:
-            ip = m.group(1)
-    ms = None
-    m = re.search(r"(?:时间|time)\s*[=<>]\s*(\d+)ms", out, re.I)
-    if m:
-        ms = int(m.group(1))
-    return {"host": host, "ip": ip, "ok": ok, "ms": ms}
 
 
-# --------------------------------------------------------------------------
-# cleanup
-# --------------------------------------------------------------------------
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+def net_port_kill(pid):
+    """按 PID 结束进程（端口占用清理用）。返回 (ok, msg)。
+    """
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False, "PID 无效"
+    if pid <= 4:
+        return False, "系统核心进程（PID %d）不允许结束" % pid
+    _safe = {"system", "system idle process", "registry", "smss", "csrss",
+             "wininit", "winlogon", "services", "lsass", "svchost"}
+    try:
+        rc, out = ps("(Get-Process -Id %d -ErrorAction SilentlyContinue).ProcessName" % pid,
+                     timeout=15)
+        name = (out or "").strip().lower()
+        if name in _safe:
+            return False, "系统关键进程 %s 不允许结束" % name
+    except Exception:
+        pass
+    rc, out = ps("Stop-Process -Id %d -Force -ErrorAction SilentlyContinue; "
+                 "if (Get-Process -Id %d -ErrorAction SilentlyContinue) { 'STILL' } else { 'GONE' }"
+                 % (pid, pid), timeout=20)
+    if "GONE" in (out or ""):
+        return True, "已结束进程（PID %d）" % pid
+    return False, "结束失败：权限不足或进程已受保护"
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 def junk_targets(age_scale=1.0):
     """可清理项清单（分类：常规清理 / 浏览器缓存 / 系统缓存）。
-
-    每项带：
-      group — 常规清理 / 浏览器缓存 / 系统缓存（UI 分列显示，分类清楚）
-      level — recommend(建议清理) / ok(可以清理) / caution(谨慎清理)
-      what  — 这些文件是什么、删了会怎样
-      kind  — clear(清空目录内容) / files(只删指定文件名) / glob(通配多目录)
-      age   — 基准「最小文件年龄（小时）」，0 = 不限制。只给**真有风险**的项配：
-              临时文件（程序正在写）、内存转储（可能正在生成）、错误报告队列。
-              浏览器/缩略图缓存不配 —— 那些文件丢了随时重建，且被占用的会自动跳过。
-      min_age_hours — 按 age_scale 缩放后的实际阈值（本函数填好，下游直接用）
-
-    刻意不收：C:\\Windows\\Installer（Windows 安装程序缓存）—— 删了会导致
-    程序无法卸载/修复，风险收益不成比例。
     """
     win = os.environ.get("SystemRoot", r"C:\Windows")
     lad = os.environ.get("LOCALAPPDATA", "")
     pb = os.environ.get("ProgramData", r"C:\ProgramData")
+    roa = os.environ.get("APPDATA", "")                      # Roaming
+    home = os.environ.get("USERPROFILE", "")                 # 用户目录
     out = [
         # 临时文件：24 小时。**最该有阈值的一项** —— 程序正在写/待读的临时文件
         # 一旦被清掉，表现是那个程序莫名报错，而且很难联想到是清理工具干的。
@@ -6826,6 +4425,118 @@ def junk_targets(age_scale=1.0):
          "path": os.path.join(lad, "Vivaldi", "User Data", "Default", "Cache"),
          "kind": "clear", "group": "浏览器缓存", "level": "ok",
          "what": "Vivaldi 的网页缓存，清理后首次打开网页变慢。"},
+        {"id": "nv_shader", "name": "NVIDIA 着色器缓存 (DXCache/GLCache)",
+         "path": os.path.join(lad, "NVIDIA", "*Cache"),
+         "kind": "glob", "group": "系统缓存", "level": "ok",
+         "what": "N 卡驱动为 DirectX/OpenGL 游戏编译的着色器缓存。删除后驱动自动重建，"
+                 "只是游戏首次加载会重新编译着色器（略慢一次）；不影响驱动与游戏本体。"},
+        {"id": "nv_nvcache", "name": "NVIDIA 驱动缓存 (NV_Cache)",
+         "path": os.path.join(pb, "NVIDIA Corporation", "NV_Cache"),
+         "kind": "clear", "group": "系统缓存", "level": "ok",
+         "what": "NVIDIA 驱动层的着色器/驱动缓存（旧版驱动位置）。删除后自动重建，安全。"},
+        # ---- 系统级大块头（空间收益最大的一批）----
+        {"id": "windows_old", "name": "旧版 Windows 备份 (Windows.old)",
+         "path": os.path.join(os.path.splitdrive(win)[0] + os.sep, "Windows.old"),
+         "kind": "clear", "group": "系统残留", "level": "caution", "age": 24,
+         "what": "系统升级前的旧版本完整备份，通常十几~几十 GB。"
+                 "删除后**无法回退到旧版本**；确认新系统稳定再清。"},
+        {"id": "win_bt", "name": "升级临时文件 ($WINDOWS.~BT)",
+         "path": os.path.splitdrive(win)[0] + os.sep + "$WINDOWS.~BT",
+         "kind": "clear", "group": "系统残留", "level": "caution", "age": 24,
+         "what": "Windows 大版本升级过程中解包出来的临时安装文件。"
+                 "升级完成且稳定后可以删；正在升级时删会中断升级。"},
+        {"id": "win_ws", "name": "升级临时文件 ($WINDOWS.~WS)",
+         "path": os.path.splitdrive(win)[0] + os.sep + "$WINDOWS.~WS",
+         "kind": "clear", "group": "系统残留", "level": "caution", "age": 24,
+         "what": "升级安装程序的临时目录，与 $WINDOWS.~BT 同源。"},
+        {"id": "delivery_opt", "name": "交付优化缓存 (DeliveryOptimization)",
+         "path": os.path.join(win, "SoftwareDistribution", "DeliveryOptimization"),
+         "kind": "clear", "group": "系统残留", "level": "recommend",
+         "what": "Windows 更新用的 P2P 分发缓存（给别人/从别人传更新包用）。"
+                 "删除后系统会按需重建，不影响已安装的更新。"},
+        {"id": "panther", "name": "系统安装日志 (Panther)",
+         "path": os.path.join(win, "Panther"), "kind": "clear",
+         "group": "系统残留", "level": "ok",
+         "what": "Windows 安装/升级过程的日志。只在排查安装失败时需要，平时可以清。"},
+        {"id": "memory_dmp", "name": "系统内存转储 (MEMORY.DMP)",
+         "path": os.path.join(win, "MEMORY.DMP"), "kind": "file",
+         "group": "系统残留", "level": "ok", "age": 48,
+         "what": "蓝屏时写出的完整内存转储，单个文件通常几百 MB ~ 数 GB。"
+                 "只有要分析蓝屏原因时才需要；正在写入时不会删（按 48 小时门槛）。"},
+        {"id": "d3dscache", "name": "D3D 着色器缓存 (D3DSCache)",
+         "path": os.path.join(lad, "D3DSCache"), "kind": "clear",
+         "group": "系统缓存", "level": "ok",
+         "what": "Direct3D 应用的着色器缓存，删除后游戏/应用首次加载会重新编译（略慢一次）。"},
+        # ---- 应用缓存：第三方软件自己建的缓存目录，性质都是「删了会重建」。
+        # 只收**明确的缓存子目录**，绝不碰聊天记录/文档/已下载内容所在目录。
+        {"id": "wechat_cache", "name": "微信缓存 (FileStorage\\Cache)",
+         "path": os.path.join(home, "Documents", "WeChat Files", "*",
+                              "FileStorage", "Cache"),
+         "kind": "glob", "group": "应用缓存", "level": "ok",
+         "what": "微信里预览过的图片/视频/文件的缓存。聊天记录本体不在这里，"
+                 "删除后重新点开消息会重新下载。"},
+        {"id": "wechat4_cache", "name": "微信 4.x 缓存 (cache)",
+         "path": os.path.join(home, "Documents", "xwechat_files", "*", "cache"),
+         "kind": "glob", "group": "应用缓存", "level": "ok",
+         "what": "新版微信（4.x）的媒体缓存目录。"},
+        {"id": "qq_temp", "name": "QQ 临时文件",
+         "path": os.path.join(roa, "Tencent", "QQ", "Temp"), "kind": "clear",
+         "group": "应用缓存", "level": "ok",
+         "what": "QQ 运行时的临时目录（缩略图、更新包等），可清。"},
+        {"id": "office_cache", "name": "Office 文档缓存",
+         "path": os.path.join(lad, "Microsoft", "Office", "16.0", "OfficeFileCache"),
+         "kind": "clear", "group": "应用缓存", "level": "ok",
+         "what": "Office 的本地文档副本缓存（用于同步与恢复）。清理后首次打开略慢。"},
+        {"id": "teams_cache", "name": "Teams 缓存",
+         "path": os.path.join(lad, "Packages", "MSTeams_*", "LocalCache"),
+         "kind": "glob", "group": "应用缓存", "level": "ok",
+         "what": "新版 Teams 的本地缓存。删除后需重新登录/加载消息；聊天记录在服务器上不丢。"},
+        {"id": "discord_cache", "name": "Discord 图片缓存",
+         "path": os.path.join(roa, "discord", "Cache"), "kind": "clear",
+         "group": "应用缓存", "level": "ok",
+         "what": "Discord 的图片/表情缓存。"},
+        {"id": "discord_gpu", "name": "Discord 渲染缓存 (GPUCache)",
+         "path": os.path.join(roa, "discord", "GPUCache"), "kind": "clear",
+         "group": "应用缓存", "level": "ok",
+         "what": "Discord 的 GPU 着色器缓存，删除后首次渲染略慢。"},
+        {"id": "npm_cache", "name": "npm 缓存",
+         "path": os.path.join(lad, "npm-cache"), "kind": "clear",
+         "group": "应用缓存", "level": "ok",
+         "what": "npm 下载过的包缓存。清理后重装依赖会重新下载，不影响已装好的项目。"},
+        {"id": "pip_cache", "name": "pip 缓存",
+         "path": os.path.join(lad, "pip", "Cache"), "kind": "clear",
+         "group": "应用缓存", "level": "ok",
+         "what": "pip 下载的 wheel/sdist 缓存。清理后重装包会重新下载。"},
+        {"id": "uv_cache", "name": "uv 缓存",
+         "path": os.path.join(lad, "uv", "cache"), "kind": "clear",
+         "group": "应用缓存", "level": "ok",
+         "what": "Python uv 包管理器的下载缓存。"},
+        {"id": "yarn_cache", "name": "Yarn 缓存",
+         "path": os.path.join(lad, "Yarn", "Cache"), "kind": "clear",
+         "group": "应用缓存", "level": "ok",
+         "what": "Yarn（1.x）的包缓存。"},
+        {"id": "pnpm_store", "name": "pnpm 存储",
+         "path": os.path.join(lad, "pnpm-store"), "kind": "clear",
+         "group": "应用缓存", "level": "caution",
+         "what": "pnpm 的内容寻址存储。**已装项目的软链接可能失效** —— "
+                 "清理后需要在项目里重新 pnpm install 才能恢复。"},
+        {"id": "gradle_cache", "name": "Gradle 缓存",
+         "path": os.path.join(home, ".gradle", "caches"), "kind": "clear",
+         "group": "应用缓存", "level": "ok",
+         "what": "Gradle 依赖与构建缓存。清理后下次构建会重新下载（较慢），"
+                 "但也能修好「构建缓存损坏」这类玄学问题。"},
+        {"id": "cargo_cache", "name": "Cargo 下载缓存",
+         "path": os.path.join(home, ".cargo", "registry", "cache"), "kind": "clear",
+         "group": "应用缓存", "level": "ok",
+         "what": "Rust Cargo 的 crate 下载缓存（不含已编译产物）。"},
+        {"id": "adobe_media_cache", "name": "Adobe 媒体缓存",
+         "path": os.path.join(lad, "Adobe", "Common", "Media Cache Files"),
+         "kind": "clear", "group": "应用缓存", "level": "ok",
+         "what": "Premiere / After Effects 的媒体索引缓存。删除后首次打开工程会重建（较慢）。"},
+        {"id": "netease_cache", "name": "网易云音乐缓存",
+         "path": os.path.join(lad, "Netease", "CloudMusic", "Cache"), "kind": "clear",
+         "group": "应用缓存", "level": "ok",
+         "what": "试听与封面缓存（已下载的歌曲不在这里）。"},
     ]
     # 按档位缩放每项的基准阈值，下游（扫描 / 清理）统一读 min_age_hours，
     # 保证「预览的体积」与「实际删掉的东西」是同一套判定。
@@ -6839,16 +4550,8 @@ def junk_targets(age_scale=1.0):
     return out
 
 
-# 回收站（单独一项，说明与等级同样标注）
-JUNK_RECYCLE = {
-    "id": "recyclebin", "name": "回收站", "path": "SHELL:RecycleBin",
-    "kind": "recycle", "level": "caution", "group": "常规清理",
-    "what": "回收站里是你自己删除过的文件。清空后无法找回，请先确认没有想恢复的内容。",
-    "age": 0,        # 回收站无法按时间过滤（系统只提供整体清空），见 clean_junk
-}
 
 
-# ==========================================================================
 # 清理项的「文件年龄」阈值
 #
 # 为什么需要：clean_junk 原先遍历目录下**所有**条目直接删，完全不看文件多新 ——
@@ -6858,14 +4561,1110 @@ JUNK_RECYCLE = {
 #
 # 基准值（normal 档）取保守的安全阈值；档位只做**整体缩放**，
 # 避免 20 个清理项各配一个数字（难维护，用户也看不懂）。
-# ==========================================================================
 JUNK_AGE_MODES = {"off": 0.0, "normal": 1.0, "strict": 2.0}
 JUNK_AGE_DEFAULT = "normal"
 JUNK_AGE_LABELS = {
     "normal": "仅清理 1 天前的文件（推荐）",
     "strict": "仅清理 2 天前的文件（更保守）",
-    "off": "不限制文件年龄（可能误删正在用的文件）",
+    "off": "深度扫描：不限制文件年龄（含今天生成的，谨慎）",
 }
+
+
+# 功能自检（**只读**）：回答「这个功能在**这台机器**上能不能真正起作用」。
+#
+# 为什么需要它：用户反馈「有界面但感觉没起作用」。排查后功能都在，问题是
+# 用户无法判断「在自己这台机器上是否具备条件」（缺管理员 / 系统版本不支持 /
+# 缺命令行工具 / 没有可操作目标 / 需重启才生效）。本函数把这些前提逐项探明，
+# 每项给出 state + 一句人话说明 + 解决办法。
+#
+# 约束（改动前请先读懂）：
+#   * **全程只读** —— 不写注册表、不改服务、不创建任何文件；
+#   * 单项探测失败只标 unknown，**绝不能让整页崩**（每项都由 `_add` 兜住）；
+#   * 耗时的 PowerShell 检查合并成**一次**调用（多个布尔值），不起 N 个进程；
+#   * `state` 语义沿用项目约定：读不到 ≠ 不可用（unknown 单独一档）。
+FEATURE_STATES = ("ok", "need_admin", "unsupported", "no_cmd",
+                  "no_target", "need_reboot", "degraded", "unknown")
+_ADMIN_FIX = "右键 WinToolbox → 以管理员身份运行"
+
+# 最低系统要求的显示文案与排序位次（feature_probe 与界面共用一套口径）
+MIN_OS_TEXT = {"win7": "Windows 7", "win8": "Windows 8", "win81": "Windows 8.1",
+               "win10": "Windows 10", "win10_1903": "Win10 1903+",
+               "win10_2004": "Win10 2004+", "win11": "Windows 11"}
+_MIN_OS_RANK = {"": 0, "win7": 1, "win8": 2, "win81": 3, "win10": 4,
+                "win10_1903": 5, "win10_2004": 6, "win11": 7}
+_WIN_VER = {}
+
+
+def win_version():
+    """统一的系统版本判定，全工程唯一入口（带缓存）。
+
+    ⚠️ 不能用 `platform.release()`：Win11 会报成 "10"，靠它区分 10/11 永远失败。
+    必须看 build 号：6.1=Win7 / 6.2=Win8 / 6.3=Win8.1 /
+    10.0.10240~21999=Win10 / 10.0.22000+=Win11。
+    返回 dict（调用方不要改它；缓存里的是同一份数据，这里返回副本）。
+    ⚠️ 测试时若 monkeypatch `sys.getwindowsversion` 不生效（缓存已命中），
+    先调 `S._WIN_VER.clear()`；或直接 patch `S.win_version`。
+    """
+    if _WIN_VER:
+        return dict(_WIN_VER)
+    major = minor = build = 0
+    try:
+        v = sys.getwindowsversion()
+        major, minor, build = int(v.major), int(v.minor), int(v.build)
+    except Exception:
+        pass
+    if major == 6 and minor == 1:
+        name, short = "Windows 7", "Win7"
+    elif major == 6 and minor == 2:
+        name, short = "Windows 8", "Win8"
+    elif major == 6 and minor == 3:
+        name, short = "Windows 8.1", "Win8.1"
+    elif major == 10 and build >= 22000:
+        name, short = "Windows 11", "Win11"
+    elif major == 10:
+        name, short = "Windows 10", "Win10"
+    else:
+        # 不认识的版本不要瞎猜成 Win10 —— 直接带 build 号，便于排查
+        name, short = "Windows", "Windows (build %d)" % build
+    label = short if name == "Windows" else "%s (build %d)" % (name, build)
+    out = {"major": major, "minor": minor, "build": build,
+           "name": name, "short": short,
+           "is_win7": short == "Win7", "is_win8": short == "Win8",
+           "is_win81": short == "Win8.1", "is_win10": short == "Win10",
+           "is_win11": short == "Win11", "label": label}
+    _WIN_VER.update(out)
+    return dict(out)
+
+
+def _os_ok(min_os, ver):
+    """本机版本是否达到 `min_os`（空串 = 无要求，Win7 起都支持）。"""
+    need = _MIN_OS_RANK.get(min_os or "", 0)
+    if need <= 0:
+        return True
+    major = int(ver.get("major") or 0)
+    minor = int(ver.get("minor") or 0)
+    build = int(ver.get("build") or 0)
+    # 允许调用方只传 build（测试 / 外部探测）：按 build 反推主次版本
+    if not major and build:
+        if build >= 10240:
+            major, minor = 10, 0
+        elif build >= 9600:
+            major, minor = 6, 3
+        elif build >= 9200:
+            major, minor = 6, 2
+        elif build >= 7600:
+            major, minor = 6, 1
+    # 先按主次版本折成位次，再对 Win10 的两个 build 门槛单独判断
+    if major > 10 or (major == 10 and build >= 22000):
+        return True                       # Win11 一律达标
+    if major == 10:
+        if need <= 4:
+            return True                   # 只要是 Win10 就满足 win10 及以下
+        if need == 5:
+            return build >= 18362         # 1903
+        if need == 6:
+            return build >= 19041         # 2004
+        return build >= 22000             # need == 7 → win11（Win10 永远不达标）
+    if major == 6:
+        cur = {1: 1, 2: 2, 3: 3}.get(minor, 0)
+        return cur >= need
+    return False
+
+
+def _feature_ps_flags():
+    """一次 PowerShell 调用拿回多个「能不能用」的布尔值。
+    """
+    script = (
+        "$mpc=0; if (Get-Command -Name Get-MpComputerStatus -ErrorAction SilentlyContinue)"
+        " { $mpc=1 };"
+        "$mp=0; try { $null=Get-MpComputerStatus -ErrorAction Stop; $mp=1 } catch {};"
+        "$smc=0; try { $null=Get-CimClass -Namespace root\\wmi "
+        "-ClassName MSStorageDriver_FailurePredictStatus -ErrorAction Stop; $smc=1 } catch {};"
+        "$sm=0; try { $null=Get-CimInstance -Namespace root\\wmi "
+        "-ClassName MSStorageDriver_FailurePredictStatus -ErrorAction Stop; $sm=1 } catch {};"
+        "$ax=0; if (Get-Command Get-AppxPackage -ErrorAction SilentlyContinue) { $ax=1 };"
+        "$tcp=0; if (Get-Command Get-NetTCPConnection -ErrorAction SilentlyContinue) { $tcp=1 };"
+        "$st=0; if (Get-Command schtasks.exe -ErrorAction SilentlyContinue) { $st=1 };"
+        "$sg=0; if (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue) { $sg=1 };"
+        "'WTB|MPC={0}|MP={1}|SMC={2}|SMART={3}|APPX={4}|TCP={5}|SCHT={6}|SCHG={7}'"
+        " -f $mpc,$mp,$smc,$sm,$ax,$tcp,$st,$sg"
+    )
+    rc, out = ps(script, timeout=40)
+    m = re.search(r"WTB\|MPC=([01])\|MP=([01])\|SMC=([01])\|SMART=([01])"
+                  r"\|APPX=([01])\|TCP=([01])\|SCHT=([01])\|SCHG=([01])", out or "")
+    if not m:
+        return {k: None for k in _FEATURE_PS_KEYS}
+    return {k: (m.group(i + 1) == "1") for i, k in enumerate(_FEATURE_PS_KEYS)}
+
+
+# `_feature_ps_flags()` 的键顺序（必须与上面 -f 的占位符顺序一致，改一处要改两处）
+_FEATURE_PS_KEYS = ("mp_cmd", "mp", "smart_cls", "smart",
+                    "appx", "tcp", "schtasks", "get_sched")
+
+
+def _feature_reg_key_exists(path):
+    """读权限下注册表键是否存在（**只读**，不创建）。"""
+    if winreg is None:
+        return False
+    hive, sub = split_hive(path)
+    try:
+        with winreg.OpenKey(_HIVE_KEYS.get(hive) or winreg.HKEY_CURRENT_USER,
+                            sub, 0, winreg.KEY_READ):
+            return True
+    except OSError:
+        return False
+
+
+def _ecoqos_api_ok():
+    """EcoQoS 能力探测：直接问 Windows 能不能给自己的进程设效率模式。
+
+    ⚠️ **不能用「PowerThrottling 注册表键是否存在」判断** —— 那个键只在被组策略
+    或第三方软件写过时才存在，干净的 Win10 1709+/Win11 上本来就没有。按它判会
+    把「Win11 支持」误报成「系统不支持」（用户实测踩到）。
+    权威判据是 SetProcessInformation(ProcessPowerThrottling=4)：内核接受就是支持。
+
+    返回**三态**（探测失败与"能力缺失"必须能分开，否则会把探测异常说成不支持）：
+      · True  —— 内核接受，支持 EcoQoS；
+      · False —— 系统明确拒绝（API 存在但拒绝这个信息类），属于能力缺失；
+      · None  —— 探测本身失败（非 Windows / 加载 kernel32 出错 / 调用抛异常），
+                 调用方必须按「读取失败」处理，不能判 unsupported。
+    探测完立刻把状态改回 0（默认），不留副作用；失败也不抛异常。
+    """
+    try:
+        if os.name != "nt":
+            return None
+        _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        class _PTS(ctypes.Structure):
+            _fields_ = [("Version", ctypes.wintypes.ULONG),
+                        ("ControlMask", ctypes.wintypes.ULONG),
+                        ("StateMask", ctypes.wintypes.ULONG)]
+
+        st = _PTS()
+        st.Version = 1
+        st.ControlMask = 0x1        # PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+        st.StateMask = 0x1
+        _k32.SetProcessInformation.argtypes = [ctypes.wintypes.HANDLE, ctypes.c_int,
+                                               ctypes.c_void_p, ctypes.wintypes.DWORD]
+        _k32.SetProcessInformation.restype = ctypes.wintypes.BOOL
+        h = _k32.GetCurrentProcess()
+        ok = bool(_k32.SetProcessInformation(h, 4, ctypes.byref(st), ctypes.sizeof(st)))
+        if ok:
+            st.StateMask = 0        # 立刻恢复默认，别把当前进程留在限速态
+            _k32.SetProcessInformation(h, 4, ctypes.byref(st), ctypes.sizeof(st))
+        return ok
+    except Exception:
+        # 抛异常 = 探测没做成（缺 kernel32 / 参数结构不兼容 / ctypes 出错），
+        # 不能当成「内核拒绝」，所以给 None 而不是 False。
+        return None
+
+
+def _feature_uninstall_readable():
+    """三个卸载注册表根里**任意一个**能读就算可用（安装监视依赖它）。"""
+    if winreg is None:
+        return False
+    for hive, sub, flag in UNINSTALL_ROOTS:
+        root = winreg.HKEY_LOCAL_MACHINE if hive == "HKLM" else winreg.HKEY_CURRENT_USER
+        try:
+            with winreg.OpenKey(root, sub, 0, winreg.KEY_READ | flag):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _feature_json_probe(path, expect):
+    """只读探测一个 JSON 记录文件的状态 → `(state, data, err)`。
+
+    `state` 三态（必须分开，否则「读不到」会被说成「还没有记录」）：
+      · "missing" —— 文件确实不存在 = 功能上还没有记录，属 no_target；
+      · "ok"      —— 读到且类型正确；
+      · "bad"     —— 文件**在**但读不出来 / 解析失败 / 类型不对 = 探测失败 → unknown。
+
+    ⚠️ 不能直接看 `journal_load()` / `_gpu_backup_load()` 的返回值：这两个函数
+    内部把异常吞成默认值（[] / {}），于是「读失败」和「还没有记录」完全一样，
+    功能自检里会把权限问题误报成「没有可还原的对象」。
+    """
+    try:
+        os.stat(path)
+    except FileNotFoundError:
+        return "missing", None, ""
+    except OSError as e:
+        return "bad", None, (str(e).strip()[:90] or "无法访问该文件")
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception as e:
+        return "bad", None, (str(e).strip()[:90] or "解析失败")
+    if not isinstance(data, expect):
+        return "bad", None, "记录格式不正确"
+    return "ok", data, ""
+
+
+def _feature_drive_enum():
+    """独立判一次「固定磁盘枚举」→ `(ok, roots, err)`。
+
+    ⚠️ 不能只看 `list_drives()` 是否为空：它内部把异常吞成 []，于是「枚举失败」
+    和「真没有固定盘」返回值一模一样，按它判会把探测失败误标成 no_target。
+    这里直接问 GetLogicalDrives（不依赖 Windows 搜索索引，也不碰卷标/容量）。
+    """
+    if os.name != "nt":
+        return False, [], "非 Windows 环境"
+    try:
+        mask = int(ctypes.windll.kernel32.GetLogicalDrives())
+    except Exception as e:
+        return False, [], (str(e).strip()[:90] or "GetLogicalDrives 调用失败")
+    if not mask:
+        return False, [], "GetLogicalDrives 返回 0（无可用盘符）"
+    roots = []
+    for i in range(26):
+        if not (mask & (1 << i)):
+            continue
+        root = "%s:\\" % chr(ord("A") + i)
+        try:
+            if ctypes.windll.kernel32.GetDriveTypeW(root) != _DRIVE_FIXED:
+                continue
+        except Exception:
+            continue
+        roots.append(root)
+    return True, roots, ""
+
+
+def _feature_junk_hits():
+    """垃圾清理目标里「本机真实存在」的项数 / 总数（复用 junk_targets，不重写路径）。"""
+    targets = junk_targets()
+    hits = 0
+    for t in targets:
+        p = t.get("path") or ""
+        if not p:
+            continue
+        if "*" in p or "?" in p:
+            if glob.glob(p):
+                hits += 1
+        elif os.path.isdir(p):
+            hits += 1
+    return hits, len(targets)
+
+
+def _feature_power_plans():
+    """`powercfg /list` 是否可执行 + 计划清单（一次进程，两个功能共用）。"""
+    rc, out = run(["powercfg", "/list"], timeout=30)
+    act = _active_scheme().lower()
+    plans = []
+    for line in (out or "").splitlines():
+        m = re.search(r"([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})"
+                      r"\s+(?:\((.+?)\))?", line)
+        if not m:
+            continue
+        guid = m.group(1)
+        plans.append({"guid": guid, "name": (m.group(2) or "").strip(),
+                      "active": (guid.lower() == act) if act else ("*" in line)})
+    return rc == 0, plans
+
+
+def _feature_custom_plans(plans):
+    """非系统自带、且不是当前生效的计划（这些才允许删）。"""
+    builtin = {str(g).lower() for _lbl, g in POWER_TEMPLATES.values()}
+    return [p for p in plans
+            if (p.get("guid") or "").lower() not in builtin and not p.get("active")]
+
+
+def feature_probe():
+    """逐项探测本机功能可用性。返回 `[{group, name, state, note, fix}]`。
+    """
+    admin = is_admin()
+    ver = win_version()
+    # 三件较慢的事并行：PowerShell 合并探测 / powercfg / pnputil。
+    # 串行最多能到 4~5 秒，并行后通常 2 秒内（目标 <3 秒）。
+    box = {}
+    threads = []
+
+    def _w_ps():
+        box["ps"] = _feature_ps_flags()
+
+    def _w_pwr():
+        box["pwr"] = _feature_power_plans()
+
+    def _w_pnp():
+        try:
+            box["pnp"] = run(["pnputil", "/?"], timeout=15)[0] == 0
+        except Exception:
+            box["pnp"] = False
+
+    for fn in (_w_ps, _w_pwr, _w_pnp):
+        t = threading.Thread(target=fn, daemon=True)
+        threads.append(t)
+        t.start()
+    for t in threads:
+        t.join(timeout=45)
+
+    psf = box.get("ps") or {k: None for k in _FEATURE_PS_KEYS}
+    pc_ok, plans = box.get("pwr") or (False, [])
+    pnp_ok = bool(box.get("pnp"))
+    custom_plans = _feature_custom_plans(plans)
+    has_powercfg = shutil.which("powercfg") is not None
+
+    # 软件清单与磁盘清单都是**本地读**，很快；只读一次给多个项复用。
+    try:
+        apps = list_software() or []
+    except Exception:
+        apps = []
+    n_uninstall = sum(1 for x in apps if str(x.get("uninstall") or "").strip())
+    n_quiet = sum(1 for x in apps if str(x.get("quiet") or "").strip())
+    # 卸载项计数为 0 有两种成因：真没装软件，或卸载注册表读不到。先独立判可读性，
+    # 否则「读不到」会被说成「注册表里没有带卸载命令的程序」。
+    try:
+        uninstall_ok = bool(_feature_uninstall_readable())
+    except Exception:
+        uninstall_ok = None           # 探测本身失败 → unknown
+    # 磁盘：先独立探一次枚举能力，再看 list_drives() 的结果（它内部吞异常）
+    drive_ok, drive_roots, drive_err = _feature_drive_enum()
+    try:
+        drives = list_drives() or []
+    except Exception as e:
+        drives = []
+        drive_ok = False
+        drive_err = (str(e).strip()[:90] or "磁盘枚举失败")
+    readable_drives = [d for d in drives
+                       if d.get("root") and os.access(d["root"], os.R_OK)]
+    # ⚠️ junk_targets() 抛异常时必须兜住：不兜会直接掀翻 feature_probe，
+    # 整个自检页崩掉（违反模块头「绝不能让整页崩」）。
+    try:
+        junk_hits, junk_total = _feature_junk_hits()
+        junk_err = ""
+    except Exception as e:
+        junk_hits, junk_total = 0, 0
+        junk_err = (str(e).strip()[:90] or "未知原因")
+
+    out = []
+
+    def _add(group, name, fn, min_os="", fallback="", gate="unsupported"):
+        """单项兜底：先过版本门槛，再跑真实探测；任何异常都退化成 unknown。
+            回退必须真能跑通，否则等于虚标可用（重启显卡曾误用此档，已改 unsupported）；
+          · None — 不在这里判版本，由 fn 自己按 ver 决定。
+
+        """
+        if min_os and gate and not _os_ok(min_os, ver):
+            if gate == "no_target":
+                state = "no_target"
+                note = "本机 %s 没有商店预装应用，无需卸载" % ver["short"]
+            elif gate == "degraded":
+                state = "degraded"
+                note = "%s 上走替代方案（功能弱于完整实现）" % ver["short"]
+            else:
+                state = "unsupported"
+                note = "需要 %s，本机是 %s" % (
+                    MIN_OS_TEXT.get(min_os, min_os), ver["short"])
+            out.append({"group": group, "name": name, "state": state,
+                        "note": note, "fix": fallback or "", "min_os": min_os,
+                        "fallback": fallback or ""})
+            return
+        try:
+            state, note, fix = fn()
+        except Exception as e:
+            state, note, fix = ("unknown",
+                                "探测失败：%s" % (str(e).strip()[:90] or "未知原因"), "")
+        if state not in FEATURE_STATES:
+            state = "unknown"
+        out.append({"group": group, "name": name, "state": state,
+                    "note": note or "", "fix": fix or "", "min_os": min_os,
+                    "fallback": fallback or ""})
+
+    def _admin_ok(ok_note, admin_note="需要管理员权限才能写入系统设置"):
+        if admin:
+            return "ok", ok_note, ""
+        return "need_admin", admin_note, _ADMIN_FIX
+
+    # ---------------- 系统优化 ----------------
+    def _pause_update():
+        # ⚠️ 键存在性 ≠ 版本支持：HKLM\...\WindowsUpdate\UX\Settings 只在「设置过
+        # 暂停」之后才会被写出来，干净的 Win11 上同样没有这个键 —— 按它判会把新系统
+        # 误报成「系统版本较旧」（跟 EcoQoS 同一个坑）。版本门槛用 build：
+        # 暂停更新是 Win10 1903 (18362) 起的能力。
+        ver = win_version()
+        if (ver.get("build") or 0) < 18362:
+            return ("unsupported",
+                    "暂停更新需要 Win10 1903 (build 18362) 及以上，本机是 %s"
+                    % ver.get("short", "?"),
+                    "Win7/8.1 改用「服务」页：停止 Windows Update 服务 + 启动类型改禁用")
+        return _admin_ok("可写入更新暂停设置（挂起到 2099，不禁用服务）",
+                         "暂停更新要改 HKLM 下的更新设置")
+
+    def _defender_full_off():
+        if not admin:
+            return ("need_admin",
+                    "全关闭 Defender 需要管理员权限（8 个服务/驱动 + 4 个计划任务）",
+                    _ADMIN_FIX)
+        if psf["mp"] is True:
+            return ("ok", "可读取 Defender 状态，具备执行全关闭的前提", "")
+        if psf["mp"] is None or psf["mp_cmd"] is None:
+            return ("unknown", "PowerShell 探测失败，无法确认 Defender 状态",
+                    "点「重新检测」重试")
+        # ⚠️ 「读不到状态」和「本机没有这个模块」是两件事，必须分开判：
+        #   · mp_cmd=True 而 mp=False → 命令在、取值被拒（篡改防护/第三方杀软/被限制）
+        #     = **探测失败**（unknown），不能断言系统不支持。
+        if psf["mp_cmd"] is False:
+            return ("unsupported",
+                    "本机没有 Get-MpComputerStatus（Defender 模块缺失，"
+                    "常见于第三方杀软替换或精简系统）",
+                    "Win7/8/8.1 只有 SecurityHealthService，可在「系统服务」页禁用")
+        return ("unknown",
+                "Get-MpComputerStatus 存在但取不到状态（篡改防护开启、第三方杀软接管，"
+                "或 PowerShell 探测被限制）",
+                "先关闭第三方杀软/篡改防护，再点「重新检测」")
+
+    def _ecoqos():
+        # ⚠️ 判据顺序（踩过的坑写在注释里）：
+        #   1) 版本：EcoQoS 是 Win10 1709 (build 16299) 起的能力，更早的系统真没有；
+        #   2) 策略：PowerThrottlingOff=1 表示**已被全局关闭**（不是"不支持"）；
+        #      **不能拿 PowerThrottling 键是否存在当判据**：干净系统上那个键根本不存在，
+        #      按它判会把 Win11 误报成「不支持」（用户实测踩到）。
+        ver = win_version()
+        if (ver.get("build") or 0) < 16299:
+            return ("unsupported",
+                    "EcoQoS 需要 Win10 1709 (build 16299) 及以上，本机是 %s"
+                    % ver.get("short", "?"),
+                    "用「CPU 调试」页的优先级/亲和性达到类似效果")
+        off = None
+        try:
+            if winreg is not None:
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                                    r"SYSTEM\CurrentControlSet\Control\Power\PowerThrottling",
+                                    0, winreg.KEY_READ) as _k:
+                    off = winreg.QueryValueEx(_k, "PowerThrottlingOff")[0]
+        except OSError:
+            off = None                    # 键/值不存在 = 默认未配置（不是不支持）
+        if off == 1:
+            return ("ok", "效率模式已被全局关闭（PowerThrottlingOff=1）",
+                    "想恢复的话点「恢复全局节流」")
+        api_ok = _ecoqos_api_ok()
+        if api_ok is None:
+            # 探测本身没做成（加载 kernel32 失败 / ctypes 异常）→ 只能算读取失败。
+            return ("unknown", "EcoQoS 能力探测没有完成（SetProcessInformation 调用异常）",
+                    "点「重新检测」重试")
+        if api_ok is False:
+            return ("unsupported",
+                    "本机内核拒绝 ProcessPowerThrottling（SetProcessInformation 失败）",
+                    "用「CPU 调试」页的优先级/亲和性达到类似效果")
+        if not admin:
+            return ("need_admin", "系统支持 EcoQoS；关闭全局效率模式要写 HKLM 电源设置",
+                    _ADMIN_FIX)
+        return ("ok", "系统支持 EcoQoS；写入 PowerThrottlingOff=1 后需重启才全局生效",
+                "重启电脑后生效")
+
+    def _optimize_rules():
+        return _admin_ok("优化规则可写入 HKLM 服务/策略等系统位置",
+                         "应用优化规则要写 HKLM 服务/策略等系统位置")
+
+    def _optimize_undo():
+        if journal_state == "bad":
+            # 记录文件在但读不出来 ≠ 没有记录：只能算探测失败。
+            return ("unknown",
+                    "读取优化记录失败：%s" % (journal_err or "未知原因"),
+                    "以管理员身份运行后，点「重新检测」重试")
+        if not journal:
+            return ("no_target", "还没有可撤销的优化记录",
+                    "先在「系统优化」里应用一次优化")
+        if not admin:
+            return ("need_admin", "有 %d 条可撤销记录，但还原要写注册表" % len(journal),
+                    _ADMIN_FIX)
+        return ("ok", "有 %d 条可撤销的优化记录" % len(journal), "")
+
+    # ⚠️ journal_load() 把异常吞成 []，没法区分「读失败」与「还没有记录」，
+    # 所以先用 _feature_json_probe 独立探一次文件状态，再照旧拿数据给功能层复用。
+    journal_state, _j_data, journal_err = _feature_json_probe(JOURNAL, list)
+    try:
+        journal = journal_load() or []
+    except Exception as e:
+        journal, journal_state = [], "bad"
+        journal_err = (str(e).strip()[:90] or "读取失败")
+
+    _add("系统优化", "暂停更新", _pause_update,
+         min_os="win10_1903",
+         fallback="Win7/8/8.1 用「停止 Windows Update 服务 + 禁用启动类型」")
+    _add("系统优化", "全关闭 Defender", _defender_full_off, min_os="win10",
+         fallback="Win7/8/8.1 只有 SecurityHealthService，可在「系统服务」页禁用")
+    _add("系统优化", "关闭效率模式", _ecoqos, min_os="win10",
+         fallback="Win7/8/8.1 无 EcoQoS，用「CPU 调试」页的优先级/亲和性达到类似效果")
+    _add("系统优化", "应用优化规则", _optimize_rules)
+    _add("系统优化", "撤销上次优化", _optimize_undo)
+
+    # ---------------- 电源管理 ----------------
+    def _switch_plan():
+        if not has_powercfg:
+            return ("no_cmd", "找不到 powercfg.exe", "检查系统目录是否完整")
+        if not pc_ok:
+            # ⚠️ `powercfg /list` 在正常 Windows 上必然成功，且**不需要管理员**。它失败
+            # 只可能是探测本身出了问题（被安全软件拦、超时、环境异常），
+            # 而不是「系统不支持切换电源计划」—— 那是两回事，不能标 unsupported。
+            return ("unknown",
+                    "powercfg /list 没有返回结果（可能被安全软件拦截或超时）",
+                    "点「重新检测」重试；仍失败可手动跑 powercfg /list 确认")
+        return ("ok", "powercfg 可用，本机有 %d 个电源计划" % len(plans), "")
+
+    def _import_pow():
+        if not has_powercfg:
+            return ("no_cmd", "找不到 powercfg.exe", "检查系统目录是否完整")
+        # ⚠️ 非管理员下 powercfg -import 会**谎报成功**（返回 0 并打印 GUID）。
+        if not admin:
+            return ("need_admin",
+                    "非管理员时 powercfg -import 会谎报成功（实际没导入）",
+                    _ADMIN_FIX)
+        return ("ok", "可导入 .pow 并回读验证", "")
+
+    def _delete_plan():
+        # ⚠️ 顺序不能反：`powercfg /list` 失败时 plans=[] → custom_plans=[]，如果先判
+        # 「没有自建计划」就会把**探测失败**说成「本机只有系统自带计划」（同 _switch_plan）。
+        if not has_powercfg:
+            return ("no_cmd", "找不到 powercfg.exe", "检查系统目录是否完整")
+        if not pc_ok:
+            return ("unknown",
+                    "powercfg /list 没有返回结果（可能被安全软件拦截或超时）",
+                    "点「重新检测」重试；仍失败可手动跑 powercfg /list 确认")
+        if not admin:
+            return ("need_admin", "删除电源计划要写系统电源设置", _ADMIN_FIX)
+        if custom_plans:
+            return ("ok", "有 %d 个可删除的自建计划" % len(custom_plans), "")
+        return ("no_target", "本机只有系统自带计划，没有可删的自建计划",
+                "先导入或复制一个电源计划")
+
+    def _epp():
+        return _admin_ok("EPP 隐藏设置可写入 HKLM 电源设置",
+                         "调整 EPP 要写 HKLM 电源设置")
+
+    _add("电源管理", "切换电源计划", _switch_plan)
+    _add("电源管理", "导入 .pow 计划", _import_pow)
+    _add("电源管理", "删除电源计划", _delete_plan)
+    _add("电源管理", "EPP 隐藏设置", _epp)
+
+    # ---------------- 显卡伪装 ----------------
+    has_pnputil = shutil.which("pnputil") is not None
+
+    def _gpu_rename():
+        if not has_pnputil:
+            return ("no_cmd", "找不到 pnputil.exe", "检查系统目录是否完整")
+        # ⚠️ 光有 pnputil + 管理员还不够：本机可能**枚举不到任何显示适配器**
+        # （虚拟机纯软件渲染、远程桌面会话、独显/集显都被禁用）。那种情况功能本身
+        # 没坏，只是没有可改名对象 → no_target，不能让用户点进去发现列表是空的。
+        # 复用显卡页同一个枚举函数（gpu_adapters），不另写 WMI 查询。
+        if winreg is None:
+            return ("unknown", "当前环境无法读取注册表，无法枚举显示适配器",
+                    "点「重新检测」重试")
+        try:
+            adapters = gpu_adapters() or []
+        except Exception as e:
+            return ("unknown",
+                    "枚举显示适配器失败：%s" % (str(e).strip()[:90] or "未知原因"),
+                    "点「重新检测」重试")
+        if not adapters:
+            return ("no_target", "本机没有枚举到可改名的显示适配器",
+                    "独显/集显都被禁用或当前是远程会话时会出现这种情况")
+        return _admin_ok("可改写显卡显示名（写 Enum 设备实例 + 类键）",
+                         "改写显卡名称要写 HKLM 设备枚举键")
+
+    def _gpu_restart():
+        if not has_pnputil:
+            return ("no_cmd", "找不到 pnputil.exe", "检查系统目录是否完整")
+        # 与 _gpu_rename 同上：没有可操作的适配器时是 no_target，不是「不支持」。
+        if winreg is None:
+            return ("unknown", "当前环境无法读取注册表，无法枚举显示适配器",
+                    "点「重新检测」重试")
+        try:
+            adapters = gpu_adapters() or []
+        except Exception as e:
+            return ("unknown",
+                    "枚举显示适配器失败：%s" % (str(e).strip()[:90] or "未知原因"),
+                    "点「重新检测」重试")
+        if not adapters:
+            return ("no_target", "本机没有枚举到显示适配器，没有可重启的设备",
+                    "独显/集显都被禁用或当前是远程会话时会出现这种情况")
+        if not admin:
+            return ("need_admin", "重启显示设备需要管理员权限", _ADMIN_FIX)
+        # ⚠️ 不再标 degraded：微软文档里 /restart-device、/disable-device、
+        # 系统上「禁用→启用」这条替代路径根本不存在，标 degraded 等于虚标可用。
+        if _os_ok("win10_2004", ver):
+            return ("ok", "pnputil /restart-device 可用，可重启所选显示设备", "")
+        return ("unsupported",
+                "%s 的 pnputil 不支持 /restart-device 与 /disable-device"
+                "（Win10 2004 起才有），只能到设备管理器手动禁用/启用显示适配器"
+                % ver["short"],
+                "设备管理器 → 显示适配器 → 右键禁用 → 再右键启用")
+
+    def _gpu_restore():
+        if gpu_backup_state == "bad":
+            # 备份文件在但读不出来 ≠ 没有备份：只能算探测失败。
+            return ("unknown",
+                    "读取显卡改名备份失败：%s" % (gpu_backup_err or "未知原因"),
+                    "点「重新检测」重试")
+        if not gpu_backup:
+            return ("no_target", "还没有改名备份，无法还原", "先执行一次显卡改名")
+        if not admin:
+            return ("need_admin", "有改名备份，但还原要写注册表", _ADMIN_FIX)
+        return ("ok", "有改名备份，可还原原名", "")
+
+    # ⚠️ _gpu_backup_load() 同样把异常吞成 {}，分不清「没有备份」与「读不到备份」，
+    # 所以先用 _feature_json_probe 独立判一次文件状态。
+    gpu_backup_state, _gb_data, gpu_backup_err = _feature_json_probe(
+        _GPU_BACKUP_FILE, dict)
+    try:
+        gpu_backup = _gpu_backup_load() or {}
+    except Exception as e:
+        gpu_backup, gpu_backup_state = {}, "bad"
+        gpu_backup_err = (str(e).strip()[:90] or "读取失败")
+    if gpu_backup_state == "ok" and not isinstance(gpu_backup, dict):
+        gpu_backup_state, gpu_backup_err = "bad", "备份格式不正确"
+
+    _add("显卡伪装", "改写显卡名称", _gpu_rename)
+    # 版本不够就是真不支持（三个开关都是 Win10 2004 起），不再走 degraded
+    _add("显卡伪装", "重启显卡设备", _gpu_restart, min_os="win10_2004",
+         fallback="设备管理器 → 显示适配器 → 右键禁用 → 再右键启用")
+    _add("显卡伪装", "还原原名", _gpu_restore)
+
+    # ---------------- 软件管理 ----------------
+    # ⚠️ 计数为 0 不等于「本机没装带卸载命令的程序」：卸载注册表读不到时 apps 也是空，
+    # 那样会把权限问题误报成 no_target。先按可读性分一次流。
+    _UNIN_FIX = "以管理员身份运行后，点「重新检测」重试"
+
+    def _uninstall_app():
+        if uninstall_ok is None:
+            return ("unknown", "探测卸载注册表时出错", "点「重新检测」重试")
+        if not uninstall_ok:
+            return ("unknown", "读不到卸载注册表键（可能是权限或安全软件限制）", _UNIN_FIX)
+        if n_uninstall > 0:
+            return ("ok", "有 %d 个程序带卸载命令，可执行卸载" % n_uninstall, "")
+        return ("no_target", "注册表里没有带卸载命令的程序", "")
+
+    def _silent_uninstall():
+        if uninstall_ok is None:
+            return ("unknown", "探测卸载注册表时出错", "点「重新检测」重试")
+        if not uninstall_ok:
+            return ("unknown", "读不到卸载注册表键（可能是权限或安全软件限制）", _UNIN_FIX)
+        if n_quiet > 0:
+            return ("ok", "有 %d 个程序支持静默卸载" % n_quiet, "")
+        return ("no_target",
+                "没有程序提供 QuietUninstallString，会自动退回交互式卸载", "")
+
+    def _uninstall_uwp():
+        if psf["appx"] is None:
+            return ("unknown", "PowerShell 探测失败，无法确认预装应用清单",
+                    "点「重新检测」重试")
+        if psf["appx"]:
+            return ("ok", "Get-AppxPackage 可用，可枚举/卸载预装应用", "")
+        return ("no_cmd", "PowerShell 里没有 Get-AppxPackage（可能是精简系统）",
+                "安装 Appx 模块或用完整版 Windows")
+
+    def _install_monitor():
+        if _feature_uninstall_readable():
+            return ("ok", "可读取卸载注册表键，能记录安装前后的变化", "")
+        # 卸载注册表根在正常 Windows 上必然存在，读不到只可能是权限/安全软件限制
+        # —— 探测失败（unknown），不是「系统不支持安装监视」。
+        return ("unknown", "读不到卸载注册表键（可能是权限或安全软件限制）",
+                "以管理员身份运行后，点「重新检测」重试")
+
+    _add("软件管理", "卸载软件", _uninstall_app)
+    _add("软件管理", "静默卸载", _silent_uninstall)
+    _add("软件管理", "卸载预装应用", _uninstall_uwp, min_os="win10",
+         fallback="Win7/8/8.1 没有商店应用概念，此系统无需卸载预装应用",
+         gate="no_target")
+    _add("软件管理", "安装监视", _install_monitor)
+
+    # ---------------- 启动与服务 ----------------
+    def _startup_toggle():
+        return _admin_ok("可写 StartupApproved 标志来启停启动项",
+                         "启停启动项要写 StartupApproved 注册表键")
+
+    def _service_toggle():
+        return _admin_ok("可通过 SCM 启停系统服务",
+                         "启停系统服务需要服务控制管理器写权限")
+
+    def _task_manage():
+        has_schtasks = (shutil.which("schtasks") is not None
+                        or psf["schtasks"] is True)
+        if has_schtasks:
+            return ("ok", "schtasks 可用（本工具实际走 PowerShell ScheduledTasks cmdlet）",
+                    "")
+        if psf["get_sched"]:
+            return ("ok", "schtasks 被拦截，但可改用 PowerShell ScheduledTasks cmdlet", "")
+        if psf["schtasks"] is None:
+            return ("unknown", "PowerShell 探测失败，无法确认计划任务命令",
+                    "点「重新检测」重试")
+        return ("no_cmd", "schtasks.exe 与 ScheduledTasks 模块都不可用",
+                "检查安全软件是否拦截了计划任务命令")
+
+    _add("启动与服务", "启停启动项", _startup_toggle)
+    _add("启动与服务", "启停系统服务", _service_toggle)
+    _add("启动与服务", "管理计划任务", _task_manage)
+
+    # ---------------- 网络修复 ----------------
+    def _net_diagnose():
+        if shutil.which("netsh") is not None:
+            return ("ok", "netsh 可用，可执行网络诊断", "")
+        return ("no_cmd", "找不到 netsh.exe", "检查系统目录是否完整")
+
+    def _net_repair():
+        # 修复动作本身就是调 netsh 做 Winsock/TCP-IP 重置，命令不存在则整项不可用。
+        if shutil.which("netsh") is None:
+            return ("no_cmd", "找不到 netsh.exe", "检查系统目录是否完整")
+        return _admin_ok("可执行 Winsock/TCP/IP 重置",
+                         "网络修复要改系统网络配置，需要管理员权限")
+
+    _add("网络修复", "网络诊断", _net_diagnose)
+    _add("网络修复", "执行网络修复", _net_repair)
+
+    # ---------------- DNS 检测 ----------------
+    def _dns_ping():
+        if shutil.which("ping") is not None:
+            return ("ok", "ping.exe 可用，可做 Ping 测速与解析测试", "")
+        return ("no_cmd", "找不到 ping.exe", "检查系统目录是否完整")
+
+    _add("DNS 检测", "Ping 测速 / 解析", _dns_ping)
+
+    # ---------------- 端口与连接 ----------------
+    def _ports():
+        has_netstat = shutil.which("netstat") is not None
+        if psf["tcp"]:
+            return ("ok", "Get-NetTCPConnection 可用，可查看端口占用", "")
+        # Win7 没有 NetTCPIP 模块；只要 netstat 在，端口页就还能用（字段略少）。
+        if has_netstat:
+            return ("degraded",
+                    "%s 无 Get-NetTCPConnection，已回退 netstat -ano 解析（状态/地址字段略少）"
+                    % ver["short"], "")
+        if psf["tcp"] is None:
+            return ("unknown", "PowerShell 探测失败，无法确认端口查询能力",
+                    "点「重新检测」重试")
+        return ("no_cmd", "Get-NetTCPConnection 与 netstat 都不可用",
+                "检查系统目录是否完整")
+
+    # 版本门槛同样由 fn 自己判：Win7 没有 NetTCPIP 模块，走 netstat 回退
+    _add("端口与连接", "查看端口占用", _ports, min_os="win8",
+         fallback="Win7 自动回退 netstat -ano 解析（状态/地址字段略少）",
+         gate="degraded")
+
+    # ---------------- 垃圾清理 ----------------
+    def _junk_scan():
+        if junk_err:
+            # junk_targets() 出错 = 探测失败；这里必须自己兜住，
+            # 否则异常会掀翻整个 feature_probe（自检页整页崩）。
+            return ("unknown", "统计清理目标时出错：%s" % junk_err,
+                    "点「重新检测」重试")
+        if junk_total and junk_hits * 2 >= junk_total:
+            return ("ok", "%d/%d 类清理目标在本机存在，可扫描" % (junk_hits, junk_total), "")
+        if junk_hits == 0:
+            return ("no_target", "本机没有找到任何可清理的目标目录", "")
+        # 目标凑不够一半：功能本身能用，只是扫出来的结果偏少 → 降级可用，
+        # 不是 no_target（no_target 只留给「一个可清理对象都没有」）。
+        return ("degraded",
+                "只有 %d/%d 类目标存在，扫描结果会偏少" % (junk_hits, junk_total),
+                "正常使用一段时间产生缓存后再试")
+
+    def _junk_clean():
+        return _admin_ok("可清理垃圾（部分系统目录已具备写权限）",
+                         "部分系统目录需要提权，否则只能清理一部分")
+
+    _add("垃圾清理", "扫描垃圾（44 类目标）", _junk_scan)
+    _add("垃圾清理", "清理垃圾", _junk_clean)
+
+    # ---------------- 磁盘工具 ----------------
+    def _disk_scan():
+        # ⚠️ list_drives() 内部把异常吞成 []，直接判「空=没有固定盘」会把枚举失败
+        # 说成 no_target。所以靠独立探到的 drive_ok 分流。
+        if not drive_ok:
+            return ("unknown",
+                    "枚举固定磁盘失败：%s" % (drive_err or "未知原因"),
+                    "点「重新检测」重试")
+        if readable_drives:
+            return ("ok", "有 %d 个固定磁盘可读，可做重复文件/空文件夹扫描"
+                    % len(readable_drives), "")
+        if not drive_roots:
+            return ("no_target", "本机没有固定磁盘", "插入/挂载一块固定磁盘后再试")
+        return ("no_target", "没有可读的固定磁盘", "检查磁盘是否被占用或权限受限")
+
+    def _disk_smart_health():
+        if not admin:
+            return ("need_admin", "读取 SMART 计数器需要管理员权限", _ADMIN_FIX)
+        if psf["smart"] is None or psf["smart_cls"] is None:
+            return ("unknown", "PowerShell 探测失败，无法确认 SMART 能力",
+                    "点「重新检测」重试")
+        if psf["smart"]:
+            return ("ok", "WMI 可读到磁盘故障预测状态", "")
+        # ⚠️ 「类不存在」和「类在但取值失败」要分开：前者是能力缺失（纯 NVMe 常见），
+        # 后者只是查询被限制（可能是 WMI 损坏/权限），不能判 unsupported。
+        if psf["smart_cls"] is False:
+            return ("unsupported",
+                    "本机 WMI 没有 MSStorageDriver_FailurePredictStatus 类"
+                    "（纯 NVMe / 部分 SATA 驱动不上报此计数器）",
+                    "可用「磁盘工具」里的 Get-StorageReliabilityCounter 读数代替")
+        return ("unknown",
+                "该类存在但取不到 SMART 数据（WMI 查询被限制或驱动未上报）",
+                "点「重新检测」重试；仍失败可用 Get-StorageReliabilityCounter 查看")
+
+    _add("磁盘工具", "重复文件 / 空文件夹扫描", _disk_scan)
+    _add("磁盘工具", "磁盘 SMART 健康", _disk_smart_health)
+
+    # ---------------- 注册表清理 ----------------
+    def _reg_scan():
+        if _feature_reg_key_exists(r"HKLM\SOFTWARE") and \
+                _feature_reg_key_exists(r"HKCU\Software"):
+            return ("ok", "注册表可读，可扫描无效项", "")
+        # ⚠️ HKLM\SOFTWARE 与 HKCU\Software 在任何 Windows 上都存在，读不到只可能是
+        # 权限/沙箱/安全软件限制 —— 属**探测失败**，不是「系统不支持扫描注册表」。
+        return ("unknown", "读不到注册表主键（可能是权限或安全软件限制）",
+                "以管理员身份运行后重试")
+
+    def _reg_backup_restore():
+        return _admin_ok("可导出 .reg 备份并还原",
+                         "清理/备份/还原注册表需要管理员权限")
+
+    _add("注册表清理", "扫描无效项", _reg_scan)
+    _add("注册表清理", "清理 / 备份 / 还原", _reg_backup_restore)
+
+    # ---------------- 系统组件 ----------------
+    def _driver_enum():
+        if pnp_ok:
+            return ("ok", "pnputil /enum-drivers 可用，可枚举驱动包", "")
+        # ⚠️ no_cmd 只能由「文件根本不存在」推出（shutil.which 是硬事实）；
+        # `pnputil /?` 跑失败（返回非 0 / 超时 / 被拦）属于探测失败 → unknown。
+        if not has_pnputil:
+            return ("no_cmd", "找不到 pnputil.exe", "检查系统目录是否完整")
+        return ("unknown", "pnputil 存在但执行失败（可能被安全软件拦截或超时）",
+                "点「重新检测」重试")
+
+    def _winsxs_clean():
+        has_dism = (shutil.which("DISM.exe") is not None
+                    or shutil.which("dism") is not None)
+        if not has_dism:
+            return ("no_cmd", "找不到 DISM.exe", "检查系统目录是否完整")
+        return _admin_ok("DISM 可用，可清理 WinSxS 组件",
+                         "组件清理需要管理员权限")
+
+    _add("系统组件", "驱动包枚举", _driver_enum)
+    _add("系统组件", "组件清理 (WinSxS)", _winsxs_clean, min_os="win8",
+         fallback="Win7 用 cleanmgr /sageset 清理系统文件")
+
+    # ---------------- 高级启动 ----------------
+    def _advanced_boot():
+        if shutil.which("bcdedit") is None:
+            return ("no_cmd", "找不到 bcdedit.exe", "检查系统目录是否完整")
+        # bcdedit 无权限时会明确拒绝，所以这里把管理员作为硬前提。
+        return _admin_ok("bcdedit 可用，可安排重启进入高级启动",
+                         "修改启动配置需要管理员权限")
+
+    _add("高级启动", "重启进入高级启动", _advanced_boot, min_os="win8",
+         fallback="Win7 只支持 bcdedit 基础操作，没有恢复环境菜单")
+
+    # ---------------- 其它 ----------------
+    def _bsod_analyze():
+        d = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "Minidump")
+        try:
+            dumps = [f for f in os.listdir(d) if f.lower().endswith(".dmp")]
+        except (FileNotFoundError, NotADirectoryError):
+            dumps = []                    # 目录/文件都不存在 = 真的没有转储
+        except OSError as e:
+            # ⚠️ 权限不足（Minidump 默认要管理员）≠ 没有转储：读不到只能算探测失败，
+            # 否则非管理员用户会被告知「本机没有蓝屏转储文件」而看不到已存在的转储。
+            return ("unknown",
+                    "读不到 Minidump 目录：%s" % (str(e).strip()[:90] or "权限受限"),
+                    "以管理员身份运行后再「重新检测」")
+        if dumps:
+            return ("ok", "有 %d 个蓝屏转储文件可分析" % len(dumps), "")
+        return ("no_target", "本机没有蓝屏转储文件",
+                "发生一次蓝屏后系统才会生成 .dmp")
+
+    def _smart_probe():
+        """本机能直读几块盘的 SMART 磨损/温度（NVMe 规范日志页 / ATA 属性表）。
+        """
+        try:
+            rows = disk_smart(force=True) or []
+        except Exception as e:          # 探测本身不许把自检页带崩
+            return ("unknown", "SMART 直读失败：%s" % (str(e).strip()[:90] or "未知错误"),
+                    "点「重新检测」重试；仍失败可看「磁盘工具」里的 WMI 读数")
+        total = len(rows)
+        if not total:
+            # ⚠️ 这里用 "unknown" 而不是 "fail"：`FEATURE_STATES` 里**没有** "fail"
+            # 这个状态，`_add` 遇到不在表里的值会**静默降级**成 "unknown"
+            # 写 "fail" 等于写了一句永远走不到的死代码，看着像另有分支，其实没有。
+            # 语义上也确实是 unknown：探测本身没拿到数据，不代表这个能力不存在。
+            return ("unknown", "读不到物理磁盘列表",
+                    "多为存储控制器驱动异常或被安全软件限制；"
+                    "可用「磁盘工具」里的磁盘占用扫描代替")
+        # 直读成功的盘：`nvme` / `ata` 两个键只在真读到规范数据时才被置 True
+        hit = sum(1 for r in rows if r.get("nvme") or r.get("ata"))
+        if hit:
+            return ("ok", "%d/%d 块盘可直读 SMART" % (hit, total),
+                    "健康度、温度、通电时间都会显示")
+        return ("no_target", "本机 %d 块盘都读不到 SMART" % total,
+                "多为 NVMe 驱动不填 Wear / USB 桥不透传；"
+                "健康度会显示为空，这是正常的")
+
+    _add("其它", "蓝屏分析", _bsod_analyze)
+    _add("其它", "磁盘 SMART 直读", _smart_probe)
+
+    # ============ 以下为 2026-11-27 补齐的探测（此前只覆盖 34 项，漏了性能调优一大片）============
+
+    # ---------------- 显卡（GPU）性能 ----------------
+    def _gpu_switch():
+        # HAGS/全屏优化写 HKLM 类键；低延迟/最大性能写 nvlddmkm 键，要 NVIDIA。
+        if winreg is None:
+            return ("unknown", "当前环境无法读取注册表", "点「重新检测」重试")
+        try:
+            adapters = gpu_adapters() or []
+        except Exception:
+            return ("unknown", "枚举显示适配器失败", "点「重新检测」重试")
+        nvidia = any((a.get("vendor") or "").lower() == "nvidia" for a in adapters)
+        if not admin:
+            return ("need_admin", "切换 GPU 性能开关要写 HKLM", _ADMIN_FIX)
+        if nvidia:
+            return ("ok", "含 NVIDIA 显卡：HAGS / 全屏优化 / 低延迟 / 最大性能 4 个开关都可用", "")
+        return ("degraded", "无 NVIDIA 显卡：HAGS / 全屏优化可用；低延迟 / 最大性能需 NVIDIA", "")
+
+    def _gpu_clk_lock():
+        if not _nvidia_smi_bin():
+            return ("no_cmd", "找不到 nvidia-smi（非 NVIDIA 显卡或无驱动）",
+                    "低延迟 / 最大性能开关同样需要 NVIDIA")
+        if not admin:
+            return ("need_admin", "nvidia-smi 锁频需要管理员权限", _ADMIN_FIX)
+        return ("ok", "nvidia-smi 可用，可锁定核心频率（临时生效）", "")
+
+    def _gpu_power_limit():
+        if not _nvidia_smi_bin():
+            return ("no_cmd", "找不到 nvidia-smi（非 NVIDIA 显卡或无驱动）",
+                    "低延迟 / 最大性能开关同样需要 NVIDIA")
+        if not admin:
+            return ("need_admin", "nvidia-smi 功耗墙需要管理员权限", _ADMIN_FIX)
+        return ("ok", "nvidia-smi 可用，可设置功耗上限（临时生效）", "")
+
+    def _gpu_present_detect():
+        # ReBAR 要 nvidia-smi；VRR 要 dxdiag；BypassIO 要 fsutil；MPO 是注册表只读。
+        have = []
+        if _nvidia_smi_bin():
+            have.append("ReBAR")
+        if shutil.which("dxdiag"):
+            have.append("VRR")
+        if shutil.which("fsutil"):
+            have.append("BypassIO")
+        have.append("MPO")
+        return ("ok", "可检测：%s" % "、".join(have), "")
+
+    _add("显卡性能", "GPU 性能开关组", _gpu_switch)
+    _add("显卡性能", "GPU 锁频", _gpu_clk_lock)
+    _add("显卡性能", "GPU 功耗墙", _gpu_power_limit)
+    _add("显卡性能", "GPU 呈现检测", _gpu_present_detect)
+
+    # ---------------- CPU 调试 ----------------
+    def _cpu_affinity():
+        try:
+            topo = cpu_topology()
+        except Exception:
+            topo = None
+        if not topo:
+            return ("unknown", "读不到 CPU 拓扑", "点「重新检测」重试")
+        if not admin:
+            return ("need_admin", "绑核要写进程亲和，需要管理员", _ADMIN_FIX)
+        mixed = bool(topo.get("p_logicals")) and bool(topo.get("e_logicals"))
+        if mixed:
+            return ("ok", "大小核混合架构（P %d / E %d），可绑 P/E 核"
+                    % (topo.get("p_cores"), topo.get("e_cores")), "")
+        return ("degraded", "非大小核架构，只能用「全核 / 仅物理核」绑核", "")
+
+    def _timeslice():
+        return _admin_ok("可写 Win32PrioritySeparation 前台/后台时间片策略",
+                         "写时间片要改 HKLM，需要管理员")
+
+    _add("CPU 调试", "大小核调度（绑核）", _cpu_affinity)
+    _add("CPU 调试", "前台时间片", _timeslice)
+
+    # ---------------- 内存与缓存 ----------------
+    def _memory_clear():
+        return _admin_ok("可调 NtSetSystemInformation 清理待机内存列表",
+                         "需要管理员 + SeProfileSingleProcessPrivilege 特权")
+
+    def _file_cache():
+        return _admin_ok("可调系统文件缓存工作集（CacheSet 同机制）",
+                         "需要管理员权限")
+
+    def _timer_resolution():
+        # ⚠️ 别就地 `ctypes.WinDLL("winmm")` 裸调：feature_probe 整个跑在后台线程里，
+        # 裸调没有 argtypes/restype、也不复用 services._win 里已签名的 winmm 句柄。
+        # 改用现成的 query_timer_resolution()（NtQueryTimerResolution 只读、签名齐全）。
+        try:
+            q = query_timer_resolution()
+        except Exception as e:
+            return ("unknown", "计时器分辨率探测失败：%s" % (str(e).strip()[:60] or "未知"),
+                    "点「重新检测」重试")
+        if q.get("ok"):
+            return ("ok", "可查询计时器分辨率，支持提升精度到 1ms", "")
+        return ("unknown", "计时器分辨率查询失败：%s" % (q.get("msg") or "未知"),
+                "点「重新检测」重试")
+
+    _add("内存与缓存", "待机内存清理", _memory_clear)
+    _add("内存与缓存", "文件缓存调整", _file_cache)
+    _add("内存与缓存", "计时器精度", _timer_resolution)
+
+    # ---------------- 存储与音频 ----------------
+    def _ntfs_switch():
+        return _admin_ok("可写 NtfsDisableLastAccessUpdate / 8dot3 开关",
+                         "需要管理员权限")
+
+    def _audio_wake():
+        return _admin_ok("可写音频类 PowerSettings 键（保持唤醒）",
+                         "需要管理员权限")
+
+    def _mmcss():
+        return _admin_ok("可写 MMCSS 音频优先级键",
+                         "需要管理员权限")
+
+    def _disk_sleep():
+        if not has_powercfg:
+            return ("no_cmd", "找不到 powercfg.exe", "检查系统目录是否完整")
+        return _admin_ok("powercfg 可写硬盘电源 / 防睡眠超时",
+                         "需要管理员权限")
+
+    _add("存储与音频", "NTFS 开关（最后访问 / 8.3）", _ntfs_switch)
+    _add("存储与音频", "音频设备保持唤醒", _audio_wake)
+    _add("存储与音频", "MMCSS 低延迟音频", _mmcss)
+    _add("存储与音频", "硬盘电源 / 防睡眠", _disk_sleep)
+
+    # ---------------- 网络增强 ----------------
+    def _net_tuning():
+        if shutil.which("netsh") is None:
+            return ("no_cmd", "找不到 netsh.exe", "检查系统目录是否完整")
+        return _admin_ok("netsh 可用，可设 TCP 自动调优 / QoS / DNS",
+                         "需要管理员权限")
+
+    _add("网络增强", "TCP 调优 / QoS / DNS", _net_tuning)
+
+    # ---------------- 其它（补） ----------------
+    def _clipboard():
+        try:
+            ctypes.windll.user32.AddClipboardFormatListener
+            return ("ok", "可监听剪贴板变化（AddClipboardFormatListener）", "")
+        except Exception:
+            return ("no_cmd", "user32.AddClipboardFormatListener 不可用",
+                    "检查系统完整性")
+
+    def _undo_center():
+        try:
+            n = len(history_list(limit=200) or [])
+        except Exception:
+            return ("unknown", "读取撤销记录失败", "点「重新检测」重试")
+        if n:
+            return ("ok", "有 %d 个可撤销批次" % n, "")
+        return ("no_target", "还没有撤销记录", "先执行一次写操作（优化 / 改名等）")
+
+    def _file_unlock():
+        return _admin_ok("可枚举占用文件的进程并结束",
+                         "需要管理员权限")
+
+    def _game_mode():
+        return _admin_ok("可写游戏模式 / 全屏优化注册表",
+                         "需要管理员权限")
+
+    _add("其它", "剪贴板历史", _clipboard)
+    _add("其它", "撤销中心", _undo_center)
+    _add("其它", "文件解锁", _file_unlock)
+    _add("其它", "游戏模式自定义", _game_mode)
+
+    return out
 
 
 def junk_age_scale(mode=None):
@@ -6873,19 +5672,10 @@ def junk_age_scale(mode=None):
     return JUNK_AGE_MODES.get(str(mode or JUNK_AGE_DEFAULT).strip().lower(), 1.0)
 
 
-def _age_cutoff(min_age_hours):
-    """把「最小年龄（小时）」转成 mtime 截止时间戳；0/无效 → None（不限制）。"""
-    try:
-        h = float(min_age_hours or 0)
-    except (TypeError, ValueError):
-        return None
-    return (time.time() - h * 3600.0) if h > 0 else None
 
 
 def _file_old_enough(path, cutoff):
     """文件是否「够旧」。cutoff=None 表示不限制。
-
-    读不到 mtime 时返回 False（保守：不动它）—— 宁可少删，不可误删。
     """
     if cutoff is None:
         return True
@@ -6897,13 +5687,6 @@ def _file_old_enough(path, cutoff):
 
 def _prune_dir(path, cutoff, collect=None):
     """递归删掉目录里「够旧」的文件，空目录一并删掉。返回 (释放字节, 错误数)。
-
-    自下而上（topdown=False）遍历：先清空子目录才能把子目录本身删掉。
-    cutoff=None 时行为与原先的 shutil.rmtree 接近（全部删）。
-
-    `collect` 非 None 时**只收集够旧的文件路径、不删任何东西**（供「移入回收站」
-    模式用：先把要删的攒起来，再一次性交给 `_recycle_many` —— 回收站每个文件
-    都要建 $I/$R 记录，逐个调用实测 3.4 秒/个，批量 45 毫秒/个，差 76 倍）。
     """
     freed = 0
     errors = 0
@@ -6933,108 +5716,8 @@ def _prune_dir(path, cutoff, collect=None):
     return freed, errors
 
 
-def dir_size(path, cap=200000, min_age_hours=0):
-    """目录占用。`min_age_hours>0` 时只统计**够旧**的文件（与清理口径一致）。
-
-    清理侧按文件年龄过滤，所以统计侧也必须过滤 —— 否则预览的体积与实际删掉的
-    对不上，用户会以为工具算错了。
-
-    ⚠️ 用 `os.scandir` 递归，**不**用 `os.walk` + `os.path.getsize`：Windows 的
-    `DirEntry.stat()` 直接读目录项里已缓存的属性，不必为每个文件再单独走一次
-    系统调用。实测 `wu_cache`（1.7 GB / 上万文件）：19.4s → 4s 左右，
-    垃圾扫描整轮从 50s 降到可接受范围。
-    """
-    total = 0
-    n = 0
-    if not path or not os.path.isdir(path):
-        return 0, 0
-    cutoff = _age_cutoff(min_age_hours)
-
-    def _walk(p):
-        nonlocal total, n
-        try:
-            with os.scandir(p) as it:
-                for e in it:
-                    if n > cap:
-                        return
-                    try:
-                        if e.is_dir(follow_symlinks=False):
-                            _walk(e.path)
-                            continue
-                        st = e.stat(follow_symlinks=False)
-                    except OSError:
-                        continue        # 读不到就跳过（不猜大小）
-                    if cutoff is not None and st.st_mtime > cutoff:
-                        continue
-                    total += st.st_size
-                    n += 1
-        except OSError:
-            pass                        # 子目录无权限/已消失：跳过，不影响其它目录
-
-    _walk(path)
-    return total, n
 
 
-def recycle_bin_size():
-    """回收站占用。
-
-    ⚠️ 别再用 PowerShell + Shell.Application COM 求合（原实现）——实测这台机器
-    回收站有 **1.8 万项**，COM 枚举要 **36~46 秒**，且随负载剧烈波动（15s→51s），
-    是垃圾扫描里**唯一的瓶颈**（其余 19 项合计才 ~15s；它一项就把整轮扫描从
-    7s 拖到 50s+，也让回归的 45s 等待偶发超时）。
-    回收站本质就是 `X:\\$Recycle.Bin\\<SID>\\` 目录：`$R*` 是真实数据、
-    `$I*` 是元数据（不占实际大小）。直接 `os.scandir` 求和实测 **0.5 秒**，
-    数值与 Shell API 一致（实测差 <1KB）。查不到时退回 Shell API。
-    """
-    if os.name != "nt":
-        return 0
-    total, enumerated = 0, False
-    try:
-        for d in list_drives():
-            bin_dir = os.path.join(d["root"], "$Recycle.Bin")
-            if not os.path.isdir(bin_dir):
-                continue
-            try:
-                sids = os.scandir(bin_dir)
-            except OSError:
-                continue
-            with sids:
-                enumerated = True
-                for sid in sids:
-                    if not sid.is_dir(follow_symlinks=False):
-                        continue
-                    try:
-                        f = os.scandir(sid.path)
-                    except OSError:
-                        continue          # 别人 SID 读不到（非管理员）：跳过
-                    with f:
-                        for ent in f:
-                            if not ent.name.startswith("$R"):
-                                continue  # $I* 是元数据，不计
-                            try:
-                                if ent.is_dir(follow_symlinks=False):
-                                    s, _m = dir_size(ent.path, min_age_hours=0)
-                                    total += s
-                                else:
-                                    total += ent.stat(follow_symlinks=False).st_size
-                            except OSError:
-                                pass
-    except Exception:
-        enumerated = False
-    if enumerated:
-        return total
-    # 退回 Shell API：SHQueryRecycleBinW(NULL) = 所有驱动器汇总
-    try:
-        info = _SHQUERYRBINFO()
-        info.cbSize = ctypes.sizeof(_SHQUERYRBINFO)
-        fn = ctypes.windll.shell32.SHQueryRecycleBinW
-        fn.argtypes = [ctypes.c_wchar_p, ctypes.POINTER(_SHQUERYRBINFO)]
-        fn.restype = ctypes.c_long
-        if fn(None, ctypes.byref(info)) == 0:
-            return int(info.i64Size)
-    except Exception:
-        pass
-    return 0
 
 
 def _glob_dirs(pattern):
@@ -7054,6 +5737,16 @@ def junk_item_size(tid, age_scale=1.0):
         if t["id"] != tid:
             continue
         age = t.get("min_age_hours") or 0
+        if t["kind"] == "file":
+            _p = t["path"]
+            if not os.path.isfile(_p):
+                return dict(t, size=0, files=0)
+            if not _file_old_enough(_p, _age_cutoff(age)):
+                return dict(t, size=0, files=0)
+            try:
+                return dict(t, size=os.path.getsize(_p), files=1)
+            except OSError:
+                return dict(t, size=0, files=0)
         if t["kind"] == "glob":
             size, n = 0, 0
             for d in _glob_dirs(t["path"]):
@@ -7085,396 +5778,22 @@ def scan_junk(age_scale=1.0):
     return [out[i] for i in order if i in out]
 
 
-def clean_junk(ids, age_scale=1.0, recycle=False):
-    """清理选中的项。按 `age_scale` 对应的阈值只删「够旧」的文件。
-
-    ⚠️ 原实现遍历目录下**所有**条目直接删（目录走 shutil.rmtree），完全不看文件
-    多新 —— 程序刚创建、过几秒才读的临时文件会被当垃圾清掉；被占用的只是"删失败"
-    计数，**没被占用但正要用的就直接没了**（现象是某程序莫名报错，极难联想到
-    是清理工具干的）。现在改为逐文件判断 mtime，新文件一律不动。
-
-    `recycle=True` 时改为**先移入回收站**（可还原）。代价是慢：回收站每个文件都要
-    建 $I/$R 记录，实测批量约 45 毫秒/个 —— 5186 个文件要 3~4 分钟，所以**默认
-    关闭**，由用户在确认框里自己权衡（`False` = 直接删除，快）。
-    """
-    results = []
-    # 回收站不在 junk_targets() 里（它单独是 JUNK_RECYCLE），不并进来那条
-    # recycle 分支就永远走不到 —— 用户勾了回收站也拿不到任何结果行。
-    scale = age_scale
-    for t in list(junk_targets(scale)) + [dict(JUNK_RECYCLE, min_age_hours=0)]:
-        if t["id"] not in ids:
-            continue
-        freed = 0
-        errors = 0
-        skipped = 0          # 因"太新"而跳过的文件数 —— 要如实报给用户
-        recycled_n = 0
-        if t["kind"] == "recycle":
-            rc, _ = ps("Clear-RecycleBin -Force -ErrorAction SilentlyContinue")
-            results.append({"id": t["id"], "name": t["name"], "freed": 0,
-                            "ok": rc == 0, "skipped": 0,
-                            "note": "已清空回收站（系统不返回释放量，未计入合计；"
-                                    "回收站不支持按时间过滤，会清掉其中全部内容）"})
-            continue
-        cutoff = _age_cutoff(t.get("min_age_hours") or 0)
-        bases = ([p for p in _glob_dirs(t["path"])]
-                 if t["kind"] == "glob" else [t["path"]])
-        if recycle:
-            # 先把「够旧」的文件攒起来，再一次性交给回收站（批量快 76 倍）
-            pend, pend_dirs = [], []
-            for base in bases:
-                if not os.path.isdir(base):
-                    continue
-                for entry in os.listdir(base):
-                    full = os.path.join(base, entry)
-                    if t["kind"] == "files" and entry.lower() not in (
-                            "thumbcache_256.db", "thumbcache_1024.db",
-                            "iconcache_256.db", "iconcache_1024.db"):
-                        continue
-                    if os.path.isdir(full):
-                        s, _e = _prune_dir(full, cutoff, collect=pend)
-                        freed += s
-                        pend_dirs.append(full)
-                    elif _file_old_enough(full, cutoff):
-                        try:
-                            freed += os.path.getsize(full)
-                        except OSError:
-                            pass
-                        pend.append(full)
-                    else:
-                        skipped += 1
-            if pend:
-                ok_n, bad_n = _recycle_many(pend)
-                recycled_n = ok_n
-                errors += bad_n
-                # 文件搬走了，回头把空出来的目录删掉
-                for d in pend_dirs:
-                    if os.path.isdir(d):
-                        _prune_dir(d, cutoff)
-        else:
-            for base in bases:
-                if not os.path.isdir(base):
-                    continue
-                for entry in os.listdir(base):
-                    full = os.path.join(base, entry)
-                    if t["kind"] == "files" and entry.lower() not in (
-                            "thumbcache_256.db", "thumbcache_1024.db",
-                            "iconcache_256.db", "iconcache_1024.db"):
-                        continue
-                    try:
-                        if os.path.isdir(full):
-                            s, err = _prune_dir(full, cutoff)
-                            freed += s
-                            errors += err
-                        else:
-                            if not _file_old_enough(full, cutoff):
-                                skipped += 1
-                                continue
-                            freed += os.path.getsize(full)
-                            os.remove(full)
-                    except Exception:
-                        errors += 1
-        note = "" if bases else "目录不存在"
-        _tips = []
-        if skipped:
-            if t.get("min_age_hours"):
-                _tips.append("保留了 %d 个较新的文件（%g 小时内的不动）"
-                             % (skipped, t["min_age_hours"]))
-            else:
-                _tips.append("保留了 %d 个较新的文件" % skipped)
-        if recycled_n:
-            _tips.append("其中 %d 个已移入回收站（可还原）" % recycled_n)
-        if _tips:
-            note = "；".join(_tips)
-        results.append({"id": t["id"], "name": t["name"], "freed": freed,
-                        "ok": errors == 0, "errors": errors,
-                        "skipped": skipped, "recycled": recycled_n,
-                        "note": note})
-    if "recyclebin" in ids and not any(r["id"] == "recyclebin" for r in results):
-        ps("Clear-RecycleBin -Force -ErrorAction SilentlyContinue")
-    return results
 
 
-# ==========================================================================
-# 深度清理四件套（空文件夹清理 / 重复文件查找 / 文件夹占用分析 /
-#                文件粉碎）—— 统一原则：扫描只读，删除先过确认与退路
-# ==========================================================================
-DEFAULT_SCAN_ROOTS = ("Downloads", "Documents", "Desktop", "Pictures", "Videos", "Music")
-# 已知文件夹名 → 用户目录下的子目录（不能靠环境变量，那几个不是环境变量）
-# 已知文件夹的**标准名**（供 known_folder() 用；别和下面那个
-# `_KNOWN_FOLDERS`（名字→GUID 映射表）重名 —— 同名会静默覆盖）
-_KNOWN_FOLDER_NAMES = {"desktop": "Desktop", "documents": "Documents",
-                       "downloads": "Downloads", "pictures": "Pictures",
-                       "videos": "Videos", "music": "Music"}
-# 盘根写法：`C:` / `C:\` / `d:/` 都算（下面 _scan_roots 会归一成 `C:\`）
-_DRIVE_ROOT_RE = re.compile(r"^[A-Za-z]:[\\/]?$")
 
 
-def _scan_roots(roots=None):
-    """把用户给的路径 / 盘根 / 已知文件夹名 / 环境变量名解析成真实存在的目录。
-
-    去重、保序。
-    已知文件夹走 `known_folder()`（SHGetKnownFolderPath）——**必须走它**：
-    很多机器的「下载 / 桌面 / 文档」被重定向到 D 盘，直接拼 %USERPROFILE%
-    会得到一个不存在的路径（这台机器就是如此），扫描会静默扫 0 个。
-    """
-    out, seen = [], set()
-    for r in (roots or DEFAULT_SCAN_ROOTS):
-        r = str(r)
-        std = _KNOWN_FOLDER_NAMES.get(r.lower())
-        if std:
-            p = known_folder(std) or os.path.join(
-                os.environ.get("USERPROFILE", ""), std)
-        elif _DRIVE_ROOT_RE.match(r):
-            # 盘根（整盘扫描用）。⚠️ 必须排在 isupper() 之前：`"C:\\".isupper()`
-            # 为真，会被当成环境变量名去 os.environ.get("C:\\") → 拿空串 →
-            # 这个盘被**静默丢掉**（扫 0 个，还看不出哪儿错了）。
-            p = r[:2].upper() + "\\"
-        elif r.isupper():
-            p = os.environ.get(r, "")
-        else:
-            p = os.path.expandvars(os.path.expanduser(r))
-        p = os.path.abspath(p) if p else ""
-        n = _norm_path(p)
-        if p and os.path.isdir(p) and n not in seen:
-            seen.add(n)
-            out.append(p)
-    return out
 
 
-def file_hash(path, algo="sha256", limit=None):
-    """文件哈希（重复文件查找 / 文件校验用）。失败返回 ""。"""
-    try:
-        import hashlib
-        h = hashlib.new(algo)
-        n = 0
-        with open(path, "rb") as f:
-            while True:
-                b = f.read(1 << 20)
-                if not b:
-                    break
-                h.update(b)
-                n += len(b)
-                if limit and n >= limit:
-                    break
-        return h.hexdigest()
-    except (OSError, ValueError):
-        return ""
 
 
-def empty_dirs_scan(roots=None, cap=200, min_age_hours=24, max_depth=4,
-                    max_visit=60000, should_stop=None):
-    """扫描空文件夹。只读。
-
-    判定：**整棵子树里没有任何文件**（可以有空的子目录）才算空 —— 这是
-    大多数清理工具的语义。只报**最上层**那个：父目录空了，子目录必然
-    也空，一起列出来只是噪音（删父时子会跟着没）。
-    min_age_hours：最近改动过的不报（软件正在用的目录随时会再写入），设 0 关闭。
-
-    ⚠️ 原实现有个致命逻辑错误：**只要当前目录"直接含文件"就 `continue`，跳过整棵
-    子树**。于是 `D:\\桌面`、`D:\\文档` 这类第一层就有文件的目录被整体放弃，
-    里面成千上万个空文件夹一个都报不出来 —— 本机实测只扫出 1 条、耗时 0.0 秒。
-    正确做法：**不管自己有没有文件，子目录都要继续查**（自己不是空的不代表
-    子目录不是空的）。max_visit 用于防御极端目录树（几万个目录）拖死扫描。
-    """
-    cand = {}
-    sub_files = {}                          # normpath -> 该子树里是否有文件
-    self_files = {}                         # normpath -> 自己**直接**是否有文件
-    visited_n = 0
-    for base in _scan_roots(roots):
-        stack = [(base, 0, False)]
-        while stack:
-            if should_stop is not None and should_stop():
-                break
-            cur, depth, visited = stack.pop()
-            if depth > max_depth:
-                continue
-            if not visited:
-                visited_n += 1
-                if visited_n > max_visit:
-                    break
-            try:
-                entries = list(os.scandir(cur))
-            except (OSError, PermissionError):
-                # 读不到的目录：按「有文件」保守处理，避免把不可访问的当成空
-                sub_files[_norm_path(cur)] = True
-                self_files[_norm_path(cur)] = True
-                continue
-            k = _norm_path(cur)
-            dirs = [e for e in entries if e.is_dir(follow_symlinks=False)]
-            has_file = any(not e.is_dir(follow_symlinks=False) for e in entries)
-            if not visited:
-                if not dirs:
-                    # 叶子目录：自己有没有文件就决定它空不空
-                    sub_files[k] = has_file
-                    self_files[k] = has_file
-                    if not has_file:
-                        cand[k] = (cur, depth)
-                    continue
-                # 有子目录 → 后序处理（先记录自己，再把子目录压栈）
-                self_files[k] = has_file
-                stack.append((cur, depth, True))
-                for e in dirs:
-                    stack.append((e.path, depth + 1, False))
-            else:
-                # 子目录都处理完了：自己没有文件 **且** 所有子目录子树都没文件 → 自己是空的
-                ok = (not self_files.get(k, True)) and all(
-                    not sub_files.get(_norm_path(e.path), True) for e in dirs)
-                sub_files[k] = not ok
-                if ok:
-                    cand[k] = (cur, depth)
-    out = []
-    for k, (cur, depth) in cand.items():
-        if _is_protected_dir(cur):
-            continue
-        par = _norm_path(os.path.dirname(cur))
-        if par in cand:                      # 父目录也在候选里 → 只留顶层
-            continue
-        try:
-            age_h = (time.time() - os.path.getmtime(cur)) / 3600.0
-        except OSError:
-            age_h = 0.0
-        if age_h >= min_age_hours:
-            out.append({"path": cur, "depth": depth, "age_hours": round(age_h, 1)})
-    out.sort(key=lambda x: (-x["age_hours"], -x["depth"]))
-    return out[:cap]
 
 
-def duplicate_files_scan(roots=None, cap=60, min_size=10240, deep=True,
-                         same_size_only=False, should_stop=None):
-    """重复文件查找。只读。
-
-    两段式：先按大小分组（便宜），再对同大小组算 SHA-256 确认内容一致。
-    same_size_only=True 时只按大小判重（快，但可能误报同名不同内容）。
-    返回 [{size, wasted, verified, files:[{path, mtime, hash?}]}]，按可省空间降序。
-    """
-    by_size = {}
-    for base in _scan_roots(roots):
-        for root, dirs, files in os.walk(base):
-            if should_stop is not None and should_stop():
-                break          # 暂停：拿已收集的继续分组，能算多少算多少
-            dirs[:] = [d for d in dirs if not _is_protected_dir(os.path.join(root, d))]
-            for fn in files:
-                fp = os.path.join(root, fn)
-                try:
-                    st = os.stat(fp)
-                except OSError:
-                    continue
-                if st.st_size < min_size:
-                    continue
-                by_size.setdefault(st.st_size, []).append((fp, st.st_mtime))
-    groups = []
-    for size, items in by_size.items():
-        if len(items) < 2:
-            continue
-        items.sort(key=lambda x: x[0].lower())
-        if same_size_only:
-            groups.append({"size": size, "verified": False,
-                           "files": [{"path": p, "mtime": m} for p, m in items],
-                           "wasted": size * (len(items) - 1)})
-            continue
-        sig = {}
-        for p, m in items:
-            h = file_hash(p)
-            if h:
-                sig.setdefault(h, []).append((p, m))
-        for h, lst in sig.items():
-            if len(lst) < 2:
-                continue
-            groups.append({"size": size, "hash": h, "verified": True,
-                           "files": [{"path": p, "mtime": m, "hash": h} for p, m in lst],
-                           "wasted": size * (len(lst) - 1)})
-    groups.sort(key=lambda g: -g["wasted"])
-    return groups[:cap]
 
 
-def folder_usage(roots=None, top=40, min_size=2 * 1024 * 1024, max_depth=3,
-                 should_stop=None):
-    """文件夹占用分析。只读。
-
-    一次遍历把每个文件大小累加到各层祖先目录（最多 max_depth 层），
-    返回 (前 top 项, 扫描总字节) —— 回答「C 盘空间去哪了」。
-    """
-    acc = {}
-    total = 0
-    for base in _scan_roots(roots):
-        base_n = _norm_path(base)
-        for root, dirs, files in os.walk(base):
-            if should_stop is not None and should_stop():
-                break
-            dirs[:] = [d for d in dirs if not _is_protected_dir(os.path.join(root, d))]
-            try:
-                acc.setdefault(_norm_path(root), {"bytes": 0, "files": 0})["files"] += len(files)
-            except OSError:
-                continue
-            for fn in files:
-                try:
-                    sz = os.path.getsize(os.path.join(root, fn))
-                except OSError:
-                    continue
-                total += sz
-                cur = root
-                for _d in range(max_depth + 1):
-                    k = _norm_path(cur)
-                    if k:
-                        acc.setdefault(k, {"bytes": 0, "files": 0})["bytes"] += sz
-                    nxt = os.path.dirname(cur)
-                    if nxt == cur or _norm_path(nxt) == base_n:
-                        break
-                    cur = nxt
-    rows = [{"path": k.replace("/", "\\"), "bytes": v["bytes"], "files": v["files"],
-             "pct": round(v["bytes"] * 100.0 / total, 1) if total else 0.0}
-            for k, v in acc.items() if v["bytes"] >= min_size]
-    rows.sort(key=lambda x: -x["bytes"])
-    return rows[:top], total
 
 
-# --- 整盘占用扫描（用户先选盘、再扫；不走 Windows 索引，直接遍历目录）---
-_DRIVE_FIXED = 3
 
 
-def list_drives():
-    """列出本机**固定**磁盘（过滤光驱/网络盘/可移动盘 —— 扫它们会卡住）。
-
-    容量走 GetDiskFreeSpaceExW，卷标走 GetVolumeInformationW，都是直接问文件系统，
-    **不依赖 Windows 搜索索引**（索引常常没建全，用它算占用会明显偏小）。
-    """
-    out = []
-    if os.name != "nt":
-        return out
-    try:
-        mask = ctypes.windll.kernel32.GetLogicalDrives()
-    except Exception:
-        return out
-    for i in range(26):
-        if not (mask & (1 << i)):
-            continue
-        root = "%s:\\" % chr(ord("A") + i)
-        try:
-            if ctypes.windll.kernel32.GetDriveTypeW(root) != _DRIVE_FIXED:
-                continue
-        except Exception:
-            continue
-        free = total = 0
-        try:
-            free_b = ctypes.c_ulonglong(0)
-            total_b = ctypes.c_ulonglong(0)
-            ok = ctypes.windll.kernel32.GetDiskFreeSpaceExW(
-                root, None, ctypes.byref(total_b), ctypes.byref(free_b))
-            if ok:
-                total, free = int(total_b.value), int(free_b.value)
-        except Exception:
-            pass
-        label = ""
-        try:
-            buf = ctypes.create_unicode_buffer(261)
-            ctypes.windll.kernel32.GetVolumeInformationW(
-                root, buf, 260, None, None, None, None, 0)
-            label = buf.value or ""
-        except Exception:
-            pass
-        out.append({"root": root, "label": label, "total": total, "free": free,
-                    "used": max(0, total - free)})
-    return out
 
 
 # 整盘占用扫描的「会话状态」：暂停之后能**接着扫**，而不是从头再来。
@@ -7506,28 +5825,8 @@ def disk_scan_reset():
 def disk_usage_scan(drive, top=None, min_size=0, on_dir=None, on_tick=None,
                     should_stop=None, resume=False, max_dirs=None, on_live=None):
     """整盘占用扫描：**每算完一个目录就回报一个**（流式）。只读，不依赖索引。
-
-    做法是**后序遍历**：先下到最深，子目录算完就把它的大小并进父目录，父目录
-    算完再回报。所以每个回报上来的目录，大小都是**最终值** —— 这正是
-    「按文件夹大小降序排列」要的（不像「先收集再统计」，中途拿不到确定数字）。
-
-    `min_size=0`（默认）时**不丢弃任何目录**，由 UI 决定显示多少。
-    `top=None` 表示全给，不截断。
-
-    **暂停/继续是真的能续的**：`should_stop()` 返回 True 时立刻收工，把遍历栈
-    与已累计的数据留在 `_DISK_SESSION`；下次带 `resume=True` 调就接着扫。
-
-    `on_dir(path, byte, files, depth)` 在**工作线程**里被调用 —— 回调里只做最便宜
     的事（塞进列表），绝对不要碰控件。
 
-    `on_live(path, byte_so_far, files_so_far, depth)` 是**扫描期间**的实时快照，
-    只回报「当前正在扫的那个目录 + 它的各级祖先」这一条链（每 0.4 秒一次）。
-    和 `on_dir` 的区别：`on_dir` 是**最终值**（子树全扫完才有），`on_live` 是
-    **目前已发现**的值，会随着扫描推进单调增长。两者的口径是一致的 ——
-    某目录扫完时 `on_live` 的最后一次值就等于 `on_dir` 报的最终值。
-
-    返回 {"rows", "total", "files", "dirs", "secs", "stopped", "truncated", "big"}。
-    `big` 是扫描中顺手记下的 ≥ `_BIG_FILE_MIN` 的文件 (路径, 字节)，给「搜索」用。
     """
     root = drive.rstrip("\\/") + "\\"
     # ⚠️ st 必须**就是** _DISK_SESSION 本身：早先写成「本地 dict + update 一份」，
@@ -7677,89 +5976,15 @@ def disk_usage_scan(drive, top=None, min_size=0, on_dir=None, on_tick=None,
     return {"rows": rows[:top] if top else rows, "total": total, "files": n_files,
             "dirs": n_dirs, "secs": secs, "stopped": stopped,
             "truncated": truncated, "done": not keep, "big": big}
-def shred_files(paths, passes=3):
-    """文件粉碎：多轮覆写后删除，**不可恢复**。
-
-    真读真写（不是假进度条）：第 1 轮随机数据，之后 0x00/0xFF 交替，
-    最后截断原长度再删；逐条如实报告。目录不粉碎（要递归处理里面的文件）。
-    """
-    out = []
-    for p in (paths or []):
-        p = str(p)
-        rec = {"path": p, "ok": False, "note": ""}
-        if not os.path.isfile(p):
-            rec["note"] = "不是文件（目录不粉碎）"
-            out.append(rec)
-            continue
-        try:
-            size = os.path.getsize(p)
-            with open(p, "r+b") as f:
-                for k in range(max(1, int(passes))):
-                    f.seek(0)
-                    left = size
-                    while left > 0:
-                        n = min(1 << 20, left)
-                        f.write(os.urandom(n) if k == 0 else (b"\x00" if k % 2 else b"\xff") * n)
-                        left -= n
-                    f.flush()
-                f.truncate(0)
-            os.remove(p)
-            rec["ok"] = True
-            rec["note"] = "已覆写 %d 轮并删除" % max(1, int(passes))
-        except (OSError, PermissionError) as e:
-            rec["note"] = "失败：%s" % str(e)[:60]
-        out.append(rec)
-    return out
 
 
-def delete_paths(paths, use_recycle=True):
-    """批量删除（空文件夹 / 重复文件清理共用）：优先送回收站，可还原。
-
-    每条独立报告；受保护目录由 _is_protected_dir 硬拦；目录为空才删。
-    """
-    out = []
-    for p in (paths or []):
-        p = str(p)
-        if _is_protected_dir(p):
-            out.append({"path": p, "ok": False, "note": "拒绝（系统/容器目录）"})
-            continue
-        if not os.path.exists(p):
-            out.append({"path": p, "ok": False, "note": "已不存在"})
-            continue
-        if os.path.isdir(p):
-            try:
-                if any(os.scandir(p)):
-                    out.append({"path": p, "ok": False, "note": "目录非空，已跳过"})
-                    continue
-            except OSError as e:
-                out.append({"path": p, "ok": False, "note": str(e)[:50]})
-                continue
-        if use_recycle and not os.path.isdir(p):
-            st, note = _recycle_one(p)
-            if st == "recycled":
-                out.append({"path": p, "ok": True, "note": "已移入回收站（可还原）"})
-                continue
-            if st == "gone":
-                out.append({"path": p, "ok": True, "note": note})
-                continue
-        try:
-            if os.path.isdir(p):
-                os.rmdir(p)                   # 只删空目录，绝不 rmtree
-            else:
-                os.remove(p)
-            out.append({"path": p, "ok": True, "note": "已删除"})
-        except (OSError, PermissionError) as e:
-            out.append({"path": p, "ok": False, "note": "失败：%s" % str(e)[:50]})
-    return out
 
 
-# ==========================================================================
 # 批次B：注册表清理 / 备份还原中心
 #
 # 铁律（与残留清理一致）：
 #   ① 扫描只读；② 任何删除都先导出 .reg 备份，**备份失败直接拒绝**；
 #   ③ 删除后回读复核；④ 判定宁漏勿错 —— 把活的注册表项当"无效"删掉会毁掉软件。
-# ==========================================================================
 def _key_exists(hive, sub):
     root = _HIVE_KEYS.get(hive) if winreg else None
     if root is None or not sub:
@@ -7771,86 +5996,14 @@ def _key_exists(hive, sub):
         return False
 
 
-def reg_delete_tree(hive, sub):
-    """递归删除整棵子树，返回删掉的键数。
-
-    `winreg.DeleteKey` **只能删空键** —— 父键下有子键时直接报错，
-    于是「删了父键」的清理代码其实什么都没删掉（测试残留就是这么来的）。
-    ⚠️ 危险操作：只给「清掉本软件自己造的测试键」这类用途。
-    """
-    root = _HIVE_KEYS.get(hive) if winreg else None
-    if root is None or not sub:
-        return 0
-    n = 0
-    for s in _subkeys(hive, sub, cap=5000):
-        n += reg_delete_tree(hive, sub + "\\" + s)
-    try:
-        winreg.DeleteKey(root, sub)
-        n += 1
-    except OSError:
-        pass
-    return n
 
 
-# 「这次扫描有没有因为**枚举上限**而没读全」的旁记（只记，不改变任何行为）。
-# 旧的每类上限只挡住「结果条数」，可枚举候选本身也被 400/600/2000 这类上限卡着 ——
-# 那种截断最隐蔽：用户看不到任何提示，却真的漏了项。这里统一记下来，
-# 由 `registry_issues_scan(stats=...)` 汇报给界面。
-_SCAN_TRUNC = []
-_SCAN_TRUNC_MAX = 200
 
 
-def _note_enum_trunc(where, cap, total):
-    """记一次「枚举被上限截断」。`_subkeys` / `_reg_values` 在 n > cap 时调用。"""
-    if len(_SCAN_TRUNC) < _SCAN_TRUNC_MAX:
-        _SCAN_TRUNC.append({"where": where, "cap": cap, "total": total})
 
 
-def _reg_values(hive, sub, cap=2000):
-    """读一个键的全部 (值名, 类型, 数据)。打不开返回 []。
-
-    ⚠️ `winreg.EnumValue` 的返回是 **(名, 数据, 类型)** —— 顺序和
-    `QueryValueEx` 相反。这里显式转成 (名, 类型, 数据)，直接透传会让
-    所有调用点把「类型号」当成「数据」，判出一堆假无效项（踩过）。
-    """
-    root = _HIVE_KEYS.get(hive) if winreg else None
-    if root is None or not sub:
-        return []
-    out = []
-    try:
-        with winreg.OpenKey(root, sub, 0, winreg.KEY_READ) as k:
-            n = winreg.QueryInfoKey(k)[1]
-            if n > cap:
-                _note_enum_trunc("%s\\%s" % (hive, sub), cap, n)
-            for i in range(min(n, cap)):
-                try:
-                    name, data, typ = winreg.EnumValue(k, i)
-                except OSError:
-                    continue
-                out.append((name, typ, data))
-    except OSError:
-        return []
-    return out
 
 
-def _subkeys(hive, sub, cap=5000):
-    root = _HIVE_KEYS.get(hive) if winreg else None
-    if root is None or not sub:
-        return []
-    out = []
-    try:
-        with winreg.OpenKey(root, sub, 0, winreg.KEY_READ) as k:
-            n = winreg.QueryInfoKey(k)[0]
-            if n > cap:
-                _note_enum_trunc("%s\\%s" % (hive, sub), cap, n)
-            for i in range(min(n, cap)):
-                try:
-                    out.append(winreg.EnumKey(k, i))
-                except OSError:
-                    continue
-    except OSError:
-        return []
-    return out
 
 
 _NOT_A_PROGID = {"video", "audio", "image", "text", "document", "system",
@@ -7872,7 +6025,6 @@ def _looks_like_progid(s):
     return s.lower() not in _NOT_A_PROGID
 
 
-# ==========================================================================
 # 注册表无效项扫描：按「小类」分扫 + 分类清理
 #
 # 旧版是一把梭全扫、全局上限 300 —— CLSID 一类就能把名额吃满，用户看到的
@@ -7880,7 +6032,6 @@ def _looks_like_progid(s):
 #   · 每个小类**单独限量**，谁也挤不掉谁；
 #   · UI 先让用户勾选要扫哪几类，扫完按类分组，也能按类清理。
 # 删除依旧走 registry_issue_clean（先备份 .reg → 删 → 回读复核）。
-# ==========================================================================
 REG_CATEGORIES = (
     # (id, 名称, 一句话说明, 是否默认勾选, 风险档 recommend/ok/weak)
     ("com_server", "无效的 ActiveX / COM 组件",
@@ -7943,10 +6094,6 @@ def _reg_missing(p):
 
 def _reg_exe_only(p):
     """把「可执行文件路径 + 命令行参数」切成纯路径。
-
-    LocalServer32 的常见形态是 `D:\\App\\Photoshop.exe /Automation` 或
-    `"D:\\App\\devenv.exe" -args`。拿整串去 `os.path.exists` 必然 False ——
-    会把装得好好的程序报成「文件不存在」（实测就是这么误报了 8 条 Photoshop）。
     """
     s = str(p or "").strip()
     if not s:
@@ -7964,15 +6111,14 @@ def _reg_exe_only(p):
 
 def _reg_scan_com(clsid_cap, limit):
     """COM 类：一次 CLSID 遍历同时产出「服务器文件不存在」与「引用缺失」两类。
-
-    删除时只删**那一处子键/值**（如 CLSID\\{...}\\InprocServer32），不删整个
-    CLSID —— 万一同一个类还有别的有效登记，删整棵就把人家弄坏了。
     """
     srv, ref = [], []
     for clsid in _subkeys("HKCR", "CLSID", clsid_cap):
         base = "CLSID\\%s" % clsid
         for sub in ("InprocServer32", "LocalServer32", "InprocHandler32"):
-            for vn, _t, vd in _reg_values("HKCR", "%s\\%s" % (base, sub), 4):
+            # 只要默认值 → only_default=True（不再误报截断，且不受值顺序影响）
+            for vn, _t, vd in _reg_values("HKCR", "%s\\%s" % (base, sub), 4,
+                                          only_default=True):
                 if vn != "":
                     continue
                 if _reg_missing(_reg_exe_only(vd)):
@@ -8006,7 +6152,7 @@ def _reg_scan_com(clsid_cap, limit):
     return srv[:limit], ref[:limit]
 
 
-def _hkcr_root_names(cap=8000):
+def _hkcr_root_names(cap=20000):
     """HKCR 根下的子键名（`.ext` 与协议处理器都从这里筛，只枚举一次）。
 
     ⚠️ 不能用 `_subkeys("HKCR", "")` —— 那个函数对空 sub 直接返回 []（会一条都
@@ -8031,8 +6177,6 @@ def _hkcr_root_names(cap=8000):
 
 def _reg_scan_filetype(ext_cap, limit):
     """无效文件关联：.ext 的 ProgID 未注册 / 用户选定的打开方式已卸载。
-
-    「候选打开方式（OpenWithProgids）」未注册属正常（只是备选），标 weak。
     """
     out = []
     exts = [nm for nm in _hkcr_root_names(ext_cap)
@@ -8089,7 +6233,8 @@ def _reg_scan_shellex(limit):
     out = []
     for root in _SHELLEX_ROOTS:
         for name in _subkeys("HKCR", root, 400):
-            for vn, _t, vd in _reg_values("HKCR", "%s\\%s" % (root, name), 2):
+            for vn, _t, vd in _reg_values("HKCR", "%s\\%s" % (root, name), 2,
+                                          only_default=True):
                 if vn != "":
                     continue
                 clsid = str(vd or "").strip()
@@ -8115,7 +6260,8 @@ def _reg_scan_apppath(limit):
     out = []
     for hive, base in _APPPATH_KEYS:
         for name in _subkeys(hive, base, 600):
-            for vn, _t, vd in _reg_values(hive, "%s\\%s" % (base, name), 4):
+            for vn, _t, vd in _reg_values(hive, "%s\\%s" % (base, name), 4,
+                                          only_default=True):
                 if vn != "":
                     continue
                 if _reg_missing(_reg_exe_only(vd)):
@@ -8139,7 +6285,7 @@ def _reg_scan_sound(limit):
             e = "%s\\%s" % (a, ev)
             for sch in _subkeys("HKCU", e, 20):
                 s2 = "%s\\%s" % (e, sch)
-                for vn, _t, vd in _reg_values("HKCU", s2, 2):
+                for vn, _t, vd in _reg_values("HKCU", s2, 2, only_default=True):
                     if vn != "":
                         continue
                     if _reg_missing(vd):
@@ -8214,7 +6360,10 @@ def _reg_scan_installer(limit):
                     r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"):
             for name in _subkeys(hive, sub, 900):
                 vals = {}
-                for n, _t, d in _reg_values(hive, "%s\\%s" % (sub, name), 40):
+                # cap 200：ARP 键里的 `DisplayName` / `UninstallString` 通常排在
+                # 前面，但第三方安装器往里塞几十上百个值很常见（本机 VLC 那条
+                # 有 147 个值）。原来写 40 会漏读后面的值 → 明明目录没了却判不出来。
+                for n, _t, d in _reg_values(hive, "%s\\%s" % (sub, name), 200):
                     vals[n.lower()] = d
                 loc = str(vals.get("installlocation") or "").strip().strip('"')
                 us = str(vals.get("uninstallstring") or "").strip()
@@ -8245,7 +6394,7 @@ def _reg_scan_service(limit):
     """服务镜像文件不存在。weak：删服务记录会影响系统行为，默认不勾。"""
     out = []
     base = r"SYSTEM\CurrentControlSet\Services"
-    for name in _subkeys("HKLM", base, 1200):
+    for name in _subkeys("HKLM", base, 2000):
         for vn, _t, vd in _reg_values("HKLM", "%s\\%s" % (base, name), 40):
             if vn != "ImagePath":
                 continue
@@ -8316,11 +6465,6 @@ def _reg_scan_muicache(limit):
 
 def _reg_scan_autostart(limit, _ext_cap=None):
     """Run/RunOnce 以外的自启动位置 —— 这些地方常年被忽略，恰恰是残留高发区。
-
-    覆盖：Winlogon 的 Userinit / Shell / AppSetup、Windows 的 AppInit_DLLs /
-    Load / Run、Session Manager 的 BootExecute、Policies\\Explorer\\Run。
-    `STARTUP_LOCATIONS`（Run/RunOnce）不动 —— 它同时被残留清理与启动项页用着，
-    改它会连带改变那两个功能的口径，这里只做**追加**。
     """
     out = []
     winnt = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"
@@ -8363,11 +6507,13 @@ def _reg_scan_autostart(limit, _ext_cap=None):
     return out
 
 
-def _reg_scan_com_cat(limit, _ext_cap=None):
+def _reg_scan_com_cat(limit, _ext_cap=None, clsid_cap=20000):
     """组件类别（Component Categories）：两个方向都查。
+    ⚠️ 方向 ② 的 `HKCR\\CLSID` 遍历**必须**和 `_reg_scan_com` 同口径（都走
+    `clsid_cap`）。这里以前硬编码 `400`，本机 CLSID 有 11799 个 → 只看了
+    3.4%，用户看到「无效的组件类别只有 12 项」以为扫描器不干活，实际是
+    遍历被写死截断了（同一个键的两条遍历口子差 30 倍，纯属当初写漏）。
 
-    ① `HKCR\\Component Categories\\{cat}` 里登记的接口 CLSID 不存在；
-    ② `HKCR\\CLSID\\{cls}\\Implemented Categories\\{cat}` 指向的类别键不存在。
     """
     out = []
     base = "Component Categories"
@@ -8382,7 +6528,7 @@ def _reg_scan_com_cat(limit, _ext_cap=None):
                             "why": "组件类别登记的接口不存在：%s" % v})
             if len(out) >= limit:
                 return out
-    for clsid in _subkeys("HKCR", "CLSID", 400):
+    for clsid in _subkeys("HKCR", "CLSID", clsid_cap):
         sub = "CLSID\\%s\\Implemented Categories" % clsid
         for cat in _subkeys("HKCR", sub, 40):
             if not _key_exists("HKCR", "%s\\%s" % (base, cat)):
@@ -8400,12 +6546,13 @@ def _reg_scan_com_cat(limit, _ext_cap=None):
 # 协议处理器的判定：HKCR 根下**不以 . 开头**、且带 `URL Protocol` 子键的项
 def _reg_scan_protocol(limit, ext_cap=None):
     out = []
-    for name in _hkcr_root_names(ext_cap or 8000):
+    for name in _hkcr_root_names(ext_cap or 20000):
         if name.startswith(".") or name.lower() in _NOT_A_PROTOCOL:
             continue
         if not _key_exists("HKCR", "%s\\URL Protocol" % name):
             continue                      # 不是协议处理器
-        for vn, _t, vd in _reg_values("HKCR", "%s\\shell\\open\\command" % name, 2):
+        for vn, _t, vd in _reg_values("HKCR", "%s\\shell\\open\\command" % name, 2,
+                                      only_default=True):
             if vn != "":
                 continue
             cz = str(vd or "").strip()
@@ -8459,7 +6606,8 @@ def _reg_scan_interface(limit, _ext_cap=None):
     out = []
     for iid in _subkeys("HKCR", "Interface", 30000):
         for sub in ("ProxyStubClsid32", "ProxyStubClsid"):
-            for vn, _t, vd in _reg_values("HKCR", "Interface\\%s\\%s" % (iid, sub), 2):
+            for vn, _t, vd in _reg_values("HKCR", "Interface\\%s\\%s" % (iid, sub), 2,
+                                          only_default=True):
                 if vn != "":
                     continue
                 tgt = str(vd or "").strip().strip("{}")
@@ -8474,23 +6622,16 @@ def _reg_scan_interface(limit, _ext_cap=None):
     return out
 
 
-def registry_issues_scan(kinds=None, clsid_cap=20000, ext_cap=4000, cap=6000,
+def registry_issues_scan(kinds=None, clsid_cap=20000, ext_cap=20000, cap=6000,
                          per_cat=400, should_stop=None, stats=None):
     """按**小类**扫描注册表里的无效引用。只读。
-
-    `kinds` 为 None 或空时扫全部分类；否则只扫指定的（UI 先让用户勾选）。
-    每项都带：
-      cat   — 分类 id（`REG_CAT_NAMES` 里能查到中文名）
-      kind  — 细分类型（UI 的「类型」列）
-      weak  — 低置信（UI 默认不勾）
-    每个分类单独限量（`per_cat`），避免某一类刷屏把别的类挤没 —— 这正是
-    旧版「读不全」的根因之一（全局 cap=300，CLSID 一类就吃满了）。
-
     ⚠️ `per_cat <= 0` 表示**不限**（选了某一类就该看到它的全部，而不是被 400 截掉）；
        `cap <= 0` 同理表示全局不限。
     ⚠️ `stats`（可选 dict 出参）回填「读没读全」的实情 —— 截断了就如实说：
        per_cat / unlimited / cap / total / shown / truncated /
-       capped_cats（正好卡在上限的分类）/ enum_trunc（枚举阶段被截断的位置）
+       capped_cats（正好卡在上限的分类）/ enum_trunc（枚举阶段被截断的位置）/
+       skipped_cats（本次没勾选的分类，界面用来说明「这些项不在结果里」）
+
     """
     lim = per_cat if isinstance(per_cat, int) and per_cat > 0 else 0
     eff = lim or 10 ** 9                     # 不限 = 给个永远达不到的上限
@@ -8512,6 +6653,11 @@ def registry_issues_scan(kinds=None, clsid_cap=20000, ext_cap=4000, cap=6000,
                 items = _reg_scan_filetype(ext_cap, eff)
             elif cat == "protocol":
                 items = _reg_scan_protocol(eff, ext_cap)
+            elif cat == "com_cat":
+                # 与 com_server / com_ref 同口径：HKCR\CLSID 遍历一律用 clsid_cap。
+                # 让 `_REG_SCANNERS[cat](eff)` 走默认值也行，但那样这个分类就
+                # 变成「唯一一条不认 UI 传参」的路径 —— 口径分叉比省一行更贵。
+                items = _reg_scan_com_cat(eff, clsid_cap=clsid_cap)
             else:
                 items = _REG_SCANNERS[cat](eff)
         except KeyError:
@@ -8533,7 +6679,11 @@ def registry_issues_scan(kinds=None, clsid_cap=20000, ext_cap=4000, cap=6000,
                       "cap": cap, "total": total, "shown": len(final),
                       "truncated": total > len(final),
                       "capped_cats": dict(capped),
-                      "enum_trunc": [dict(x) for x in _SCAN_TRUNC]})
+                      "enum_trunc": [dict(x) for x in _SCAN_TRUNC],
+                      # 本次**没勾选**的分类 —— 界面要靠它如实说出
+                      # 「还有 N 类没算进这 M 项里」，否则用户只会
+                      # 看到 90 项，以为扫描器漏扫了（真实反馈过）。
+                      "skipped_cats": [c for c in REG_CAT_NAMES if c not in want]})
     return final
 
 
@@ -8545,7 +6695,9 @@ _REG_SCANNERS = {
     "shareddll": _reg_scan_shareddll,
     "startup": _reg_scan_startup,
     "autostart": _reg_scan_autostart,
-    "com_cat": _reg_scan_com_cat,
+    # ⚠️ 这里**故意没有** "com_cat"：它需要 `clsid_cap` 参数，由
+    # `registry_issues_scan` 里的显式分支调用。放进这张表就会退化成
+    # 「永远用默认 20000、不认调用方传入值」的第二条口径。
     "com_interface": _reg_scan_interface,
     "history": _reg_scan_history,
     "installer": _reg_scan_installer,
@@ -8567,621 +6719,52 @@ def registry_issue_stats(issues):
     rows = [(c, REG_CAT_NAMES.get(c, c), v[0], v[1]) for c, v in cnt.items()]
     rows.sort(key=lambda r: -r[2])
     return rows
-def registry_issue_clean(items, stamp=None):
-    """清理选中的无效注册表项：**先备份 → 再删 → 回读复核**，逐条如实报告。"""
-    stamp = stamp or time.strftime("%Y%m%d_%H%M%S")
-    out = []
-    for it in items or []:
-        hive, path = it.get("hive"), (it.get("path") or "")
-        value = it.get("value")
-        rec = {"kind": it.get("kind"), "why": it.get("why"),
-               "hive": hive, "path": path, "value": value, "ok": False, "note": ""}
-        if hive not in ("HKLM", "HKCU", "HKCR") or not path:
-            rec["note"] = "拒绝（不受支持的 hive 或空路径）"
-            out.append(rec)
-            continue
-        bk = _reg_backup(hive, path, stamp)          # 备份失败就不删
-        if not bk:
-            rec["note"] = "跳过（备份失败，未删除）"
-            out.append(rec)
-            continue
-        rec["backup"] = bk
-        try:
-            ok = reg_delete(hive + path, value)
-        except Exception as e:
-            rec["note"] = "删除异常：%s" % str(e)[:60]
-            out.append(rec)
-            continue
-        if not ok:
-            rec["note"] = "删除失败"
-            out.append(rec)
-            continue
-        # 回读复核：值/键真的没了吗
-        ex, _t, _d = reg_read(hive + path, value if value else "")
-        if value and ex:
-            rec["note"] = "复核失败：值仍存在"
-            out.append(rec)
-            continue
-        rec["ok"] = True
-        rec["note"] = "已删除（备份 %s）" % os.path.basename(bk)
-        out.append(rec)
-    return out
 
 
-# --------------------------------------------------------------------------
-# 备份还原中心：把我们导出的 .reg 读回来（自己解析，不依赖 reg.exe / regedit）
-# --------------------------------------------------------------------------
-_REG_HIVE_BY_NAME = {
-    "HKEY_LOCAL_MACHINE": "HKLM", "HKEY_CURRENT_USER": "HKCU",
-    "HKEY_CLASSES_ROOT": "HKCR", "HKEY_USERS": "HKU",
-}
-_REG_TYPE_BY_NAME = {
-    "REG_SZ": "REG_SZ", "REG_EXPAND_SZ": "REG_EXPAND_SZ",
-    "REG_MULTI_SZ": "REG_MULTI_SZ", "REG_BINARY": "REG_BINARY",
-    "REG_DWORD": "REG_DWORD", "REG_QWORD": "REG_QWORD",
-}
 
 
-def _unreg_escape(s):
-    return s.replace("\\\\", "\x00ESC\x00").replace('\\"', '"').replace("\x00ESC\x00", "\\")
 
 
-def parse_reg_file(path):
-    """解析 .reg 文本（我们自己生成的那种格式）→ [{hive, path, name, type, data}]。"""
-    if not os.path.isfile(path):
-        return []
-    try:
-        raw = open(path, "r", encoding="utf-16").read()
-    except (OSError, UnicodeError):
-        try:
-            raw = open(path, "r", encoding="utf-8", errors="replace").read()
-        except OSError:
-            return []
-    out = []
-    cur = None
-    for line in raw.splitlines():
-        line = line.strip()
-        if not line or line.startswith(";") or line.startswith("Windows Registry"):
-            continue
-        m = re.match(r"^\[(-?)([A-Z_]+)\\(.+)\]$", line)
-        if m:
-            hive = _REG_HIVE_BY_NAME.get(m.group(2))
-            if not hive:
-                cur = None
-                continue
-            cur = {"hive": hive, "path": m.group(3), "vals": []}
-            out.append(cur)
-            continue
-        if cur is None or "=" not in line:
-            continue
-        k, _, v = line.partition("=")
-        k = k.strip()
-        name = "" if k == "@" else _unreg_escape(k.strip('"'))
-        v = v.strip()
-        if v.startswith('"') and v.endswith('"') and '"' not in v[1:-1]:
-            cur["vals"].append((name, "REG_SZ", _unreg_escape(v[1:-1])))
-        elif v.startswith("dword:"):
-            try:
-                cur["vals"].append((name, "REG_DWORD", int(v[6:], 16)))
-            except ValueError:
-                pass
-        elif v.startswith("qword:"):
-            try:
-                cur["vals"].append((name, "REG_QWORD", int(v[6:], 16)))
-            except ValueError:
-                pass
-        elif v.startswith("hex"):
-            hx = v.split(":", 1)[1] if ":" in v else ""
-            hx = re.sub(r"[^0-9A-Fa-f]", "", hx)
-            if len(hx) % 2:
-                hx += "0"
-            b = bytes.fromhex(hx)
-            if v.startswith("hex(2)"):
-                s = b.decode("utf-16-le", "replace").rstrip("\x00")
-                cur["vals"].append((name, "REG_EXPAND_SZ", s))
-            elif v.startswith("hex(7)"):
-                parts = [x.decode("utf-16-le", "replace")
-                         for x in b.split(b"\x00\x00") if x]
-                cur["vals"].append((name, "REG_MULTI_SZ", parts[:-1] if parts else []))
-            elif v.startswith("hex(b)"):
-                cur["vals"].append((name, "REG_QWORD",
-                                    int.from_bytes(b[:8].ljust(8, b"\x00"), "little")))
-            else:
-                cur["vals"].append((name, "REG_BINARY", b))
-    return out
 
 
-def reg_backups_list(cap=60):
-    """列出可还原的 .reg 备份（策略清理 + 卸载残留清理产生的）。"""
-    out = []
-    # BK_REGISTRY 是 1.5 起的新落点；BACKUP 根再扫一遍是为了**兼容 1.4 残留**
-    # （旧版把 policy_*.reg 直接写在 backup\ 下）以及用户手工放进去的 .reg。
-    # 两处都在 BACKUP 子树内，还原时的路径校验（防穿越）依然成立。
-    for d in (BK_REGISTRY, BACKUP):
-        if not os.path.isdir(d):
-            continue
-        for nm in os.listdir(d):
-            if not nm.lower().endswith(".reg"):
-                continue
-            kind = "策略备份" if nm.startswith("policy_") else "注册表删除备份"
-            fp = os.path.join(d, nm)
-            try:
-                st = os.stat(fp)
-            except OSError:
-                continue
-            out.append({"path": fp, "name": nm, "kind": kind,
-                        "size": st.st_size,
-                        "mtime": time.strftime("%Y-%m-%d %H:%M:%S",
-                                               time.localtime(st.st_mtime))})
-    out.sort(key=lambda x: x["mtime"], reverse=True)
-    return out[:cap]
 
 
-def reg_backups_any():
-    """有没有可还原的 .reg 备份（`registry\\` 新落点与 `backup\\` 根都算）。"""
-    for d in (BK_REGISTRY, BACKUP):
-        try:
-            if os.path.isdir(d) and any(f.lower().endswith(".reg")
-                                        for f in os.listdir(d)):
-                return True
-        except OSError:
-            continue
-    return False
 
 
-def reg_backup_restore(path):
-    """把一个 .reg 备份写回注册表，并**逐个值回读复核**。返回逐项结果。
-
-    ⚠️ 两个曾经的坑：
-      · 按「键」计数 —— `CreateKeyEx` 成功就算一个成功，可空值的键
-        （`[-HKEY_...]` 删除标记这类）**一个值都没写**也照样算成功 → 谎报；
-      · 类型不认识的值直接 `continue` 静默跳过 —— 用户以为还原了，其实没有。
-    现在只按**真的回读一致的值**计数，跳过与失败都写进结果里。
-    """
-    p = os.path.abspath(path)
-    bdir = os.path.abspath(BACKUP)
-    if not p.lower().startswith(bdir.lower()):       # 防路径穿越：只认 backup 目录里的
-        return {"ok": False, "msg": "拒绝：只允许还原 backup 目录内的备份", "keys": []}
-    if not os.path.isfile(p):
-        return {"ok": False, "msg": "备份文件不存在：%s" % os.path.basename(p), "keys": []}
-    keys = parse_reg_file(p)
-    if not keys:
-        return {"ok": False, "msg": "备份文件解析失败或为空", "keys": []}
-    n_key, n_val, fail, skipped = 0, 0, [], []
-    for k in keys:
-        root = _HIVE_KEYS.get(k["hive"])
-        if root is None:
-            fail.append("%s（根不支持）" % k["hive"])
-            continue
-        try:
-            # 同时要读权限：写完要回读复核
-            with winreg.CreateKeyEx(root, k["path"], 0,
-                                    winreg.KEY_SET_VALUE | winreg.KEY_READ) as kk:
-                wrote = 0
-                for name, typ, data in k["vals"]:
-                    tname = _REG_TYPE_BY_NAME.get(typ)
-                    wt = getattr(winreg, tname, None) if tname else None
-                    if wt is None:
-                        skipped.append("%s（类型 %s 不认识）" % (name or "@", typ))
-                        continue
-                    winreg.SetValueEx(kk, name, 0, wt, data)
-                    # 回读复核：不信「没抛异常就是写成功」
-                    try:
-                        got = winreg.QueryValueEx(kk, name)[0]
-                    except OSError:
-                        got = None
-                    if got == data or str(got) == str(data):
-                        wrote += 1
-                    else:
-                        fail.append("%s（回读不一致）" % (name or "@"))
-                n_key += 1
-                n_val += wrote
-        except OSError as e:
-            fail.append("%s\\%s（%s）" % (k["hive"], k["path"][:40], str(e)[:40]))
-        except TypeError as e:               # 值类型不匹配（winreg 抛的是 TypeError）
-            fail.append("%s\\%s（值类型不匹配：%s）"
-                        % (k["hive"], k["path"][:40], str(e)[:40]))
-    msg = "已还原 %d 个键 / %d 个值" % (n_key, n_val)
-    if skipped:
-        msg += "；%d 个值类型不认识已跳过（%s）" % (len(skipped), skipped[0][:50])
-    if fail:
-        msg += "；%d 个失败（%s）" % (len(fail), "；".join(fail[:3]))
-    # ⚠️ 只有**真的写进去至少一个值**才算成功
-    return {"ok": n_val > 0, "keys": n_key, "vals": n_val,
-            "failed": fail, "skipped": skipped, "msg": msg}
 
 
-# --------------------------------------------------------------------------
-# 配置迁移：软件自有的注册表状态（HKCU\Software\WinToolbox 整棵子树）
-#
-# 为什么要有这个：导出的 settings.json 只覆盖「外观 / 偏好」，而右键菜单禁用、
-# 系统组件禁用这些**功能状态存在注册表里** —— 换电脑只导入 settings.json，
-# 这些状态就丢了（用户反馈「导入了但没把所有设置恢复过来」）。
-#
-# 做法：整棵子树 dump 成可 JSON 的结构，导入时按原结构写回 + 逐值回读复核。
-#   为什么不做成「逐个功能各自的导出」：以后新增一个把状态写进这里的开关，
-#   不用再改这段代码。
-# --------------------------------------------------------------------------
-_OWN_ROOT = r"Software\WinToolbox"
-# ---- 「本工具禁用了什么」的记录 -------------------------------------------
-# 必须在 `_OWN_ROOT` 子树下 —— 这样 `own_state_export()` 会自动把它带进配置档案。
-#
-# 为什么需要它：禁用**启动项 / 服务 / 计划任务**改的是 **Windows 自己的状态**
-# （`StartupApproved` 标志 / 服务 `Start=<n>` / 任务的 Enabled），系统里**没有**
-# 任何「这是谁干的」的线索。换台机器时那边只会看到「都是启用的」——
-# 这是「配置档案覆盖不全」的另一处缺口（与右键菜单禁用同理）。
-#
-# ⚠️ 记录**不是**系统状态本身，只是「把这个动作再做一次」的凭据；
-#    导入时按本机实况算差集，本机已经禁用的不重复提示。
-_REC_ROOT = _OWN_ROOT + r"\DisabledByTool"
-_REC_KINDS = ("startup", "service", "task")
-_REC_MAX = 300
-# Defender 的 4 个计划任务由它自己那套快照/还原逻辑管，且属**本机**状态 →
-# 不进这里的通用记录，免得换台机器上莫名去禁 Windows Defender 的任务。
-_REC_SKIP_TASKS = (r"\Microsoft\Windows\Windows Defender",)
 
 
-def _rec_ident(kind, d):
-    """一条记录的身份（同一种动作只留一条）。"""
-    if kind == "startup":
-        return "%s|%s|%s|%s" % (d.get("hive"), d.get("sub"), d.get("name"),
-                                1 if d.get("folder") else 0)
-    if kind == "service":
-        return str(d.get("name") or "")
-    return str(d.get("full") or "")
 
 
-def _rec_label(kind, d):
-    if kind == "startup":
-        return "%s（%s）" % (d.get("name"), d.get("hive"))
-    if kind == "task":
-        return str(d.get("full") or "").rsplit("\\", 1)[-1]
-    return str(d.get("name") or "")
 
 
-def disabled_record_label(kind, d):
-    """给界面用的条目名（公开别名，别让 app 去碰下划线函数）。"""
-    return _rec_label(kind, d)
 
 
-def disabled_records(kind=None):
-    """读记录：`{kind: [dict, ...]}`，每个 dict 带 `kind` 字段。"""
-    out = {}
-    for k in _REC_KINDS:
-        if kind is not None and k != kind:
-            continue
-        items = []
-        for _nm, _typ, data in _reg_values("HKCU", "%s\\%s" % (_REC_ROOT, k),
-                                           _REC_MAX):
-            try:
-                d = json.loads(data)
-            except (TypeError, ValueError):
-                continue          # 读不动的条目跳过，不猜
-            if isinstance(d, dict):
-                d["kind"] = k
-                items.append(d)
-        out[k] = items
-    return out
 
 
-def _rec_save(kind, items):
-    """整类重写（条目只有几条，重写最省心，也避免残留旧下标）。
-
-    ⚠️ `reg_write` / `reg_delete` 收的是**带 hive 的完整路径**（`HKCU\\...`），
-    而 `_reg_values` 是 `(hive, sub)` 两段式 —— 两者别混（混了会静默写不进去）。
-    """
-    full = "HKCU\\%s\\%s" % (_REC_ROOT, kind)
-    for i in range(min(len(items) + 8, _REC_MAX)):
-        try:
-            reg_delete(full, str(i))
-        except (OSError, ValueError):
-            pass
-    for i, d in enumerate(items):
-        payload = dict((k, v) for k, v in d.items() if k != "kind")
-        reg_write(full, str(i), "REG_SZ",
-                  json.dumps(payload, ensure_ascii=False))
-    if not items:
-        # 清空后把空壳键也删掉（`reg_delete` 只删值、不删键）
-        try:
-            winreg.DeleteKey(_HIVE_KEYS.get("HKCU"),
-                             "%s\\%s" % (_REC_ROOT, kind))
-        except (OSError, AttributeError):
-            pass
-    return len(items)
 
 
-def disabled_record_add(kind, **fields):
-    """记一条「本工具禁用了它」。**记录失败绝不影响主流程**（记录是附加品）。"""
-    try:
-        cur = disabled_records(kind).get(kind) or []
-        ident = _rec_ident(kind, fields)
-        cur = [x for x in cur if _rec_ident(kind, x) != ident]
-        cur.append(fields)
-        _rec_save(kind, cur)
-        return True
-    except (OSError, TypeError, ValueError):
-        return False
 
 
-def disabled_record_del(kind, **fields):
-    """已启用 → 记录要删掉（留着会让别处以为它还被禁着）。"""
-    try:
-        cur = disabled_records(kind).get(kind) or []
-        ident = _rec_ident(kind, fields)
-        keep = [x for x in cur if _rec_ident(kind, x) != ident]
-        if len(keep) != len(cur):
-            _rec_save(kind, keep)
-        return True
-    except (OSError, TypeError, ValueError):
-        return False
 
 
-def _startup_already_off(d):
-    """启动项现在是不是「已禁用」？拿不准返回 None（交给执行方自己复核）。"""
-    kind = _APPR_KIND.get(d.get("sub"))
-    if d.get("folder") or not kind:
-        return None
-    return _approved_state(kind, d.get("name")) is False
 
 
-def _task_state_map():
-    """{完整任务名: 状态中文}。读不到就返回空 dict（那就都得再试一次）。"""
-    try:
-        return dict(("%s%s" % ((t.get("path") or "\\"), t.get("name")),
-                     t.get("state")) for t in (list_tasks() or []))
-    except Exception:
-        return {}
 
 
-def disabled_records_pending(records=None):
-    """按记录筛出**本机还没禁用**的那些（= 真正需要补做的）。"""
-    recs = records if records is not None else disabled_records()
-    pend = list(recs.get("startup") or [])
-    pend = [d for d in pend if _startup_already_off(d) is not False]
-    for d in (recs.get("service") or []):
-        if _svc_start_value(d.get("name")) != 4:
-            pend.append(d)
-    tasks = recs.get("task") or []
-    if tasks:
-        smap = _task_state_map()
-        for d in tasks:
-            if smap.get(str(d.get("full"))) != "已禁用":
-                pend.append(d)
-    return pend
 
 
-def disabled_records_apply(pending=None):
-    """把「待补做」的项逐个再禁用一次。返回逐项结果，**成败如实报**。"""
-    items = pending if pending is not None else disabled_records_pending()
-    res = []
-    for d in items:
-        k = d.get("kind")
-        if k == "startup":
-            r = set_startup_enabled(d.get("hive"), d.get("sub"), d.get("name"),
-                                    bool(d.get("folder")), on=False)
-            res.append({"kind": k, "name": _rec_label(k, d),
-                        "ok": bool(r.get("ok")), "note": r.get("msg", "")})
-        elif k == "service":
-            ok, note = set_service(d.get("name"), "disable")
-            res.append({"kind": k, "name": _rec_label(k, d),
-                        "ok": ok, "note": note})
-        elif k == "task":
-            ok, note = set_task(d.get("full"), False)
-            res.append({"kind": k, "name": _rec_label(k, d),
-                        "ok": ok, "note": note})
-    return res
-_OWN_MAX_DEPTH = 8          # 自有子树不该更深；防止异常结构把内存吃干
-_OWN_MAX_KEYS = 3000        # 同上：上限明确写出来，超了就有问题
-
-# 类型号 -> 类型名（`_reg_values` 返回的是数字）
-_REG_NAME_BY_ID = {}
-if winreg is not None:
-    for _n in ("REG_SZ", "REG_EXPAND_SZ", "REG_MULTI_SZ", "REG_BINARY",
-               "REG_DWORD", "REG_QWORD", "REG_DWORD_BIG_ENDIAN", "REG_NONE"):
-        _t = getattr(winreg, _n, None)
-        if _t is not None and _t not in _REG_NAME_BY_ID:
-            _REG_NAME_BY_ID[_t] = _n
 
 
-def _own_dump_key(path, depth, budget):
-    """递归 dump 一个键成 {v: [[名,类型,数据]], k: {子键名: node}}。"""
-    if depth > _OWN_MAX_DEPTH or budget[0] <= 0:
-        return None
-    budget[0] -= 1
-    node = {"v": [], "k": {}}
-    for nm, typ, data in _reg_values("HKCU", path, cap=500):
-        tname = _REG_NAME_BY_ID.get(typ, "REG_SZ")
-        if isinstance(data, bytes):
-            # JSON 存不了 bytes → 用 hex: 前缀 + 十六进制
-            node["v"].append([nm, tname, "hex:" + data.hex()])
-        elif isinstance(data, (list, tuple)):
-            node["v"].append([nm, tname, [str(x) for x in data]])
-        else:
-            node["v"].append([nm, tname, data])
-    for sub in _subkeys("HKCU", path, cap=500):
-        child = _own_dump_key(path + "\\" + sub, depth + 1, budget)
-        if child is not None:
-            node["k"][sub] = child
-    if not node["v"] and not node["k"]:
-        # ⚠️ 空键不导出。功能用过又被清掉时会留下空壳键（`reg_delete` 只删值、
-        #    不删键），不剪掉的话：备份里全是空壳、导入端还会照建一遍空键，
-        #    而且「跑完 own_state_export() 必须为空」这条断言会假失败。
-        return None
-    return node
-
-
-def own_state_export():
-    """导出软件自有的注册表状态（可 JSON）。没有就返回 {}。"""
-    if winreg is None or not _key_exists("HKCU", _OWN_ROOT):
-        return {}
-    budget = [_OWN_MAX_KEYS]
-    return _own_dump_key(_OWN_ROOT, 0, budget) or {}
-
-
-PROFILE_FORMAT = 1              # 档案格式版本（旧文件没有这个标记）
-PROFILE_INCLUDES = ("外观与偏好（主题 / 强调色 / 开机启动 / 关闭行为 / 更新检查等）",
-                    "右键菜单禁用记录",
-                    "系统组件禁用记录",
-                    "系统优化**已生效项清单**（导入时可一键补齐没生效的那些）",
-                    "在「启动与服务」页被禁用的启动项 / 服务 / 计划任务记录"
-                    "（系统里没有「谁禁的」这种线索，靠它才能在新机器上照做）")
-PROFILE_EXCLUDES = ("显卡改名备份（对应**本机**那块显卡，换机器没有意义）",
-                    "Defender 原始状态快照（是**本机**的快照）",
-                    "操作日志 / .reg 操作备份文件（体积大，且只对本机有意义）")
-
-
-def profile_build(settings, ver=""):
-    """把要迁移的东西打成一个**单文件档案**（可 JSON 化）。
-
-    比只导 settings.json 多带了「软件自有的注册表状态」—— 那才是
-    右键菜单 / 系统组件禁用这些功能状态的存放处，也是「导入后没完全恢复」的原因。
-    """
-    return {
-        "_app": "WinToolbox",
-        "_format": PROFILE_FORMAT,
-        "_version": str(ver or ""),
-        "_exported": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "_includes": list(PROFILE_INCLUDES),
-        "_excludes": list(PROFILE_EXCLUDES),
-        "settings": dict(settings or {}),
-        "own_reg": own_state_export(),
-        # 只存 id：规则库随程序走，换机器上装同版本后按 id 就能对上。
-        # ⚠️ 优化项**不是**「勾选状态」而是「导出时本机真正生效的项」，
-        #    所以导入端要按本机实测结果算出「还差哪些」，再让用户确认补齐。
-        "optimize_applied": optimize_profile_ids(),
-    }
-
-
-def profile_normalize(raw):
-    """把读到的文件规范化成档案结构。**兼容旧格式**。
-
-    旧格式 = 直接把 settings 的键平铺在最外层（没有 `_app` 标记）。
-    返回 None 表示「不是本软件能认的文件」。
-    """
-    if not isinstance(raw, dict) or not raw:
-        return None
-    if raw.get("_app") == "WinToolbox" or "settings" in raw or "own_reg" in raw:
-        st = raw.get("settings")
-        if st is not None and not isinstance(st, dict):
-            return None
-        return {
-            "settings": dict(st or {}),
-            "own_reg": raw.get("own_reg") if isinstance(raw.get("own_reg"), dict) else {},
-            "optimize_applied": [str(x) for x in (raw.get("optimize_applied") or [])
-                                 if isinstance(x, (str, int))],
-            "_legacy": False,
-            "_version": str(raw.get("_version") or ""),
-        }
-    # 旧格式：平铺的 settings（至少得有一个我们认识的键，免得把随便一个 json 当配置）
-    known = {"dark", "theme", "accent", "startup", "close_action", "check_update",
-             "junk_age_mode", "uninstall_quiet", "minimize_to_tray", "window",
-             "optimize_only_safe", "update_checked_on"}
-    if not (set(raw.keys()) & known):
-        return None
-    return {"settings": dict(raw), "own_reg": {}, "optimize_applied": [],
-            "_legacy": True, "_version": ""}
-
-
-def profile_backup_current(settings, ver=""):
-    """导入前给**当前**配置留一份恢复副本，返回文件路径（失败返回 ""）。
-
-    照 TweakHub 的做法：先能回来，再改东西。
-    """
-    try:
-        os.makedirs(BK_PROFILE, exist_ok=True)
-        out = os.path.join(BK_PROFILE, "profile_before_import_%s.json"
-                           % time.strftime("%Y%m%d_%H%M%S"))
-        with open(out, "w", encoding="utf-8") as f:
-            json.dump(profile_build(settings, ver), f, ensure_ascii=False, indent=1)
-        return out if os.path.exists(out) else ""
-    except (OSError, TypeError, ValueError):
-        return ""
-
-
-def own_state_import(tree):
-    """把 own_state_export() 的结果写回。返回 {ok, keys, vals, failed, msg}。
-
-    ⚠️ 逐值**回读复核** —— 与 reg_backup_restore 同一条规矩：不信「没抛异常就是写成功」。
-    """
-    if not isinstance(tree, dict) or not tree:
-        return {"ok": False, "keys": 0, "vals": 0, "failed": [],
-                "msg": "档案里没有本软件的状态"}
-    if winreg is None:
-        return {"ok": False, "keys": 0, "vals": 0, "failed": [],
-                "msg": "当前环境无法写注册表"}
-    root = _HIVE_KEYS.get("HKCU")
-    n_key, n_val, fail = 0, 0, []
-    stack = [(_OWN_ROOT, tree)]
-    guard = 0
-    while stack:
-        guard += 1
-        if guard > _OWN_MAX_KEYS:
-            fail.append("键数超过上限 %d，已停止" % _OWN_MAX_KEYS)
-            break
-        path, node = stack.pop()
-        if not isinstance(node, dict):
-            continue
-        try:
-            # 同时要读权限：写完要回读复核
-            with winreg.CreateKeyEx(root, path, 0,
-                                    winreg.KEY_SET_VALUE | winreg.KEY_READ) as kk:
-                wrote = 0
-                for item in (node.get("v") or []):
-                    if not (isinstance(item, (list, tuple)) and len(item) == 3):
-                        continue
-                    nm, tname, data = item
-                    wt = getattr(winreg, tname, None) if isinstance(tname, str) else None
-                    if wt is None:
-                        fail.append("%s（类型 %s 不认识）" % (nm or "@", tname))
-                        continue
-                    val = data
-                    if isinstance(data, str) and data.startswith("hex:"):
-                        try:
-                            val = bytes.fromhex(data[4:])
-                        except ValueError:
-                            fail.append("%s（十六进制数据坏了）" % (nm or "@"))
-                            continue
-                    try:
-                        winreg.SetValueEx(kk, nm, 0, wt, val)
-                        got = winreg.QueryValueEx(kk, nm)[0]
-                    except (OSError, TypeError) as e:
-                        fail.append("%s（%s）" % (nm or "@", str(e)[:40]))
-                        continue
-                    if got == val or str(got) == str(val):
-                        wrote += 1
-                    else:
-                        fail.append("%s（回读不一致）" % (nm or "@"))
-                n_key += 1
-                n_val += wrote
-        except OSError as e:
-            fail.append("%s（%s）" % (path[:50], str(e)[:40]))
-            continue
-        for sub, child in (node.get("k") or {}).items():
-            if isinstance(child, dict):
-                stack.append((path + "\\" + sub, child))
-    msg = "已写回 %d 个键 / %d 个值" % (n_key, n_val)
-    if fail:
-        msg += "；%d 个失败（%s）" % (len(fail), "；".join(fail[:3]))
-    return {"ok": n_key > 0, "keys": n_key, "vals": n_val, "failed": fail, "msg": msg}
-
-
-# ==========================================================================
-# 批次B（续）：右键菜单管理 / 快捷方式修复
-# ==========================================================================
-CM_SCOPES = (("文件", r"*\shellex\ContextMenuHandlers"),
-             ("文件夹", r"Directory\shellex\ContextMenuHandlers"),
-             ("文件夹背景", r"Directory\Background\shellex\ContextMenuHandlers"),
-             ("驱动器", r"Drive\shellex\ContextMenuHandlers"))
-CM_STORE = r"Software\WinToolbox\DisabledContextMenu"
-CM_RECORD = os.path.join(BK_CONTEXT, "context_menu.json")
-_WINROOT = os.environ.get("SystemRoot", r"C:\Windows").lower()
 
 
 def _is_system_clsid(clsid):
     """处理器 CLSID 是否属于 Windows 自带（InprocServer32 在 system32 下）。"""
     if not clsid:
         return True
-    for vn, _vt, vd in _reg_values("HKCR", "CLSID\\%s\\InprocServer32" % clsid, 2):
+    for vn, _vt, vd in _reg_values("HKCR", "CLSID\\%s\\InprocServer32" % clsid, 2,
+                                   only_default=True):
         if vn == "" and str(vd).lower().startswith(_WINROOT):
             return True
     return False
@@ -9236,37 +6819,6 @@ def _cm_records():
         return []
 
 
-def context_menu_disable(items):
-    """禁用右键菜单项：先把整棵子树**搬到 HKCU 备份区**，再删原键（可还原）。"""
-    recs = _cm_records()
-    done = []
-    for it in items or []:
-        scope, name, path = it.get("scope"), it.get("name"), it.get("path") or ""
-        sub = path.lstrip("\\")
-        if not scope or not sub or not _key_exists("HKCR", sub):
-            done.append({"path": path, "ok": False, "note": "键已不存在"})
-            continue
-        try:
-            _copy_key(_HIVE_KEYS["HKCR"], sub, _HIVE_KEYS["HKCU"],
-                      CM_STORE + "\\" + scope + "\\" + name)
-            _delete_tree(_HIVE_KEYS["HKCR"], sub)
-            if _key_exists("HKCR", sub):
-                done.append({"path": path, "ok": False, "note": "删除后复核仍存在"})
-                continue
-        except OSError as e:
-            done.append({"path": path, "ok": False, "note": "失败：%s" % str(e)[:50]})
-            continue
-        recs.append({"scope": scope, "name": name, "path": sub,
-                     "display": it.get("display") or name,
-                     "time": time.strftime("%Y-%m-%d %H:%M:%S")})
-        done.append({"path": path, "ok": True, "note": "已禁用（可在本页还原）"})
-    try:
-        os.makedirs(BK_CONTEXT, exist_ok=True)
-        with open(CM_RECORD, "w", encoding="utf-8") as f:
-            json.dump(recs, f, ensure_ascii=False, indent=1)
-    except OSError:
-        pass
-    return done
 
 
 def context_menu_disabled_list():
@@ -9275,7 +6827,8 @@ def context_menu_disabled_list():
     for scope in (s[0] for s in CM_SCOPES):
         for nm in _subkeys("HKCU", CM_STORE + "\\" + scope, 200):
             disp = nm
-            for vn, _vt, vd in _reg_values("HKCU", CM_STORE + "\\%s\\%s" % (scope, nm), 4):
+            for vn, _vt, vd in _reg_values("HKCU", CM_STORE + "\\%s\\%s" % (scope, nm), 4,
+                                           only_default=True):
                 if vn == "" and isinstance(vd, str) and vd.strip():
                     disp = vd.strip()
                     break
@@ -9283,42 +6836,128 @@ def context_menu_disabled_list():
     return out
 
 
-def context_menu_enable(names):
-    """还原被禁用的右键菜单项。"""
+
+
+
+
+def _shell_scope_sub(raw_scope):
+    """shell 作用域在 HKCU / HKLM 下都挂在 `Software\\Classes\\` 前缀。"""
+    return r"Software\Classes\\" + raw_scope
+
+
+def _reg_rename(hive, src_sub, dst_sub):
+    """注册表键改名（复制 + 删原键），目标已存在则拒绝。"""
+    root = _HIVE_KEYS.get(hive)
+    if root is None:
+        return False
+    if not _key_exists(hive, src_sub) or _key_exists(hive, dst_sub):
+        return False
+    _copy_key(root, src_sub, root, dst_sub)
+    if not _key_exists(hive, dst_sub):
+        return False
+    _delete_tree(root, src_sub)
+    return not _key_exists(hive, src_sub)
+
+
+def context_shell_list(cap=800, show_system=False):
+    """枚举 shell 动词（HKCU+HKLM 双 hive），标注 hive/system/disabled。"""
     out = []
-    recs = _cm_records()
-    for key in names or []:
-        scope, _, nm = str(key).partition("|")
-        scope = scope or key
-        src = CM_STORE + "\\%s\\%s" % (scope, nm)
-        dst_sub = None
-        for r in recs:
-            if r.get("scope") == scope and r.get("name") == nm:
-                dst_sub = r.get("path")
-                break
-        if not dst_sub or not _key_exists("HKCU", src):
-            out.append({"key": key, "ok": False, "note": "备份区里找不到该项"})
-            continue
-        try:
-            _copy_key(_HIVE_KEYS["HKCU"], src, _HIVE_KEYS["HKCR"], dst_sub)
-            _delete_tree(_HIVE_KEYS["HKCU"], src)
-        except OSError as e:
-            out.append({"key": key, "ok": False, "note": "失败：%s" % str(e)[:50]})
-            continue
-        out.append({"key": key, "ok": True, "note": "已还原"})
-    recs = [r for r in recs if "%s|%s" % (r.get("scope"), r.get("name"))
-            not in set(names or [])]
-    try:
-        with open(CM_RECORD, "w", encoding="utf-8") as f:
-            json.dump(recs, f, ensure_ascii=False, indent=1)
-    except OSError:
-        pass
+    for hive in ("HKCU", "HKLM"):
+        for skey, slabel, raw in SHELL_SCOPES:
+            base = _shell_scope_sub(raw)
+            for verb in _subkeys(hive, base, 400):
+                sysflag = (hive == "HKLM")
+                if sysflag and not show_system:
+                    continue
+                sub = base + "\\" + verb
+                disp, cmd = verb, ""
+                for vn, _vt, vd in _reg_values(hive, sub, 8):
+                    if vn == "" and isinstance(vd, str) and vd.strip():
+                        disp = vd.strip()
+                for vn, _vt, vd in _reg_values(hive, sub + "\\command", 8):
+                    if vn == "" and isinstance(vd, str) and vd.strip():
+                        cmd = vd.strip()
+                        break
+                out.append({"type": "shell", "hive": hive, "scope": skey,
+                            "scope_label": slabel, "sub": base, "name": verb,
+                            "display": disp, "command": cmd, "system": sysflag,
+                            "disabled": verb.endswith(SHELL_SUFFIX)})
+                if len(out) >= cap:
+                    return out
     return out
 
 
-# --------------------------------------------------------------------------
+
+
+
+
+def context_sendto_list(cap=300):
+    """枚举两个 SendTo 目录（%APPDATA%、%ProgramData%）的 .lnk。"""
+    out = []
+    for label, d in SENDTO_DIRS:
+        if not d or not os.path.isdir(d):
+            continue
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for nm in names:
+            fp = os.path.join(d, nm)
+            if os.path.isdir(fp) and nm == SENDTO_DISABLED:
+                try:
+                    for nm2 in sorted(os.listdir(fp)):
+                        if nm2.lower().endswith(".lnk"):
+                            out.append({"type": "sendto", "dir": d, "name": nm2,
+                                        "path": os.path.join(fp, nm2),
+                                        "scope": label, "disabled": True})
+                            if len(out) >= cap:
+                                return out
+                except OSError:
+                    continue
+            elif nm.lower().endswith(".lnk"):
+                out.append({"type": "sendto", "dir": d, "name": nm,
+                            "path": fp, "scope": label, "disabled": False})
+                if len(out) >= cap:
+                    return out
+    return out[:cap]
+
+
+
+
+def context_openwith_list(cap=800):
+    """列出 `FileExts` 下各扩展名的 OpenWithList / OpenWithProgids（只读）。"""
+    out = []
+    for hive in ("HKCU", "HKLM"):
+        for ext in _subkeys(hive, OPENWITH_SUB, 400):
+            ext_sub = OPENWITH_SUB + "\\" + ext
+            for nm in _subkeys(hive, ext_sub + "\\OpenWithList", 60):
+                if nm == "MRUList":
+                    continue
+                out.append({"type": "openwith", "hive": hive, "ext": ext,
+                            "kind": "openwith", "name": nm, "display": nm,
+                            "scope": ext, "path": ext_sub + "\\OpenWithList\\" + nm,
+                            "disabled": False})
+                if len(out) >= cap:
+                    return out
+            for nm, _t, _d in _reg_values(hive, ext_sub + "\\OpenWithProgids", 60):
+                if not nm:
+                    continue
+                out.append({"type": "openwith", "hive": hive, "ext": ext,
+                            "kind": "progid", "name": nm, "display": nm,
+                            "scope": ext, "path": ext_sub + "\\OpenWithProgids",
+                            "disabled": False})
+                if len(out) >= cap:
+                    return out
+    return out
+
+
+
+
+
+
+
+
 # 快捷方式：批量读 .lnk（COM）→ 找失效项 → 猜新目标重建
-# --------------------------------------------------------------------------
 def _shortcut_roots():
     up = os.environ.get("USERPROFILE", "")
     out = []
@@ -9368,64 +7007,11 @@ def shortcut_scan(cap=600):
     return items[:cap]
 
 
-def shortcut_rebuild(items):
-    """按「同名程序在别处」猜测新目标并重建快捷方式（用 WScript.Shell 写 .lnk）。"""
-    fixed, failed = [], []
-    inst = {str(x.get("name") or "").lower(): x for x in list_software()}
-    for it in items or []:
-        lnk, old = it.get("path"), (it.get("target") or "")
-        if not lnk or not os.path.isfile(lnk):
-            failed.append((lnk, "快捷方式本身不存在"))
-            continue
-        base = os.path.splitext(os.path.basename(old))[0].lower()
-        new = ""
-        cand = inst.get(base)
-        if cand:
-            loc = (cand.get("location") or "").strip()
-            if loc and os.path.isdir(loc):
-                for dirpath, _dn, fns in os.walk(loc):
-                    for fn in fns:
-                        if fn.lower() == os.path.basename(old).lower():
-                            new = os.path.join(dirpath, fn)
-                            break
-                    if new:
-                        break
-        if not new:
-            for root in (os.path.join(os.environ.get("ProgramFiles", ""), ""),
-                         os.path.join(os.environ.get("ProgramFiles(x86)", ""), ""),
-                         os.environ.get("LOCALAPPDATA", "")):
-                if not root or not os.path.isdir(root):
-                    continue
-                for dirpath, _dn, fns in os.walk(root):
-                    for fn in fns:
-                        if fn.lower() == os.path.basename(old).lower():
-                            new = os.path.join(dirpath, fn)
-                            break
-                    if new:
-                        break
-                if new:
-                    break
-        if not new:
-            failed.append((lnk, "找不到可替换的新目标（%s）" % os.path.basename(old)))
-            continue
-        script = ("$sh = New-Object -ComObject WScript.Shell; $l = $sh.CreateShortcut('%s');"
-                  "$l.TargetPath = '%s'; $l.Save()"
-                  % (lnk.replace("'", "''"), new.replace("'", "''")))
-        rc, _o = ps(script, timeout=60)
-        if rc == 0 and os.path.isfile(lnk):
-            fixed.append({"path": lnk, "old": old, "new": new})
-        else:
-            failed.append((lnk, "重建失败"))
-    return {"ok": not failed, "fixed": fixed, "failed": failed,
-            "msg": "已修复 %d 个%s" % (len(fixed),
-                                     ("，%d 个失败" % len(failed)) if failed else "")}
 
 
-# ==========================================================================
 # 批次 C：程序组件 / 浏览器扩展 / 还原点 / 文件校验
 #
 # 铁律延续：扫描只读；写操作一律先备份；系统自带组件默认不提供禁用。
-# ==========================================================================
 _COM_SYSTEM_MARKERS = ("microsoft", "windows", "system32", "syswow64",
                        "winsxs", "windowsapps", "common files")
 
@@ -9443,15 +7029,10 @@ def _is_system_component(impl_path):
     return any(m in low for m in _COM_SYSTEM_MARKERS)
 
 
-# 32 位组件在 HKCR\Wow6432Node\CLSID 下；两类都要看，否则 32 位程序全被漏掉
-_CLSID_ROOTS = ("CLSID", r"WOW6432Node\CLSID")
 
 
 def list_components(cap=1200, include_system=False, need_impl=True):
     """枚举注册的 COM/ActiveX 组件。只读。
-
-    每项：clsid / name / impl / kind（inproc=进程内 DLL / local=EXE）/
-          sys（系统自带）/ risk（无实现路径的残缺项 = 最该清）。
     """
     out, seen = [], set()
     for root in _CLSID_ROOTS:
@@ -9468,7 +7049,9 @@ def list_components(cap=1200, include_system=False, need_impl=True):
                     break
             impl, kind = "", ""
             for sub, tag in (("InprocServer32", "inproc"), ("LocalServer32", "local")):
-                vv = _reg_values("HKCR", base + "\\" + sub, 4)
+                # 只要默认值 → only_default=True：cap=4 时若默认值排在第 5 位
+                # 之后就读不到，表现是「COM 组件显示无名」，用户查不出来。
+                vv = _reg_values("HKCR", base + "\\" + sub, 4, only_default=True)
                 d = next((str(v[2]) for v in vv if v[0] == ""), "")
                 if d:
                     impl, kind = d.strip().strip('"'), tag
@@ -9487,94 +7070,18 @@ def list_components(cap=1200, include_system=False, need_impl=True):
     return out
 
 
-def disable_component(clsid, enable=False):
-    """禁用/启用一个 COM 组件：**移到 HKCU 影子区**（不是删），可一键还原。
-
-    思路与右键菜单管理一致：整棵子树先备份到
-    HKCU\\Software\\WinToolbox\\DisabledComponents\\<CLSID>，确认复制成功
-    才删原位置 —— 中途失败能还原。
-    """
-    shadow_root = r"Software\WinToolbox\DisabledComponents"
-    shadow = "%s\\%s" % (shadow_root, clsid)
-    if winreg is None or not clsid:
-        return {"ok": False, "msg": "参数无效"}
-    already = _key_exists("HKCU", shadow)
-    src = None
-    for root in _CLSID_ROOTS:
-        p = "%s\\%s" % (root, clsid)
-        if _key_exists("HKCR", p):
-            src = p
-            break
-    if enable:                                       # 还原：把影子区的搬回去
-        if not already:
-            return {"ok": False, "msg": "该组件不在禁用区（可能从未禁用）"}
-        if not src:
-            return {"ok": False, "msg": "原注册位置已不存在，无法还原"}
-        try:
-            _copy_tree("HKCU", shadow, "HKCR", src)
-            reg_delete("HKCU" + shadow, None)
-            return {"ok": True, "msg": "已还原为原 CLSID"}
-        except Exception as e:
-            return {"ok": False, "msg": "还原失败：%s" % str(e)[:60]}
-    if already:
-        return {"ok": False, "msg": "该组件已在禁用区"}
-    if not src:
-        return {"ok": False, "msg": "原注册位置已不存在"}
-    try:
-        _copy_tree("HKCR", src, "HKCU", shadow)
-    except Exception as e:
-        return {"ok": False, "msg": "移动失败：%s" % str(e)[:60]}
-    try:
-        _delete_tree(_HIVE_KEYS["HKCR"], src)         # 真删原位置 → 才算禁用
-    except Exception as e:
-        reg_delete("HKCU" + shadow, None)             # 回滚影子区
-        return {"ok": False, "msg": "移除原键失败：%s" % str(e)[:60]}
-    return {"ok": True, "msg": "已禁用（原键已备份到 HKCU 影子区，可一键还原）"}
 
 
-def _copy_tree(hive, src, dhive, dst):
-    """把一个注册表子树深拷贝到另一个 hive（组件禁用/还原用）。"""
-    if winreg is None:
-        raise OSError("无winreg")
-    root = _HIVE_KEYS[hive]
-    droot = _HIVE_KEYS[dhive]
-    with winreg.OpenKey(root, src, 0, winreg.KEY_READ) as k:
-        names, sub = [], []
-        n = winreg.QueryInfoKey(k)[1]
-        for i in range(n):
-            try:
-                vn, data, typ = winreg.EnumValue(k, i)
-                names.append((vn, typ, data))
-            except OSError:
-                continue
-        m = winreg.QueryInfoKey(k)[0]
-        for i in range(m):
-            try:
-                sub.append(winreg.EnumKey(k, i))
-            except OSError:
-                continue
-    # 先取完名字与子键再写，避免持有同一 key 时重入
-    with winreg.CreateKeyEx(droot, dst, 0, winreg.KEY_ALL_ACCESS) as dk:
-        for vn, typ, data in names:
-            try:
-                winreg.SetValueEx(dk, vn, 0, typ, data)
-            except OSError:
-                continue
-    for s in sub:
-        _copy_tree(hive, src + "\\" + s, dhive, dst + "\\" + s)
 
 
-# --------------------------------------------------------------------------
 # 浏览器扩展
 #
-# Chromium 系：User Data\<profile>\Extensions\<id>\<版本>\manifest.json，
 #   启用状态看 Preferences 的 extensions.settings[eid].state；
 # Firefox：Profiles\<p>\extensions.json。
 #
 # ⚠️ **只读不改**：Chromium 的 Secure Preferences 带哈希校验，直接改状态会被
 #   浏览器立刻还原；真要停用应该删扩展目录（会丢扩展数据）或在浏览器里关。
 #   所以这里只提供清单、权限、所在目录与跳转。
-# --------------------------------------------------------------------------
 _BROWSER_PROFILES = {
     "chrome": ("Google\\Chrome\\User Data", "Chrome"),
     "edge": ("Microsoft\\Edge\\User Data", "Edge"),
@@ -9698,8 +7205,6 @@ def _msgt(d, field, loc):
 
 def _chromium_ext_enabled(base, prof, eid):
     """Chromium 系：读 Preferences 里 extensions.settings[eid].state（1=启用）。
-
-    读不到就返回 None（未知）—— 不猜。
     """
     import json as _json
     for fn in ("Preferences", "Secure Preferences"):
@@ -9748,110 +7253,14 @@ def _firefox_addons(base, label):
     return out
 
 
-# --------------------------------------------------------------------------
-# 系统还原点：列出 / 新建 / 删除
-# --------------------------------------------------------------------------
-# ⚠️ 三条实测得来的硬约束（改之前先读完，别再走老路）：
-#
-# 1) **Windows 没有 `Remove-ComputerRestorePoint` 这个命令。**
-#    `Get-Command -Name *RestorePoint*` 只返回 `Get-ComputerRestorePoint`
-#    一个（SystemRestore 模块只提供 Get / Checkpoint-Computer）。
-#    早先 `remove_restore_point` 调的就是这个不存在的命令 → PowerShell 报
-#    「找不到命令」→ 一个都没删 → 回读发现还在 → 界面报「删除未生效」，
-#    看起来像功能坏了，实际是**命令名从一开始就是错的**。
-#
-# 2) **正确途径是对象上的 `.Delete()`**：`Get-ComputerRestorePoint` 返回
-#    `System.Management.ManagementObject`（OutputType:
-#    `System.Management.ManagementObject#root\default\SystemRestore`），
-#    它带 4 个 `Delete` 重载，0 参那个就是入口。
-#    `SystemRestore` 这个 WMI 类**只有** CreateRestorePoint / Enable /
-#    Disable / Restore / GetLastRestoreStatus —— 同样没有 Delete，别往那边找。
-#
-# 3) **不能用退出码判成败**：`powershell -Command` 遇到 WMI/CIM 抛出的
-#    ErrorRecord 时**退出码仍然是 0**（实测 `rc=0` 而输出里全是「拒绝访问」）。
-#    `; 'OK'` 这种「失败也会打出来」的哨兵同样是假的 —— 实测
-#    `Checkpoint-Computer` 失败时 stdout 里 `OK` 和报错**同时存在**。
-#    唯一可靠的做法：`try { ... 'SRP_OK' } catch { 'SRP_ERR:' + $_.Exception.Message }`
-#    配 `-ErrorAction Stop`，让成功标记和失败原因**互斥**（实测无 admin 时
-#    只出 `SRP_ERR:拒绝访问`，一个 SRP_OK 都没有）。
-# --------------------------------------------------------------------------
-_SRP_OK = "SRP_OK"
-_SRP_NOTFOUND = "SRP_NOTFOUND"
-_SRP_ERR = "SRP_ERR:"
 
 
-def _rp_first_error(text):
-    """从 PowerShell 的多行报错里挑出第一句有信息量的话。
-
-    它的报错长这样（要滤掉位置行、`+` 续行、CategoryInfo / FullyQualified）：
-        Get-ComputerRestorePoint : Access denied
-        所在位置 行:1 字符: 101
-        + ...ncoding=[System.Text.Encoding]::UTF8;Get-Computer...
-            ~~~~~
-            CategoryInfo          : InvalidOperation: (:) [...]
-            FullyQualifiedErrorId : GetWMIManagementException,...
-    """
-    skip = ("所在位置", "CategoryInfo", "FullyQualifiedErrorId", "At line:")
-    for raw in (text or "").splitlines():
-        line = raw.strip()
-        if not line or line.startswith(("+", "~", "-")):
-            continue
-        if any(k in line for k in skip):
-            continue
-        if line.startswith(" char:") or line.startswith("位置"):
-            continue
-        return _rp_zh(line[:180])
-    return ""
 
 
-# PowerShell 的报错是英文（Access denied / 拒绝访问…），而界面全中文。
-# 只翻这几个真正会命中的 —— 目的是让用户看懂「为什么没删掉」，
-# 不是做完整的错误码翻译表。
-_RP_ERR_ZH = (
-    ("access is denied", "没有权限（需要以管理员身份运行本程序）"),
-    ("access denied", "没有权限（需要以管理员身份运行本程序）"),
-    ("拒绝访问", "没有权限（需要以管理员身份运行本程序）"),
-    ("the service cannot be started", "系统还原服务（VSS）没启动 —— "
-                                       "系统保护处于关闭状态"),
-    ("cannot be started", "系统还原服务（VSS）没启动 —— 系统保护处于关闭状态"),
-    ("system protection is off", "系统保护处于关闭状态"),
-    ("system restore is disabled", "系统还原功能已被禁用"),
-    ("not enough memory", "内存不足"),
-    ("not enough space", "磁盘空间不足"),
-    ("timed out", "操作超时（系统响应太慢，可以稍后再试）"),
-    ("timeout", "操作超时（系统响应太慢，可以稍后再试）"),
-)
 
 
-def _rp_zh(msg):
-    """把 PowerShell 的英文报错翻成一句中文（命中不了就原样返回）。"""
-    low = (msg or "").lower()
-    for key, zh in _RP_ERR_ZH:
-        if key in low:
-            return zh
-    return msg
 
 
-def _rp_run(script, timeout=180):
-    """跑一段还原点 PowerShell，返回 `(状态, 原因)`。
-
-    状态 ∈ {"ok", "notfound", "err"}。`try/catch` 保证 `_SRP_OK` 与
-    `_SRP_ERR` 互斥，所以判定是**逐行精确匹配**而不是 `'OK' in out`
-    （后者会被失败时同行的 OK 骗过去 —— 实测确实会）。
-    """
-    rc, out = ps(script, timeout=timeout)
-    text = (out or "").strip()
-    err = ""
-    for raw in text.splitlines():
-        line = raw.strip()
-        if line == _SRP_OK:
-            return "ok", ""
-        if line.startswith(_SRP_ERR):
-            err = _rp_zh(line[len(_SRP_ERR):].strip()[:180])
-        elif line == _SRP_NOTFOUND:
-            return "notfound", ""
-    # 一个哨兵都没打出来 = 脚本自己没跑起来（语法错 / 宿主异常）
-    return "err", err or _rp_first_error(text) or "PowerShell 没有返回任何结果"
 
 
 def list_restore_points():
@@ -9922,15 +7331,6 @@ def remove_restore_point(seq):
     return {"ok": True, "msg": "已删除"}
 
 
-# --------------------------------------------------------------------------
-# 文件校验：本地哈希 + Authenticode 数字签名
-#
-# ⚠️ WinVerifyTrust 有两个**不报错、只静默判成「未签名」**的坑：
-#   ① 第 2 个参数是 GUID 指针，不是 c_void_p —— 传整数会被当 GUID 读，
-#      轻则返回 TRUST_E_NOSIGNATURE，重则读越界抛访问违例；
-#   ② 失败后必须再调一次 dwStateAction=WTD_STATEACTION_CLOSE 释放状态数据。
-# --------------------------------------------------------------------------
-_WINT_TYPES = None        # (GUID, WINTRUST_FILE_INFO, WINTRUST_DATA) 惰性构造
 
 
 def _wintrust_types():
@@ -9969,9 +7369,6 @@ def _wintrust_types():
 
 def file_signature(path):
     """校验文件数字签名：返回 (状态, 签名者)。
-
-    状态 ∈ "已签名" / "签名无效" / "未签名" / "不受信任" / "非程序文件" /
-    "证书已过期" / "无文件" / "查不了"。
     """
     if not path or not os.path.isfile(path):
         return "无文件", ""
@@ -10047,9 +7444,7 @@ def file_verify(paths, algo="sha256"):
     return out
 
 
-# --------------------------------------------------------------------------
 # policies  ("managed by your organization")
-# --------------------------------------------------------------------------
 POLICY_OFFENDERS = [
     (r"HKLM\SOFTWARE\Policies\Microsoft\Windows Defender", "Windows 安全中心显示“由你的组织管理”"),
     (r"HKLM\SOFTWARE\Policies\Microsoft\Windows Defender\SmartScreen", "安全中心 SmartScreen 被接管"),
@@ -10100,7 +7495,6 @@ def policies_scan():
         hive, sub = split_hive(path)
         root = winreg.HKEY_LOCAL_MACHINE if hive == "HKLM" else winreg.HKEY_CURRENT_USER
         vals = enum_values(root, sub)
-        # also detect "key exists but empty" (still triggers the banner)
         exists = False
         try:
             with winreg.OpenKey(root, sub, 0, winreg.KEY_READ):
@@ -10154,27 +7548,43 @@ def policies_fix(paths):
     return {"results": results, "backups": backups, "backup_dir": BACKUP}
 
 
-# --------------------------------------------------------------------------
 # GPU / disk / temperature
-# --------------------------------------------------------------------------
 def _nvidia_smi():
-    """Return list of {index, name, util, temp} for each NVIDIA GPU, or []."""
+    """Return list of {index, name, util, temp, clk, mem_clk} per NVIDIA GPU, or [].
+
+    clk = 核心频率(SM clock, MHz)，mem_clk = 显存频率(MHz)；读不到为 None。
+    """
     import shutil as _sh
+
+    def _num(s):
+        s = (s or "").strip()
+        if not s or s.upper() in ("[N/A]", "N/A", "[NOT SUPPORTED]"):
+            return None
+        try:
+            return int(s)
+        except (ValueError, TypeError):
+            return None
+
     cand = [r"C:\Windows\System32\nvidia-smi.exe", _sh.which("nvidia-smi")]
     for p in cand:
         if p and os.path.exists(p):
-            rc, out = run([p, "--query-gpu=index,name,utilization.gpu,temperature.gpu",
+            rc, out = run([p, "--query-gpu=index,name,utilization.gpu,temperature.gpu,"
+                              "clocks.sm,clocks.mem",
                            "--format=csv,noheader,nounits"], timeout=10)
             if rc == 0 and out.strip():
                 gpus = []
                 for line in out.strip().splitlines():
+                    parts = line.split(",")
+                    if len(parts) < 6:
+                        continue
                     try:
-                        idx, name, util, temp = line.split(",")
                         gpus.append({
-                            "index": int(idx.strip()),
-                            "name": name.strip(),
-                            "util": int(util.strip()) if util.strip() else None,
-                            "temp": int(temp.strip()) if temp.strip() else None,
+                            "index": _num(parts[0]),
+                            "name": parts[1].strip(),
+                            "util": _num(parts[2]),
+                            "temp": _num(parts[3]),
+                            "clk": _num(parts[4]),
+                            "mem_clk": _num(parts[5]),
                         })
                     except Exception:
                         pass
@@ -10182,10 +7592,6 @@ def _nvidia_smi():
     return []
 
 
-# nvidia-smi 明细 1 秒缓存：概览页每秒刷新时复用，避免重复起进程
-_NV_CACHE = {"t": 0.0, "v": None}
-# TTL 略大于后台采样间隔（1s），避免刷新任务正好撞上缓存过期的瞬间而自己又读一次
-_NV_TTL = 4.0
 
 
 def _nvidia_smi_cached():
@@ -10198,10 +7604,170 @@ def _nvidia_smi_cached():
         return v
 
 
-# --------------------------------------------------------------------------
+# ---- GPU 锁频（nvidia-smi -lgc / -rgc）----
+def _nvidia_smi_bin():
+    """找 nvidia-smi 可执行文件路径（System32 优先，其次 PATH）。"""
+    import shutil as _sh
+    cand = [r"C:\Windows\System32\nvidia-smi.exe", _sh.which("nvidia-smi")]
+    for p in cand:
+        if p and os.path.exists(p):
+            return p
+    return None
+
+
+def gpu_clk_lock_get():
+    """读当前/最大核心频率（NVIDIA，nvidia-smi）。非 N 卡或无 nvidia-smi 返回 ok=False。"""
+    p = _nvidia_smi_bin()
+    if p is None:
+        return {"ok": False, "cur": None, "max": None,
+                "label": "未找到 NVIDIA 显卡 / nvidia-smi"}
+    rc, out = run([p, "--query-gpu=clocks.sm,clocks.max.sm",
+                   "--format=csv,noheader,nounits"], timeout=15)
+    if rc != 0 or not out.strip():
+        return {"ok": False, "cur": None, "max": None,
+                "label": "查询频率失败（可能未管理员）"}
+    parts = out.strip().splitlines()[0].split(",")
+    try:
+        cur = int(parts[0].strip()) if parts[0].strip() else None
+        mx = int(parts[1].strip()) if parts[1].strip() else None
+    except (ValueError, IndexError):
+        return {"ok": False, "cur": None, "max": None, "label": "频率解析失败"}
+    return {"ok": True, "cur": cur, "max": mx,
+            "label": ("当前 %d MHz / 最大 %d MHz" % (cur, mx))
+            if (cur is not None and mx is not None) else "读取到频率"}
+
+
+def gpu_clk_lock_set(mhz):
+    """锁定核心频率到指定 MHz（nvidia-smi -lgc mhz,mhz）。需管理员，临时生效（重启失效）。"""
+    if not is_admin():
+        return {"ok": False, "msg": "需要管理员权限（锁频要管理员）"}
+    try:
+        mhz = int(mhz)
+    except (TypeError, ValueError):
+        return {"ok": False, "msg": "频率值非法：%s" % mhz}
+    if mhz < 300 or mhz > 3000:
+        return {"ok": False, "msg": "频率需在 300-3000 MHz 之间"}
+    p = _nvidia_smi_bin()
+    if p is None:
+        return {"ok": False, "msg": "未找到 NVIDIA 显卡 / nvidia-smi"}
+    rc, out = run([p, "-lgc", "%d,%d" % (mhz, mhz)], timeout=20)
+    if rc != 0:
+        return {"ok": False, "msg": "锁频失败：%s"
+                % ((out or "").strip()[:160] or "无输出（可能该卡不支持锁频）")}
+    after = gpu_clk_lock_get()
+    # -lgc 锁定的是频率上限，复核应看 clocks.max.sm（after["max"]），不能用
+    # clocks.sm（after["cur"] 实时频率）——满载触发功耗/温度墙时实时频率会低于
+    # 锁定值，用 cur 会在用户最需要锁频的高负载场景误报「锁频失败」。
+    if after.get("ok") and after.get("max") is not None and abs(after["max"] - mhz) > 50:
+        return {"ok": False, "msg": "回读复核：期望锁 %d 实际上限 %d" % (mhz, after["max"])}
+    return {"ok": True, "cur": after.get("cur"),
+            "msg": "已锁定核心频率 %d MHz（重启后自动恢复默认）" % mhz}
+
+
+def gpu_clk_lock_reset():
+    """恢复默认频率（nvidia-smi -rgc）。"""
+    if not is_admin():
+        return {"ok": False, "msg": "需要管理员权限"}
+    p = _nvidia_smi_bin()
+    if p is None:
+        return {"ok": False, "msg": "未找到 NVIDIA 显卡 / nvidia-smi"}
+    rc, out = run([p, "-rgc"], timeout=20)
+    if rc != 0:
+        return {"ok": False, "msg": "恢复失败：%s" % ((out or "").strip()[:160] or "无输出")}
+    return {"ok": True, "msg": "已恢复默认频率（解除锁定）"}
+
+
+def _gpu_power_parse(out):
+    """解析 `--query-gpu=power.limit,power.default_limit,power.min_limit,power.max_limit`
+    的首行 CSV，返回 (cur, default, mn, mx) 四个 float 或 None。"""
+    line = (out or "").strip().splitlines()
+    if not line:
+        return None, None, None, None
+    parts = line[0].split(",")
+
+    def _f(s):
+        try:
+            s = (s or "").strip()
+            return float(s) if s else None
+        except ValueError:
+            return None
+    cur = _f(parts[0]) if len(parts) > 0 else None
+    default = _f(parts[1]) if len(parts) > 1 else None
+    mn = _f(parts[2]) if len(parts) > 2 else None
+    mx = _f(parts[3]) if len(parts) > 3 else None
+    return cur, default, mn, mx
+
+
+def gpu_power_limit_get():
+    """读当前 / 默认 / 可设范围的功耗上限（NVIDIA，nvidia-smi）。非 N 卡返回 ok=False。"""
+    p = _nvidia_smi_bin()
+    if p is None:
+        return {"ok": False, "cur": None, "default": None, "min": None, "max": None,
+                "label": "未找到 NVIDIA 显卡 / nvidia-smi"}
+    rc, out = run([p, "--query-gpu=power.limit,power.default_limit,"
+                   "power.min_limit,power.max_limit",
+                   "--format=csv,noheader,nounits"], timeout=15)
+    if rc != 0 or not (out or "").strip():
+        return {"ok": False, "cur": None, "default": None, "min": None, "max": None,
+                "label": "查询功耗上限失败（可能未管理员或不支持）"}
+    cur, default, mn, mx = _gpu_power_parse(out)
+    if cur is None:
+        return {"ok": False, "cur": None, "default": default, "min": mn, "max": mx,
+                "label": "读不到功耗上限（驱动未回报）"}
+    label = "当前功耗上限 %g W（默认 %g W）" % (cur, default if default else cur)
+    return {"ok": True, "cur": cur, "default": default, "min": mn, "max": mx,
+            "label": label}
+
+
+def gpu_power_limit_set(w):
+    """设置功耗上限到指定瓦（nvidia-smi -pl）。需管理员，临时生效（重启恢复默认）。"""
+    if not is_admin():
+        return {"ok": False, "msg": "需要管理员权限（调功耗墙要管理员）"}
+    try:
+        w = float(w)
+    except (TypeError, ValueError):
+        return {"ok": False, "msg": "功耗值非法：%s" % w}
+    if w < 30 or w > 1000:
+        return {"ok": False, "msg": "功耗需在 30-1000 W 之间"}
+    p = _nvidia_smi_bin()
+    if p is None:
+        return {"ok": False, "msg": "未找到 NVIDIA 显卡 / nvidia-smi"}
+    # 先读范围，越界时给明确提示（部分卡 -pl 直接拒绝，错误信息含糊）
+    before = gpu_power_limit_get()
+    if before.get("ok"):
+        mn, mx = before.get("min"), before.get("max")
+        if mn is not None and w < mn - 0.5:
+            return {"ok": False, "msg": "功耗下限 %g W，不能设更低" % mn}
+        if mx is not None and w > mx + 0.5:
+            return {"ok": False, "msg": "功耗上限 %g W，不能设更高（超出硬件范围）" % mx}
+    rc, out = run([p, "-pl", "%g" % w], timeout=20)
+    if rc != 0:
+        return {"ok": False, "msg": "设置功耗墙失败：%s"
+                % ((out or "").strip()[:160] or "无输出（该卡可能不支持调功耗墙）")}
+    # 回读复核：-pl 会四舍五入到整数瓦，容差 ±2 W
+    after = gpu_power_limit_get()
+    if after.get("ok") and after.get("cur") is not None and abs(after["cur"] - w) > 2:
+        return {"ok": False, "msg": "回读复核：期望 %g W 实际 %g W" % (w, after["cur"])}
+    return {"ok": True, "cur": after.get("cur"),
+            "msg": "已设功耗上限 %g W（重启后恢复默认）" % w}
+
+
+def gpu_power_limit_reset():
+    """恢复默认功耗上限（nvidia-smi -pl <default>）。"""
+    if not is_admin():
+        return {"ok": False, "msg": "需要管理员权限"}
+    p = _nvidia_smi_bin()
+    if p is None:
+        return {"ok": False, "msg": "未找到 NVIDIA 显卡 / nvidia-smi"}
+    cur = gpu_power_limit_get()
+    default = cur.get("default") if cur.get("ok") else None
+    if not default:
+        return {"ok": False, "msg": "读不到默认功耗上限，无法恢复（可手动重设）"}
+    return gpu_power_limit_set(default)
+
+
 # 全显卡（多 GPU）：PDH「GPU Engine」计数器（所有厂商通用，任务管理器同款）
 # + HKLM\SOFTWARE\Microsoft\DirectX 的 AdapterLuid -> 显卡名 映射
-# --------------------------------------------------------------------------
 def _dx_adapters():
     """返回 {AdapterLuid(int): 显卡名}。DirectX 子键每个适配器一条，含 AdapterLuid。"""
     import winreg
@@ -10241,15 +7807,8 @@ def _gpu_luid_of(inst_name):
     return (int(m.group(1), 16) << 32) | int(m.group(2), 16)
 
 
-# 只取 3D 引擎实例（任务管理器的 GPU 占用口径），避免几百个实例拖慢采样
-_GPU_ENGINE_TYPES = ("engtype_3D",)
-_gpu_conn = {"t": 0.0, "q": None, "luids": [], "lt": 0.0, "last": None}
-_GPU_CONN_TTL = 120.0
-_gpu_conn_lock = threading.Lock()
 
 
-# 按进程聚合的 GPU 占用（每次 GPU Engine 采样时同步更新，供进程列表使用）
-_GPU_BY_PID = {}
 
 
 def _gpu_pid_of(inst):
@@ -10260,8 +7819,6 @@ def _gpu_pid_of(inst):
 
 def _gpu_engine_utils():
     """1s 采样：返回 {luid_int: 占用%}，同时把 {pid: 占用%} 写入 _GPU_BY_PID。
-    刚建查询的首秒返回 {}（无基线）。
-    内部节流 ≥0.9s：调用方有常驻采样线程与 perf_stats 两处，过近的第二次采样
     会因 PDH 速率计数器没有新基线得到全 0，覆盖掉 _GPU_BY_PID。"""
     if _pdh is None:
         return {}
@@ -10314,17 +7871,21 @@ def _gpu_base():
         name = adapters.get(lu)
         if not name or "Microsoft Basic Render" in name:   # WARP 软渲染不是真显卡
             continue
-        e = {"name": name, "luid": lu, "temp": None, "nv_util": None}
+        e = {"name": name, "luid": lu, "temp": None, "nv_util": None,
+             "clk": None, "mem_clk": None}
         for g in nv:
             if g["name"].strip().lower() in name.strip().lower():
                 e["temp"] = g.get("temp")
                 e["nv_util"] = g.get("util")
+                e["clk"] = g.get("clk")
+                e["mem_clk"] = g.get("mem_clk")
         out.append(e)
     # nvidia-smi 有、但引擎实例没出现的（驱动刚加载等），兜底补上
     for g in nv:
         if not any(g["name"].strip().lower() in e["name"].lower() for e in out):
             out.append({"name": g["name"], "luid": None, "temp": g.get("temp"),
-                        "nv_util": g.get("util")})
+                        "nv_util": g.get("util"),
+                        "clk": g.get("clk"), "mem_clk": g.get("mem_clk")})
     if not out:
         agg = _gpu_aggregate_cached()
         if agg is not None:
@@ -10335,15 +7896,9 @@ def _gpu_base():
     return out
 
 
-# --------------------------------------------------------------------------
 # CPU 调试：大小核拓扑 / 电源计划 / 处理器状态 / EPP / 进程亲和
-# --------------------------------------------------------------------------
 def cpu_topology():
     """用 GetLogicalProcessorInformationEx 拿每个物理核的 EfficiencyClass。
-
-    EfficiencyClass 越大越"性能核"（Intel 混合架构：P核=1，E核=0）。
-    返回 {"logical": n, "cores": [...], "p_logicals": [...], "e_logicals": [...],
-          "base_mhz": int, "name": str}
     """
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
     GLPIE = k32.GetLogicalProcessorInformationEx
@@ -10357,8 +7912,6 @@ def cpu_topology():
     if not GLPIE(RelationProcessorCore, buf, ctypes.byref(size)):
         return None
     # SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX (x64):
-    #   0: Relationship(DWORD)  4: Size(DWORD)  8: PROCESSOR_RELATIONSHIP
-    #   PROCESSOR_RELATIONSHIP: +0 Flags(B) +1 EfficiencyClass(B) +22 GroupCount(W)
     #   +24 GROUP_AFFINITY { Mask(ULONG_PTR), Group(WORD) }
     MASK = (1 << ctypes.sizeof(ctypes.c_void_p) * 8) - 1
     off = 0
@@ -10406,12 +7959,56 @@ def cpu_topology():
             "base_mhz": mhz, "name": name}
 
 
+def cpu_ccds():
+    """用 GetLogicalProcessorInformationEx(RelationCache) 拿 L3 缓存分组（≈ CCD）。
+
+    AMD Ryzen 每个 CCD 有一个 L3 cache，所以 L3 分组近似 CCD。返回
+    ``[{id, mask, logicals}]``；单 CCD 或读不到返回空列表（无跨 CCD 问题）。
+    """
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    GLPIE = k32.GetLogicalProcessorInformationEx
+    GLPIE.restype = wt.BOOL
+    GLPIE.argtypes = [wt.DWORD, ctypes.c_void_p, ctypes.POINTER(wt.DWORD)]
+    RelationCache = 2
+    size = wt.DWORD(0)
+    GLPIE(RelationCache, None, ctypes.byref(size))
+    if size.value == 0:
+        return []
+    buf = ctypes.create_string_buffer(size.value)
+    if not GLPIE(RelationCache, buf, ctypes.byref(size)):
+        return []
+    raw = buf.raw
+    end = size.value
+    off = 0
+    ptr_size = ctypes.sizeof(ctypes.c_void_p)
+    ccds = []
+    while off + 8 <= end:
+        rel, esize = struct.unpack_from("<II", raw, off)
+        if esize <= 0:
+            break
+        if rel == RelationCache:
+            level = raw[off + 8]                          # CACHE_RELATIONSHIP.Level
+            ctype = struct.unpack_from("<I", raw, off + 8 + 8)[0]  # .Type
+            if level == 3 and ctype == 2:                  # L3 + CacheUnified
+                mask = int.from_bytes(
+                    raw[off + 8 + 32: off + 8 + 32 + ptr_size], "little")
+                logicals = []
+                m = mask
+                bit = 0
+                while m:
+                    if m & 1:
+                        logicals.append(bit)
+                    m >>= 1
+                    bit += 1
+                if logicals:
+                    ccds.append({"id": len(ccds), "mask": mask,
+                                 "logicals": logicals})
+        off += (esize + 7) & ~7
+    return ccds
+
+
 def cpu_plans():
     """powercfg /list -> [{'guid','name','active'}]，并附当前活跃计划。
-
-    活跃项原先靠「行里有没有 * 号」判断 —— 那依赖 powercfg 的输出格式，
-    本地化或版本不同就可能失效。这里改成和注册表里的 ActivePowerScheme 比对，
-    拿不到才退回 * 号。
     """
     rc, out = run(["powercfg", "/list"], timeout=30)
     act = _active_scheme().lower()
@@ -10426,381 +8023,35 @@ def cpu_plans():
     return plans
 
 
-def cpu_set_plan(guid):
-    rc, out = run(["powercfg", "/setactive", guid], timeout=30)
-    return {"ok": rc == 0, "err": (out or "").strip()[:120]}
 
 
-# --------------------------------------------------------------------------
-# 电源计划：内置模板 / 本机 .pow 扫描 / 导入并回读验证
-#
-# 对标 LaoYing Toolkit 的电源计划面板，但只做「启用 + 导入 + 回读验证」：
-#   * 内置模板 —— 高性能直接启用；卓越性能在多数机器上是隐藏模板，
-#     先 `-duplicatescheme` 复制一份再启用（Windows 官方模板，非第三方文件）。
-#   * .pow 导入 —— 交给 Windows 自己 `-import`，随后**回读**计划列表，
-#     确认新 GUID 真的被系统列出，避免"命令返回 0 但其实没导入"。
-# --------------------------------------------------------------------------
-POWER_TEMPLATES = {
-    "high":     ("高性能",   "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"),
-    "ultimate": ("卓越性能", "e9a42b02-d5df-448d-aa00-03f14749eb61"),
-    "balanced": ("平衡",     "381b4222-f694-41f0-9685-ff5bb260df2e"),
-    "saver":    ("节能",     "a1841308-3541-4fab-bc81-f71556f20b4a"),
-}
-_GUID_RE = re.compile(r"([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})")
 
 
-def power_plan_activate_template(kind="high"):
-    """启用内置电源模板（high / ultimate / balanced / saver）。返回 {ok,msg,guid,name}。
-
-    顺序：已有同名计划 → 直接启用；系统直接认得该 GUID → 启用；
-    否则当隐藏模板处理，复制一份再启用（卓越性能走这条）。
-    """
-    tpl = POWER_TEMPLATES.get(kind)
-    if not tpl:
-        return {"ok": False, "msg": "未知的电源计划模板：%s" % kind}
-    label, guid = tpl
-    for p in cpu_plans():                       # 1) 同名计划已存在（可能是之前复制出来的）
-        if (p.get("name") or "").strip() == label:
-            r = cpu_set_plan(p["guid"])
-            return {"ok": bool(r.get("ok")), "guid": p["guid"],
-                    "name": p.get("name") or label,
-                    "msg": ("已启用「%s」。" % (p.get("name") or label)) if r.get("ok")
-                           else "启用失败：%s" % r.get("err")}
-    rc, out = run(["powercfg", "/setactive", guid], timeout=30)
-    if rc == 0:                                 # 2) 系统直接认得该模板
-        return {"ok": True, "guid": guid, "name": label,
-                "msg": "已启用「%s」。" % label}
-    rc2, out2 = run(["powercfg", "-duplicatescheme", guid], timeout=30)
-    m = _GUID_RE.search(out2 or "")
-    if rc2 != 0 or not m:                       # 3) 隐藏模板：复制后再启用
-        return {"ok": False, "msg": "系统未提供该电源模板，无法启用：%s"
-                % ((out2 or out or "").strip()[:140] or "powercfg 无输出")}
-    new_guid = m.group(1)
-    r = cpu_set_plan(new_guid)
-    return {"ok": bool(r.get("ok")), "guid": new_guid, "name": label,
-            "msg": ("已创建并启用「%s」。" % label) if r.get("ok")
-                   else "已复制该模板但启用失败：%s" % r.get("err")}
 
 
-def power_plan_delete(guid):
-    """删除一个电源计划（当前正在使用的不能删）。"""
-    if not _is_guid(guid):
-        return {"ok": False, "msg": "无效的电源计划 ID"}
-    act = next((p for p in cpu_plans() if p.get("active")), None)
-    if act and act["guid"].lower() == guid.lower():
-        return {"ok": False, "msg": "不能删除当前正在使用的电源计划"}
-    rc, out = run(["powercfg", "-delete", guid], timeout=30)
-    return {"ok": rc == 0,
-            "msg": "已删除该电源计划" if rc == 0 else
-                   "删除失败：%s" % ((out or "").strip()[:140] or "未知原因")}
 
 
-def power_plans_states(guids=None):
-    """批量读各电源计划保存的处理器参数 —— 供「参数对比」表用。
-
-    `cpu_proc_states` 每个计划要起一次 powercfg，所以这张表是按需加载的。
-    """
-    out = []
-    for p in cpu_plans():
-        if guids and p.get("guid") not in guids:
-            continue
-        st = cpu_proc_states(p.get("guid"))
-        out.append({"guid": p.get("guid"), "name": p.get("name"),
-                    "active": bool(p.get("active")),
-                    "min": st.get("min"), "max": st.get("max"), "epp": st.get("epp")})
-    return out
 
 
-def reset_power_defaults():
-    """恢复默认电源计划：切到「平衡」，并把它的处理器参数改回 Windows 默认值。
-
-    只动这一个计划 —— 不会像 `powercfg -restoredefaultschemes` 那样把用户自建的
-    全部计划一并抹掉（那是不可逆的，删了找不回来）。
-    """
-    label, guid = POWER_TEMPLATES["balanced"]
-    r = power_plan_activate_template("balanced")
-    if not r.get("ok"):
-        return r
-    results = [cpu_set_state(k, v, guid)
-               for k, v in (("min", 5), ("max", 100), ("epp", 50))]
-    bad = [x.get("err") for x in results if not x.get("ok")]
-    if bad:
-        return {"ok": False, "guid": guid, "name": label,
-                "msg": "已切回「%s」，但部分参数没写进去：%s" % (label, "; ".join(bad))}
-    return {"ok": True, "guid": guid, "name": label,
-            "msg": "已切回「%s」，处理器参数恢复为默认值"
-                   "（最小 5%% / 最大 100%% / EPP 50）。" % label}
 
 
-# --- 本机 .pow 扫描 ------------------------------------------------------
-_POW_MAX_FILES = 400
-_POW_MAX_DEPTH = 2          # 每个扫描根最多下探两层，避免全盘遍历拖慢界面
-
-# KNOWNFOLDERID —— 走 Shell API 取「真实」用户目录：
-# 很多机器把桌面/下载重定向到别的盘（D:\桌面 之类），
-# 直接拼 %USERPROFILE%\Desktop 会扫不到，所以这里必须问系统。
-# 已知文件夹 GUID（KNOWNFOLDERID）。**键名大小写不敏感**（见 known_folder）——
-# 早先只有 Desktop/Downloads/Documents 三个且大小写敏感，调用方传 "desktop"
-# 就静默拿到空串，于是退回 `%USERPROFILE%\Desktop`；在「桌面/下载/文档被重定向到
-# 其它盘」的机器上（本机就是：D:\桌面、D:\下载、D:\文档）会指向错误路径、静默扫 0 个。
-_KNOWN_FOLDERS = {
-    "desktop":   "B4BFCC3A-DB2C-424C-B029-7FE99A87C641",
-    "downloads": "374DE290-123F-4565-9164-39C4925E467B",
-    "documents": "FDD39AD0-238F-46AF-ADB4-6C85480369C7",
-    "pictures":  "33E28130-4E1E-4676-835A-98395C3BC3BB",
-    "videos":    "18989B1D-99B5-455B-841C-AB7C74E4DDFC",
-    "music":     "4BD8D571-6D19-48D3-BE97-422220080E43",
-}
-_KNOWN_FOLDER_CACHE = {}
 
 
-class _GUID(ctypes.Structure):
-    _fields_ = [("Data1", ctypes.c_ulong), ("Data2", ctypes.c_ushort),
-                ("Data3", ctypes.c_ushort), ("Data4", ctypes.c_ubyte * 8)]
 
 
-def _guid_from_str(s):
-    parts = s.strip("{}").split("-")
-    g = _GUID()
-    g.Data1 = int(parts[0], 16)
-    g.Data2 = int(parts[1], 16)
-    g.Data3 = int(parts[2], 16)
-    for i, b in enumerate(bytes.fromhex(parts[3] + parts[4])):
-        g.Data4[i] = b
-    return g
 
 
-def known_folder(name):
-    """取真实用户目录（含被重定向到其它盘的桌面 / 下载 / 文档）。失败返回 ""。
-
-    **键名大小写不敏感**，且结果带缓存：`SHGetKnownFolderPath` 是 COM 调用，
-    清理类功能会按目录反复问它（扫描/删除循环里），缓存掉能省不少时间。
-    缓存只存**成功**的结果 —— 失败可能是瞬时问题，不该被记死。
-    """
-    key = str(name or "").strip().lower()
-    if not key or os.name != "nt":
-        return ""
-    if key in _KNOWN_FOLDER_CACHE:
-        return _KNOWN_FOLDER_CACHE[key]
-    gid = _KNOWN_FOLDERS.get(key)
-    if not gid:
-        return ""
-    try:
-        g = _guid_from_str(gid)
-        out = ctypes.c_wchar_p()
-        hr = ctypes.windll.shell32.SHGetKnownFolderPath(
-            ctypes.byref(g), 0, None, ctypes.byref(out))
-        if hr != 0 or not out.value:
-            return ""
-        path = out.value
-        ctypes.windll.ole32.CoTaskMemFree(out)
-        _KNOWN_FOLDER_CACHE[key] = path
-        return path
-    except Exception:
-        return ""
 
 
-def power_plan_scan_dirs():
-    """本机常见的 .pow 存放位置（存在才返回，去重）。"""
-    home = os.path.expanduser("~")
-    cands = []
-    for nm in ("Desktop", "Downloads", "Documents"):
-        p = known_folder(nm)
-        if p:
-            cands.append(p)
-        cands.append(os.path.join(home, nm))          # 未重定向时的常规位置
-    cands += [APP_DIR, os.path.join(APP_DIR, "tools"),
-              os.path.join(APP_DIR, "assets"), DATA_ROOT]
-    out = []
-    for c in cands:
-        if not c:
-            continue
-        try:
-            c = os.path.abspath(c)
-        except Exception:
-            continue
-        if os.path.isdir(c) and c not in out:
-            out.append(c)
-    return out
 
 
-def power_plan_scan_pow(extra_dirs=None):
-    """扫描本机 .pow 文件 → [{name,file,path,dir,size,mtime}]（按修改时间降序）。"""
-    roots = []
-    for d in list(extra_dirs or []) + power_plan_scan_dirs():
-        if d and os.path.isdir(d) and d not in roots:
-            roots.append(d)
-    seen, out = set(), []
-    for root in roots:
-        base_depth = os.path.abspath(root).rstrip("\\/").count(os.sep)
-        for dp, dns, fns in os.walk(root):
-            if dp.rstrip("\\/").count(os.sep) - base_depth >= _POW_MAX_DEPTH:
-                dns[:] = []
-            else:
-                dns[:] = [d for d in dns if not d.startswith(".")]
-            for f in fns:
-                if not f.lower().endswith(".pow"):
-                    continue
-                p = os.path.join(dp, f)
-                k = p.lower()
-                if k in seen:
-                    continue
-                seen.add(k)
-                try:
-                    st = os.stat(p)
-                    size, mt = st.st_size, st.st_mtime
-                except OSError:
-                    size, mt = 0, 0.0
-                out.append({"name": os.path.splitext(f)[0], "file": f,
-                            "path": p, "dir": dp, "size": size, "mtime": mt})
-                if len(out) >= _POW_MAX_FILES:
-                    break
-            if len(out) >= _POW_MAX_FILES:
-                break
-    out.sort(key=lambda x: (-(x["mtime"] or 0), x["name"].lower()))
-    return out
 
 
-def power_plan_candidates(extra_dirs=None):
-    """候选清单 = 已安装计划 + 本机 .pow 文件。
-
-    items: [{kind:"plan"|"pow", name, source, guid, path, active}]
-      kind=plan —— 系统里已安装的计划，source="已安装"
-      kind=pow  —— 本机扫到的 .pow 文件，source="本机文件"
-    """
-    items = []
-    plans = cpu_plans()
-    for p in plans:
-        items.append({"kind": "plan", "name": p.get("name") or p.get("guid"),
-                      "source": "已安装", "guid": p.get("guid") or "",
-                      "path": "", "active": bool(p.get("active"))})
-    files = power_plan_scan_pow(extra_dirs)
-    for f in files:
-        items.append({"kind": "pow", "name": f["name"], "source": "本机文件",
-                      "guid": "", "path": f["path"], "active": False})
-    return {"items": items, "files": files,
-            "pow_count": len(files), "plan_count": len(plans)}
 
 
-def power_plan_import_pow(path, activate=True):
-    """导入 .pow 电源计划：Windows 导入 → 回读验证 → 可选立即启用。
-
-    回读验证：导入后重新枚举计划列表，必须能读回同一个 GUID，
-    否则视为失败（命令行返回 0 但实际未导入的情况会被这一步拦住）。
-    """
-    p = (path or "").strip().strip('"')
-    if not p:
-        return {"ok": False, "msg": "请先选择一个 .pow 文件"}
-    if os.path.splitext(p)[1].lower() != ".pow":
-        return {"ok": False, "msg": "只支持 .pow 电源计划文件"}
-    if not os.path.isfile(p):
-        return {"ok": False, "msg": "文件不存在：%s" % p}
-    # 预检：.pow 里带的 GUID 是否已在系统里 —— Windows **不允许同一个 GUID 导入两次**，
-    # 而这种情况最常见的表现就是"一直导入失败"却看不出原因（必须先删掉再导）。
-    _fake_guid = None
-    try:
-        with open(p, "rb") as f:
-            _head = f.read(8192).decode("latin-1", "replace")
-        _m0 = _GUID_RE.search(_head)
-        if _m0:
-            _g0 = _m0.group(1)
-            # ⚠️ 第三方"调机器包"里的 .pow 常被人改过：计划 GUID 填成
-            # `11111111-1111-1111-1111-111111111111` 这种**占位符**。Windows 不接受
-            # 非法 GUID，表现是 powercfg 报"已成功导入"但 -list 里永远查不到 ——
-            # 用户只会看到"一直导入失败"，根本猜不到是文件被改过。
-            if len(set(_g0.replace("-", "").lower())) <= 2:
-                _fake_guid = _g0
-            else:
-                _exist = next((x for x in cpu_plans()
-                               if (x.get("guid") or "").lower() == _g0.lower()), None)
-                if _exist is not None:
-                    return {"ok": False, "guid": _g0,
-                            "msg": "这个 .pow 里的计划已经在系统里了（「%s」）。"
-                                   "Windows 不允许同一个计划导入两次 —— "
-                                   "想重新导入，先在列表里删掉它。"
-                                   % (_exist.get("name") or _g0)}
-    except Exception:
-        pass
-    # 伪 GUID 自动修复：换成随机 UUID 写一份临时副本（**原文件不碰**）再导入
-    _tmp_pow = None
-    if _fake_guid:
-        try:
-            _new = str(uuid.uuid4())
-            _tmp_pow = os.path.join(tempfile.gettempdir(),
-                                    "wtb_powfix_%s.pow" % _new[:8])
-            with open(p, "rb") as _fi:
-                _data = _fi.read()
-            with open(_tmp_pow, "wb") as _fo:
-                _fo.write(_data.replace(_fake_guid.encode("ascii"),
-                                        _new.encode("ascii")))
-            p = _tmp_pow
-        except Exception:
-            return {"ok": False,
-                    "msg": "这个 .pow 的计划 ID 是占位符（%s），Windows 不接受；"
-                           "自动修复失败：%s" % (_fake_guid, "写入临时文件出错")}
-    rc, out = run(["powercfg", "-import", p], timeout=60)
-    if _tmp_pow:
-        try:
-            os.remove(_tmp_pow)
-        except Exception:
-            pass
-    m = _GUID_RE.search(out or "")
-    if rc != 0 or not m:
-        _err = (out or "").strip()
-        low = _err.lower()
-        # 把 powercfg 的原始错误翻译成"该怎么办"，否则用户只看到一句 0x522 无从下手
-        if "0x522" in _err or "特权" in _err or "privilege" in low:
-            _hint = ("权限不足（0x522）：导入 .pow 必须管理员权限。"
-                     "请右键程序 →「以管理员身份运行」后重试。")
-        elif "已存在" in _err or "already exist" in low:
-            _hint = "该计划已存在（同一 GUID 不能导入两次），先在列表里删掉再导入。"
-        elif "格式" in _err or "invalid" in low or "损坏" in _err:
-            _hint = "文件不是有效的 .pow 电源计划（可能已损坏或不是 powercfg 导出的）。"
-        else:
-            _hint = _err[:160] or "powercfg 没有返回方案 GUID（导入未生效）"
-        return {"ok": False, "guid": "", "msg": "导入失败：%s" % _hint}
-    guid = m.group(1)
-    # 回读验证：`powercfg -import` 返回后，系统写列表、厂商控制中心同步都可能慢半拍 ——
-    # **必须重试**。只读一次就判失败会出现"明明导入成功却报失败"的假阴性。
-    rec = None
-    for _i in range(6):
-        rec = next((x for x in cpu_plans()
-                    if (x.get("guid") or "").lower() == guid.lower()), None)
-        if rec is not None:
-            break
-        time.sleep(0.4)
-    if rec is None:
-        if not is_admin():
-            # 非管理员下 `powercfg -import` 会"谎报成功"：rc=0 还打印 GUID，但列表里没有
-            _why = ("当前不是管理员 —— powercfg 会谎报成功（返回 0 并打印 GUID，实际没导入）。"
-                    "请右键程序「以管理员身份运行」后重试。")
-        else:
-            _names = "、".join((p.get("name") or p.get("guid")) for p in cpu_plans()[:12])
-            _why = ("已重试 6 次仍未出现在列表里（当前系统计划：%s）。\n\n"
-                    "常见原因：\n"
-                    "① 厂商控制中心（Armoury Crate / MyASUS / 游戏加加等）接管了电源计划，"
-                    "导入后立刻被改回去；\n"
-                    "② 这个 .pow 的 GUID 与已有计划冲突 —— Windows 不新增、只报成功。\n\n"
-                    "建议：先退出厂商控制中心再导入；仍失败就先删掉同名计划。\n\n"
-                    "powercfg 原始输出：%s" % (_names, (out or "").strip()[:220]))
-        return {"ok": False, "guid": guid,
-                "msg": "导入后回读验证失败：%s" % _why}
-    name = rec.get("name") or guid
-    res = {"ok": True, "guid": guid, "name": name, "active": False,
-           "msg": "已导入并回读验证：%s" % name}
-    if activate:
-        r = cpu_set_plan(guid)
-        if r.get("ok"):
-            res["active"] = True
-            res["msg"] = "已导入并启用：%s" % name
-        else:
-            res["msg"] = "已导入（回读验证通过），但启用失败：%s" % r.get("err")
-    return res
 
 
-# 隐藏的 Speed Shift EPP 阈值（0=最高性能，100=最高能效）
-_EPP_GUID = "36687f9e-e3a5-4dbf-b1dc-15eb381c6863"
-_PROC_SUB = "SUB_PROCESSOR"
+
 
 
 def _active_scheme():
@@ -10818,10 +8069,6 @@ def _active_scheme():
 
 def power_active_snapshot():
     """当前生效的电源计划 {guid, name, error}（**纯只读**）。
-
-    只做一次注册表查询 —— 不起子进程、不改任何东西。
-    用途：软件启动时记一笔；运行期间若它变了、而**不是本软件改的**，
-    电源页就如实告诉用户，免得「好端端计划被换了」还以为是我们干的。
     """
     g = (_active_scheme() or "").lower()
     if not g:
@@ -10857,15 +8104,8 @@ def _parse_q_processor(scheme="SCHEME_CURRENT"):
     return vals
 
 
-def _is_guid(s):
-    return bool(s and re.match(r"^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$", s))
 
 
-_PROC_GUIDS = {
-    "min": "893dee8e-2bef-41e0-89c6-b55d0929964c",   # 处理器最小状态 %
-    "max": "bc5038f7-23e0-4960-96da-33abaf5935ec",   # 处理器最大状态 %
-    "epp": _EPP_GUID,                                 # EPP 能效偏好
-}
 
 
 def cpu_proc_states(guid=None):
@@ -10887,32 +8127,6 @@ def cpu_proc_states(guid=None):
     return {k: vals.get(g) for k, g in _PROC_GUIDS.items()}
 
 
-def cpu_set_state(kind, value, guid=None):
-    """设置处理器最小/最大状态(0-100)或 EPP(0-100)。
-
-    guid 为空或为当前生效计划时：写入并立即生效（setactive 应用）；
-    指定其他计划时：只写入该计划，等它被激活时才生效。
-    """
-    g = _PROC_GUIDS.get(kind)
-    if not g:
-        return {"ok": False, "err": "未知参数"}
-    # ⚠️ 这里原来会先调 `_powercfg_set_hidden()` 把 EPP 从「隐藏」改成「显示」。
-    #    已删除：`powercfg -setacvalueindex` 对隐藏设置照样写得进去，
-    #    「隐藏」只影响经典电源对话框里的可见性，跟能不能设置无关。
-    #    而那个副作用会**改到用户的生效计划**（哪怕只是想改另一个计划也会先动当前计划），
-    #    用户已经因此发现「打开软件被改了电源计划」。
-    #    要真正让用户能看见 EPP，应由用户自己在电源选项里勾「显示隐藏的设置」。
-    scheme = guid if _is_guid(guid) else "scheme_current"
-    rc1, o1 = run(["powercfg", "-setacvalueindex", scheme, _PROC_SUB,
-                   g, str(int(value))], timeout=30)
-    # 仅当目标是当前计划才需要 setactive 让参数立即生效；
-    # 对其它计划 setactive 会把它切为当前计划，必须避免
-    if scheme == "scheme_current":
-        rc2, o2 = run(["powercfg", "-setactive", "scheme_current"], timeout=30)
-    else:
-        rc2, o2 = 0, ""
-    ok = rc1 == 0 and rc2 == 0
-    return {"ok": ok, "err": "" if ok else ((o1 or o2 or "").strip()[:120])}
 
 
 def cpu_per_core():
@@ -10921,7 +8135,11 @@ def cpu_per_core():
     q = conn.get("q")
     if not q:
         return None
-    vals = q.collect_and_read()
+    # ⚠️ collect 必须与 _cpu_conn_get 里的 close 互斥：否则 8 秒超时后并发时，
+    # 另一线程在 TTL 过期 close 了 PDH 句柄，这里正 PdhCollectQueryData 已 close
+    # 的句柄 → 偶发 segfault（cputune 页踩过）。加锁把两者串行化。
+    with _cpu_lock:
+        vals = q.collect_and_read()
     base = conn.get("base_mhz") or 0
     cores = []
     for inst in conn.get("insts") or []:
@@ -10940,9 +8158,13 @@ def cpu_per_core():
 _cpu_conn = {"t": 0.0, "q": None, "insts": [], "base_mhz": 0}
 _CPU_CONN_TTL = 120.0
 _cpu_lock = threading.Lock()
+# CPU 逻辑核实例名（"0,0" / "0,1" ...）只枚举一次：核心数在进程运行期不变，
+# 永久缓存避免 120s TTL 过期重建连接时重复跑 ~4.8s 的 PowerShell Get-Counter。
+_cpu_insts_cache = None
 
 
 def _cpu_conn_get():
+    global _cpu_insts_cache
     now = time.time()
     with _cpu_lock:
         if now - _cpu_conn["t"] <= _CPU_CONN_TTL and _cpu_conn["q"] is not None:
@@ -10950,8 +8172,12 @@ def _cpu_conn_get():
         if _cpu_conn["q"]:
             _cpu_conn["q"].close()
             _cpu_conn["q"] = None
-        insts = [i for i in pdh_instances("Processor Information")
-                 if re.match(r"^\d+,\d+$", i)]
+        if _cpu_insts_cache is None:
+            insts = [i for i in pdh_instances("Processor Information")
+                     if re.match(r"^\d+,\d+$", i)]
+            # 枚举失败（空）不缓存，下次重试；成功才永久缓存
+            _cpu_insts_cache = insts if insts else []
+        insts = _cpu_insts_cache
         paths = []
         for i in insts:
             paths.append("\\Processor Information(%s)\\%% Processor Utility" % i)
@@ -10972,45 +8198,6 @@ def _cpu_conn_get():
         return _cpu_conn
 
 
-def set_process_affinity(pid, target):
-    """把进程绑定到 P 核 / E 核 / 全部核心。target: 'P' | 'E' | 'ALL'。
-
-    ⚠️ 非混合架构（AMD 全大核、老 Intel）上 P 核与 E 核没有区分：
-    旧版按「P」会报"该组核心为空"，而按「E」会拿到**全部核心** ——
-    用户以为限定在小核，其实一点没限。所以这里先判架构，分不清就直接拒绝。
-    """
-    topo = cpu_topology()
-    if not topo:
-        return {"ok": False, "err": "无法读取 CPU 拓扑"}
-    mixed = bool(topo.get("p_logicals")) and bool(topo.get("e_logicals"))
-    if target in ("P", "E") and not mixed:
-        return {"ok": False,
-                "err": "本机不是大小核混合架构（没有 P/E 核之分），请改用「全核」。"}
-    if target == "P":
-        logicals = topo["p_logicals"]
-    elif target == "E":
-        logicals = topo["e_logicals"]
-    else:
-        logicals = list(range(topo["logical"]))
-    if not logicals:
-        return {"ok": False, "err": "该组核心为空（本机可能没有大小核）"}
-    mask = cores_to_mask(logicals)          # 复用：自动丢弃 ≥64 的核
-    if not mask:
-        return {"ok": False, "err": "亲和掩码为空（逻辑核编号都 ≥64，暂不支持）"}
-    PROCESS_SET_INFORMATION = 0x0200
-    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-    # 用模块级 _k32（签名已声明）—— 就地 WinDLL() 会让 64 位句柄被截断
-    h = _k32.OpenProcess(PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION,
-                         False, int(pid))
-    if _bad_handle(h):
-        return {"ok": False, "err": "OpenProcess 失败（权限/系统进程）"}
-    try:
-        if not _k32.SetProcessAffinityMask(ctypes.c_void_p(h),
-                                           ctypes.c_size_t(mask)):
-            return {"ok": False, "err": "SetProcessAffinityMask 失败"}
-        return {"ok": True, "mask": mask}
-    finally:
-        _k32.CloseHandle(ctypes.c_void_p(h))
 
 
 # ---- 重启进「高级启动」（Windows 恢复环境） ---------------------------------
@@ -11055,23 +8242,33 @@ def cancel_reboot():
     return {"ok": False, "err": (txt.splitlines()[0][:140] if txt else
                                  "取消失败（返回码 %s）" % rc)}
 
-# --------------------------------------------------------------------------
-# 核心调度增强（对标 LaoYing Toolkit 的 Scheduler / MemoryPriority / 核心预留）
-#
-# 与既有 `set_process_affinity`（只能整组绑 P / E / 全部）的区别：
-#   · 可选**任意核心集合**，并支持「强亲和」—— 同时贯穿该进程的**所有线程**
-#   · 设置**内存优先级 / IO 优先级**
-#   · **释放工作集**（单进程 / 全系统）
-#   · 读回当前调度状态（亲和掩码 + 优先级类 + 内存优先级）
-# 全部是可打桩纯函数：测试里替换掉即不会真改系统。
-# --------------------------------------------------------------------------
-_PROCESS_SET_INFORMATION = 0x0200
-_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-_PROCESS_SET_QUOTA = 0x0100          # SetProcessWorkingSetSize / EmptyWorkingSet 需要
-_PROCESS_QUERY_INFORMATION = 0x0400  # 同上（EmptyWorkingSet 的文档要求）
-_THREAD_SET_INFORMATION = 0x0020
-_THREAD_QUERY_INFORMATION = 0x0040
-_TH32CS_SNAPTHREAD = 0x00000004
+
+def logoff_now():
+    """注销当前用户（`shutdown /l`）。用于「全屏优化」这类 HKCU 改动生效。"""
+    rc, out = run(["shutdown", "/l"], timeout=15)
+    txt = (out or "").strip()
+    if rc == 0:
+        return {"ok": True, "msg": "已触发注销，重新登录后生效"}
+    return {"ok": False, "msg": "注销失败：%s" % (txt.splitlines()[0][:140]
+                                               if txt else "返回码 %s" % rc)}
+
+
+def restart_explorer():
+    """重启资源管理器（结束 explorer.exe 后重新拉起），用于「全屏优化」免注销生效。
+
+    explorer 被结束后 shell 会自动重启，这里再显式启动一次兜底；best-effort。
+    """
+    if run is None:
+        return {"ok": False, "msg": "当前环境无法执行命令"}
+    rc1, out1 = run(["taskkill", "/f", "/im", "explorer.exe"], timeout=20)
+    time.sleep(0.8)
+    run(["explorer.exe"], timeout=10)
+    if rc1 == 0:
+        return {"ok": True, "msg": "已重启资源管理器（任务栏闪一下属正常）"}
+    brief = (out1 or "").strip().splitlines()
+    return {"ok": False, "msg": "结束 explorer 失败：%s"
+            % (brief[0][:140] if brief else "返回码 %s" % rc1)}
+
 
 MEM_PRIORITY_NAMES = {0: "很低", 1: "低", 2: "普通", 3: "中", 4: "高", 5: "很高"}
 IO_PRIORITY_NAMES = {0: "很低", 1: "低", 2: "普通", 3: "高", 4: "很高"}
@@ -11081,24 +8278,8 @@ PRIORITY_CLASS_NAMES = {
 }
 
 
-def _open_process(pid, access=None):
-    k32 = _k32
-    acc = access if access is not None else (_PROCESS_SET_INFORMATION |
-                                             _PROCESS_QUERY_LIMITED_INFORMATION)
-    return k32, k32.OpenProcess(acc, False, int(pid))
 
 
-def cores_to_mask(cores):
-    """逻辑核号列表 → 亲和掩码（最多 64 位）。"""
-    mask = 0
-    for c in cores or []:
-        try:
-            c = int(c)
-        except Exception:
-            continue
-        if 0 <= c < 64:
-            mask |= (1 << c)
-    return mask
 
 
 def _thread_ids(pid):
@@ -11130,146 +8311,42 @@ def _thread_ids(pid):
     return out
 
 
-def set_process_affinity_cores(pid, cores, strong=False):
-    """把进程绑定到**指定核心集合**（逻辑核号从 0 起）。
 
-    strong=True 时还会遍历该进程的所有线程逐个 `SetThreadAffinityMask` ——
-    即 LaoYing 的 "Strong affinity"，用于「进程设了但某些线程不听话」的场景。
-    """
-    mask = cores_to_mask(cores)
-    if mask == 0:
-        return {"ok": False, "err": "请至少选择一个核心"}
-    k32, h = _open_process(pid)
-    if not h:
-        return {"ok": False, "err": "OpenProcess 失败（权限不足或系统进程）"}
+
+
+
+
+
+
+
+
+
+def _foreground_pid():
+    """当前前台窗口所属进程 PID（拿不到返回 0）。"""
     try:
-        if not k32.SetProcessAffinityMask(ctypes.c_void_p(h), ctypes.c_size_t(mask)):
-            return {"ok": False, "err": "SetProcessAffinityMask 失败"}
-        threads = failed = 0
-        if strong:
-            for tid in _thread_ids(pid):
-                th = k32.OpenThread(_THREAD_SET_INFORMATION | _THREAD_QUERY_INFORMATION,
-                                    False, tid)
-                if not th:
-                    failed += 1
-                    continue
-                try:
-                    if k32.SetThreadAffinityMask(ctypes.c_void_p(th),
-                                                 ctypes.c_size_t(mask)):
-                        threads += 1
-                    else:
-                        failed += 1
-                finally:
-                    k32.CloseHandle(ctypes.c_void_p(th))
-        return {"ok": True, "mask": mask,
-                "cores": sorted({int(c) for c in cores}),
-                "threads": threads, "failed": failed}
-    finally:
-        k32.CloseHandle(ctypes.c_void_p(h))
-
-
-def restore_process_affinity(pid):
-    """恢复进程到全部逻辑核心（清掉自定义亲和）。"""
-    n = int((cpu_topology() or {}).get("logical") or 1)
-    return set_process_affinity_cores(pid, list(range(min(n, 64))))
-
-
-def set_process_memory_priority(pid, level):
-    """设置进程内存优先级（0..5，Win8+ 的 SetProcessInformation）。"""
-    try:
-        level = max(0, min(5, int(level)))
+        u32 = ctypes.windll.user32
+        u32.GetForegroundWindow.restype = ctypes.c_void_p
+        hwnd = u32.GetForegroundWindow()
+        if not hwnd:
+            return 0
+        pid = wt.DWORD(0)
+        u32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p,
+                                                 ctypes.POINTER(wt.DWORD)]
+        u32.GetWindowThreadProcessId.restype = wt.DWORD
+        u32.GetWindowThreadProcessId(ctypes.c_void_p(hwnd), ctypes.byref(pid))
+        return int(pid.value)
     except Exception:
-        return {"ok": False, "err": "优先级取值 0..5"}
-
-    class MEMORY_PRIORITY_INFORMATION(ctypes.Structure):
-        _fields_ = [("MemoryPriority", wt.ULONG)]
-
-    k32, h = _open_process(pid)
-    if not h:
-        return {"ok": False, "err": "OpenProcess 失败"}
-    try:
-        info = MEMORY_PRIORITY_INFORMATION(level)
-        r = k32.SetProcessInformation(ctypes.c_void_p(h), 0,
-                                      ctypes.byref(info), ctypes.sizeof(info))
-        return {"ok": bool(r), "level": level,
-                "err": "" if r else "SetProcessInformation 失败"}
-    except Exception as e:
-        return {"ok": False, "err": str(e)}
-    finally:
-        k32.CloseHandle(ctypes.c_void_p(h))
+        return 0
 
 
-def set_process_io_priority(pid, level):
-    """设置进程 IO 优先级（0..4，NtSetInformationProcess 的 ProcessIoPriority=33）。"""
-    try:
-        level = max(0, min(4, int(level)))
-    except Exception:
-        return {"ok": False, "err": "优先级取值 0..4"}
-    try:
-        ntdll = ctypes.WinDLL("ntdll")
-        k32, h = _open_process(pid)
-        if not h:
-            return {"ok": False, "err": "OpenProcess 失败"}
-        try:
-            prio = wt.ULONG(level)
-            st = ntdll.NtSetInformationProcess(ctypes.c_void_p(h), 33,
-                                               ctypes.byref(prio),
-                                               ctypes.sizeof(prio))
-            return {"ok": st == 0, "level": level,
-                    "err": "" if st == 0 else "NtSetInformationProcess 0x%x"
-                    % (st & 0xFFFFFFFF)}
-        finally:
-            k32.CloseHandle(ctypes.c_void_p(h))
-    except Exception as e:
-        return {"ok": False, "err": str(e)}
-
-
-def release_working_set(pid=None):
-    """释放进程工作集（pid=None → 当前进程）。等价于 LaoYing 的 ReleaseHiddenWorkingSet。"""
-    try:
-        psapi = ctypes.WinDLL("psapi")
-        psapi.EmptyWorkingSet.argtypes = [ctypes.c_void_p]
-        psapi.EmptyWorkingSet.restype = wt.BOOL
-        if pid is None:
-            h = _k32.GetCurrentProcess()
-            close = False
-            k32 = _k32
-        else:
-            # EmptyWorkingSet 需要 PROCESS_QUERY_INFORMATION | PROCESS_SET_QUOTA，
-            # 默认的 SET_INFORMATION|QUERY_LIMITED 打不开 → 曾被误判成"EmptyWorkingSet 失败"
-            k32, h = _open_process(pid, _PROCESS_QUERY_INFORMATION | _PROCESS_SET_QUOTA)
-            close = True
-        if not h:
-            return {"ok": False, "err": "OpenProcess 失败"}
-        try:
-            r = psapi.EmptyWorkingSet(h)
-            return {"ok": bool(r), "err": "" if r else "EmptyWorkingSet 失败"}
-        finally:
-            if close:
-                k32.CloseHandle(h)
-    except Exception as e:
-        return {"ok": False, "err": str(e)}
-
-
-def release_working_set_all(limit=4000):
-    """释放所有可访问进程的工作集（无权限的系统进程会被跳过）。"""
-    done = skipped = 0
-    for p in list_processes(limit=limit):
-        pid = p.get("pid")
-        if not pid:
-            continue
-        if release_working_set(pid).get("ok"):
-            done += 1
-        else:
-            skipped += 1
-    return {"ok": True, "done": done, "skipped": skipped}
 
 
 def process_sched_state(pid):
     """读回进程当前调度状态（亲和掩码 / 优先级类 / 内存优先级）。"""
     k32, h = _open_process(pid, _PROCESS_QUERY_LIMITED_INFORMATION | 0x0400)
     if not h:
-        return {"ok": False, "err": "OpenProcess 失败"}
+        return {"ok": False,
+                "err": "无法打开该进程（受系统保护或已退出）。"}
     try:
         pmask = ctypes.c_size_t(0)
         smask = ctypes.c_size_t(0)
@@ -11296,26 +8373,6 @@ def process_sched_state(pid):
         k32.CloseHandle(ctypes.c_void_p(h))
 
 
-# --------------------------------------------------------------------------
-# 显卡显示名伪装（对标 LaoYing 的 GpuDisplayAlias）
-#
-# 原理：设备管理器与多数程序读的是显卡**驱动实例**键里的 DriverDesc /
-# HardwareInformation.* —— 改写它们即可让系统「显示成」另一款卡。
-# 原值会先写入备份文件，支持一键还原。注意：只改名字，不改硬件能力；
-# 部分反作弊 / 跑分工具会校验，改完可能报错 —— 界面里要明确提示。
-# --------------------------------------------------------------------------
-_GPU_CLASS = (r"SYSTEM\CurrentControlSet\Control\Class"
-              r"\{4d36e968-e325-11ce-bfc1-08002be10318}")
-_GPU_VIDEO = r"SYSTEM\CurrentControlSet\Control\Video"
-_GPU_ENUM = r"SYSTEM\CurrentControlSet\Enum"
-# 可能带「名字」的值。前三处是老实现就写的；DacType 有就顺带。
-_GPU_VALUE_KEYS = ("DriverDesc", "HardwareInformation.AdapterString",
-                   "HardwareInformation.ChipType", "HardwareInformation.DacType")
-# ⚠️ 这些**不是名字**（显存大小等），绝不能碰。老实现靠「必须是 str」来挡 REG_BINARY，
-#    但 Intel 核显的 AdapterString 本身就是 REG_BINARY → 一刀切会把真名字也挡掉。
-_GPU_NEVER_TOUCH = ("HardwareInformation.qwMemorySize",
-                    "HardwareInformation.MemorySize",
-                    "HardwareInformation.BiosString")
 # 预设显卡名（按分组维护，界面用分隔线分组显示）。
 # `GPU_ALIAS_PRESETS` 是拍平后的全量清单 —— 单一数据源，别单独改它。
 GPU_ALIAS_GROUPS = [
@@ -11350,7 +8407,6 @@ GPU_ALIAS_GROUPS = [
     ]),
 ]
 GPU_ALIAS_PRESETS = [n for _grp, _names in GPU_ALIAS_GROUPS for n in _names]
-_GPU_BACKUP_FILE = os.path.join(BK_GPU, "gpu_alias_backup.json")
 
 
 def _gpu_backup_load():
@@ -11380,31 +8436,66 @@ def _gpu_ps(cmd, timeout=90):
     return [l.strip() for l in (out or "").splitlines() if l.strip()]
 
 
-def gpu_instance_map():
+_GPU_INST_MAP_CACHE = None
+
+
+def gpu_instance_map(force=False):
     """`类键序号 -> 设备实例 ID`（如 `0002` -> `PCI\\VEN_10DE&...\\4&3a37517a&0&0008`）。
 
-    靠 PnP 的 `DEVPKEY_Device_Driver` 反查 —— 它的值就是 `{4d36e968-…}\\NNNN`。
+    直接遍历注册表 `Enum\\`：每个设备实例子键的 `Driver` 值指向其类键路径
+    （`{4d36e968-...}\\0002`），据此建立「类键序号 -> 实例 ID」映射。
+    替代原 `Get-PnpDevice` + 逐设备 `Get-PnpDeviceProperty`（实测 8.5 秒），
+    纯注册表遍历 ~0.02 秒。映射在一次运行内基本不变，缓存；`force=True` 强制重查。
     """
-    ps = ("Get-PnpDevice -Class Display -ErrorAction SilentlyContinue | "
-          "ForEach-Object { $k=(Get-PnpDeviceProperty -InstanceId $_.InstanceId "
-          "-KeyName 'DEVPKEY_Device_Driver' -ErrorAction SilentlyContinue).Data; "
-          "if($k){ $_.InstanceId + '||' + $k } }")
+    global _GPU_INST_MAP_CACHE
+    if _GPU_INST_MAP_CACHE is not None and not force:
+        return dict(_GPU_INST_MAP_CACHE)
     out = {}
-    for line in _gpu_ps(ps):
-        if "||" not in line:
-            continue
-        inst, key = line.split("||", 1)
-        idx = key.strip().rsplit("\\", 1)[-1].strip()
-        if re.fullmatch(r"\d{4}", idx):
-            out[idx] = inst.strip()
+    if winreg is not None:
+        guid = _GPU_CLASS.rsplit("\\", 1)[-1]          # {4d36e968-...}
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                                r"SYSTEM\CurrentControlSet\Enum") as ek:
+                for enumi in range(winreg.QueryInfoKey(ek)[0]):
+                    enum_name = winreg.EnumKey(ek, enumi)
+                    try:
+                        dk = winreg.OpenKey(ek, enum_name)
+                    except OSError:
+                        continue
+                    try:
+                        for di in range(winreg.QueryInfoKey(dk)[0]):
+                            dev = winreg.EnumKey(dk, di)
+                            try:
+                                kk = winreg.OpenKey(dk, dev)
+                            except OSError:
+                                continue
+                            try:
+                                for ii in range(winreg.QueryInfoKey(kk)[0]):
+                                    inst = winreg.EnumKey(kk, ii)
+                                    drv = ""
+                                    try:
+                                        ik = winreg.OpenKey(kk, inst)
+                                        drv = winreg.QueryValueEx(ik, "Driver")[0]
+                                        winreg.CloseKey(ik)
+                                    except OSError:
+                                        pass
+                                    if guid in (drv or ""):
+                                        idx = drv.rsplit("\\", 1)[-1]
+                                        if re.fullmatch(r"\d{4}", idx):
+                                            out[idx] = "%s\\%s\\%s" % (
+                                                enum_name, dev, inst)
+                            finally:
+                                winreg.CloseKey(kk)
+                    finally:
+                        winreg.CloseKey(dk)
+        except OSError:
+            pass
+    _GPU_INST_MAP_CACHE = dict(out)
     return out
 
 
 def _gpu_read_str(sk, name):
     """读一个「文本型」值 → (文本, 原类型)。
-
-    REG_BINARY 的值是 **UTF-16LE 编码的字符串**（Intel 核显就这样），解出来；
-    解出来不是可读文本的（比如 MemorySize 那种纯二进制）抛 OSError —— 调用方跳过。
     """
     v, t = winreg.QueryValueEx(sk, name)
     if t == winreg.REG_BINARY:
@@ -11527,154 +8618,95 @@ def _gpu_label(path, name):
     return name
 
 
-def gpu_alias_apply(index, new_name):
-    """改显示名：**写全所有位置 + 每处回读复核**，备份写不成功就拒绝改。返回 {ok, msg}。"""
-    if winreg is None:
-        return {"ok": False, "msg": "当前环境无法访问注册表"}
-    new_name = (new_name or "").strip()
-    if not new_name:
-        return {"ok": False, "msg": "请填写要显示的显卡名称"}
-    if len(new_name) > 64:
-        return {"ok": False, "msg": "名称过长（≤64 字符）"}
-    idx = str(index).zfill(4)
-    if not re.fullmatch(r"\d{4}", idx):
-        return {"ok": False, "msg": "适配器序号不合法"}
 
-    where = {}
 
-    def remember(path, name, make):
-        """记下原值 [文本, 类型, 是否原本不存在]。"""
-        try:
-            with _gpu_open(path, write=False) as sk:
-                txt, t = _gpu_read_str(sk, name)
-            where.setdefault(path, {})[name] = [txt, int(t), 0]
-        except OSError:
-            if not make:
-                raise
-            # 值不存在（FriendlyName 常见）→ 记「原本没有」，还原时删掉
-            where.setdefault(path, {})[name] = [None, int(winreg.REG_SZ), 1]
 
-    # 读不到原值的位置 → **不改**（否则还原不回去），但要如实告诉用户
-    skipped = []
+
+def _pnputil_failed(rc, out):
+    """判断 pnputil 是否真的失败（PowerShell 之外很多命令失败时 rc 仍是 0）。"""
+    txt = (out or "").strip()
+    low = txt.lower()
+    return (rc != 0
+            or any(k in txt for k in ("失败", "错误", "无法"))
+            or any(k in low for k in ("failed", "error", "not found")))
+
+
+def driver_find_infs(dir_path, limit=500):
+    """递归找出备份目录里的所有 `.inf`（驱动备份就是一堆 .inf + .sys / .cat）。
+    """
+    out = []
+    root = str(dir_path or "")
+    if not root or not os.path.isdir(root):
+        return out
     try:
-        cls_path = _GPU_CLASS + "\\" + idx
-        with _gpu_open(cls_path, write=False) as sk:
-            for v in _GPU_VALUE_KEYS:
-                if v in _GPU_NEVER_TOUCH:
-                    continue
-                try:
-                    remember(cls_path, v, False)
-                except OSError as e:
-                    skipped.append("%s（读不到原值：%s）" % (v, e))
-        tg, _inst = _gpu_targets(idx)
-        for label, path, name, make in tg:
+        for cur, dirs, files in os.walk(root):
+            dirs.sort()
+            for fn in sorted(files):
+                if fn.lower().endswith(".inf"):
+                    out.append(os.path.join(cur, fn))
+                    if limit and len(out) >= int(limit):
+                        return out
+    except OSError:
+        return out                      # 读一半权限不够：返回已找到的，不抛
+    return out
+
+
+def driver_restore(dir_path, on_each=None, timeout=120):
+    """从备份目录把驱动装回系统（`pnputil /add-driver "<inf>" /install`）。
+    ⚠️ **这是写操作**：会真的向系统安装 / 更新驱动，不只是读取。调用方（界面）
+    必须先让用户二次确认，再调这里。装错版本可能导致设备异常甚至无法启动，
+    所以界面上建议用户先建系统还原点。
+
+            ⚠️ 在**工作线程**里被调用 —— 别在里面直接碰 Qt 控件。
+        timeout: 单个 INF 的超时秒数（签名校验慢、盘慢时十几秒很正常）。
+
+    """
+    res = {"ok": False, "total": 0, "done": 0, "failed": [], "msg": ""}
+    root = str(dir_path or "")
+    if not root or not os.path.isdir(root):
+        res["msg"] = "目录不存在：%s" % (root or "（空）")
+        return res
+    infs = driver_find_infs(root)
+    res["total"] = len(infs)
+    if not infs:
+        res["msg"] = "该目录下没有找到 .inf 文件（选错目录了？）"
+        return res
+    # 装驱动是写系统目录 + 注册表，没管理员权限必然全失败；提前说清，别白跑 N 次
+    if not is_admin():
+        res["msg"] = "安装驱动需要管理员权限，请以管理员身份重新运行本程序"
+        return res
+    done = 0
+    for i, inf in enumerate(infs, 1):
+        # ⚠️ 必须用参数列表：`run` 内部把 list 直接交给 subprocess.run（不经 shell），
+        # 备份路径常带空格 / 中文 / `&`，拼成 shell 字符串会被截断或拆成两条命令。
+        rc, out = run(["pnputil", "/add-driver", inf, "/install"], timeout=timeout)
+        ok = not _pnputil_failed(rc, out)
+        if ok:
+            done += 1
+        else:
+            # 错误摘要只取前 80 字符：pnputil 的完整输出是几百行，弹窗放不下
+            brief = " ".join((out or "").split())[:80] or ("返回码 %s" % rc)
+            res["failed"].append({"inf": os.path.basename(inf), "path": inf,
+                                 "err": brief})
+        res["done"] = done
+        if on_each is not None:
             try:
-                remember(path, name, make)
-            except OSError as e:
-                # ⚠️ 读不到原值就**不能**改这里（否则还原不回去）。
-                #    但**必须说出来** —— 静默跳过会让用户以为「全都改了」。
-                skipped.append("%s %s（读不到原值：%s）" % (label, name, e))
-    except PermissionError:
-        return {"ok": False, "msg": "读取原值被拒绝 —— 需要管理员权限"}
-    except OSError as e:
-        return {"ok": False, "msg": "读取原值失败：%s" % e}
-
-    if not where:
-        return {"ok": False, "msg": "该适配器没有可改写的名称值"}
-
-    bk = _gpu_backup_load()
-    bk_before = json.loads(json.dumps(bk))      # 留一份，用于「一个都没写成」时回退
-    old_rec = bk.get(idx) or {}
-    merged = dict(old_rec.get("where") or {})
-    for path, names in where.items():
-        merged.setdefault(path, {}).update(names)
-    bk[idx] = {"alias": new_name, "where": merged}
-    if not _gpu_backup_save(bk):
-        return {"ok": False,
-                "msg": "备份原值失败，为安全起见**没有改动**"
-                       "（检查程序目录是否可写，或杀软是否拦截写文件）"}
-
-    # ⚠️ 结果要**按位置分组**呈现。曾经的 `bad_list[:4]` 会把最关键的
-    #    「设备实例」那两条直接截掉 —— 用户看到「全都写成功了」，设备管理器却没变。
-    res = {}                      # 位置标签 -> (符号, 说明)
-    for path, names in where.items():
-        for name, _v in names.items():
-            label = _gpu_label(path, name)
-            try:
-                with _gpu_open(path) as sk:
-                    good = _gpu_write_name(sk, name, _v[1], new_name)
-                res[label] = ("✓", "已写入并回读确认" if good
-                              else "写入后回读**不一致**")
-            except PermissionError:
-                res[label] = ("✗", "拒绝访问（需要管理员权限）")
-            except OSError as e:
-                res[label] = ("✗", str(e))
-    for item in skipped:          # item 形如 "设备实例 DeviceDesc（读不到原值：…）"
-        head = item.split("（")[0].strip()
-        res.setdefault(head, ("—", "读不到原值，**未改动**（否则无法还原）"))
-
-    lines = ["%s %s —— %s" % (v[0], k, v[1]) for k, v in res.items()]
-    ok_n = sum(1 for v in res.values() if v[0] == "\u2713")
-    # ⚠️ 一个都没写成 → 什么都没变，就**不该**留下备份记录
-    #    （否则界面会显示「已备份原名，可还原」，让人以为真改过了）
-    if ok_n == 0:
-        _gpu_backup_save(bk_before)
-    # 设备实例那一项是设备管理器真正读的，单独点出来
-    dev = [k for k in res if k.startswith("设备实例")]
-    dev_ok = all(res[k][0] == "\u2713" for k in dev) if dev else False
-    tail = ("\n\n点「立即生效」重启显卡驱动即可看到（**不用重启电脑**）。"
-            if ok_n else
-            "\n\n若报「拒绝访问」，请以管理员身份运行本程序。")
-    head_txt = ("已改名为：%s" % new_name if ok_n else "**一处都没写成功**")
-    if dev and not dev_ok:
-        tail += ("\n⚠️「设备实例」那项没写成 —— 设备管理器读的就是它，"
-                 "所以设备管理器 / 任务管理器里的名字不会变。")
-    return {"ok": ok_n > 0,
-            "msg": "%s\n\n%s\n\n写入成功 %d / %d 处%s"
-                   % (head_txt, "\n".join(lines), ok_n, len(res), tail)}
-
-
-def gpu_alias_restore(index):
-    """把备份的原值写回**所有位置**；原来没有的值（如 FriendlyName）删掉才算还原。"""
-    if winreg is None:
-        return {"ok": False, "msg": "当前环境无法访问注册表"}
-    idx = str(index).zfill(4)
-    bk = _gpu_backup_load()
-    rec = bk.get(idx)
-    where = rec.get("where") if rec else None
-    if not where:
-        return {"ok": False, "msg": "没有该适配器的备份记录"}
-    failed = []
-    for path, names in where.items():
-        for name, val in names.items():
-            try:
-                txt, t, created = (list(val) + [0])[:3]
-            except (TypeError, ValueError):
-                continue
-            try:
-                with _gpu_open(path) as sk:
-                    if created:
-                        winreg.DeleteValue(sk, name)
-                    else:
-                        winreg.SetValueEx(sk, name, 0, int(t),
-                                          _gpu_encode(txt, int(t)))
-            except FileNotFoundError:
-                pass
-            except OSError as e:
-                failed.append("%s(%s)" % (_gpu_label(path, name), e))
-    if failed:
-        # 有值没写回去就**不能**丢掉备份记录 —— 否则用户再也还原不了了
-        return {"ok": False,
-                "msg": "部分值还原失败：%s。备份已保留，可重试。" % "、".join(failed[:3])}
-    bk.pop(idx, None)
-    _gpu_backup_save(bk)
-    return {"ok": True, "msg": "已还原为原显示名（点「立即生效」刷新）"}
+                on_each(i, len(infs), inf, {"ok": ok, "out": out, "rc": rc})
+            except Exception:
+                pass                    # 回调里的异常绝不能打断安装循环
+    res["ok"] = bool(done) and not res["failed"]
+    if done:
+        res["msg"] = "已装回 %d 个驱动" % done + (
+            "，%d 个失败" % len(res["failed"]) if res["failed"] else "，全部成功")
+    else:
+        res["msg"] = "一个都没装上：%d 个 .inf 全部失败（详见失败列表）" % len(infs)
+    return res
 
 
 def gpu_restart_device(index):
     """让改名**立刻生效**：只重启这一个显示设备（不用重启电脑）。
+    ⚠️ 屏幕会闪一下/黑一两秒，正常现象。
 
-    `pnputil /restart-device`（Win10 2004+）。⚠️ 屏幕会闪一下/黑一两秒，正常现象。
     """
     idx = str(index).zfill(4)
     inst = gpu_instance_map().get(idx)
@@ -11682,17 +8714,41 @@ def gpu_restart_device(index):
         return {"ok": False, "msg": "找不到该显卡的设备实例 ID，无法免重启生效"}
     if run is None:
         return {"ok": False, "msg": "当前环境无法执行命令"}
-    rc, out = run(["pnputil", "/restart-device", inst], timeout=150)
-    txt = (out or "").strip()
-    low = txt.lower()
-    bad = (any(k in txt for k in ("失败", "错误", "无法"))
-           or any(k in low for k in ("failed", "error", "not found")))
-    if rc == 0 and not bad:
-        return {"ok": True, "msg": "已重启显卡驱动 —— 现在去设备管理器 / 任务管理器看。"}
-    return {"ok": False,
-            "msg": "重启设备没成功：%s\n\n可手动执行：\n  pnputil /restart-device \"%s\"\n"
-                   "或直接重启电脑。" % (txt.splitlines()[0][:160] if txt
-                                       else "返回码 %s 且没有输出" % rc, inst)}
+    ver = win_version()
+    modern = ver["is_win11"] or (ver["is_win10"] and ver["build"] >= 19041)
+    if modern:
+        rc, out = run(["pnputil", "/restart-device", inst], timeout=150)
+        txt = (out or "").strip()
+        if not _pnputil_failed(rc, out):
+            return {"ok": True,
+                    "msg": "已重启显卡驱动 —— 现在去设备管理器 / 任务管理器看。"}
+        return {"ok": False,
+                "msg": "重启设备没成功：%s\n\n可手动执行：\n  pnputil /restart-device \"%s\"\n"
+                       "或直接重启电脑。" % (txt.splitlines()[0][:160] if txt
+                                           else "返回码 %s 且没有输出" % rc, inst)}
+    # ---- 旧版回退：禁用 → 等 0.8s → 启用 ----
+    # ⚠️ 微软文档里 /restart-device、/disable-device、/enable-device 三个开关**都是
+    # Win10 2004 (19041) 一起引入的**，所以 Win10 1909 及更早系统上这条分支实际是
+    # 死路（第一条命令就会被拒），功能自检也已据此把老系统判成 unsupported。
+    # 保留它只为兼容未来/异常情况；真走到这里，第一条命令失败会明确报错，不会静默。
+    rc1, o1 = run(["pnputil", "/disable-device", inst], timeout=150)
+    t1 = (o1 or "").strip()
+    if _pnputil_failed(rc1, o1):
+        return {"ok": False,
+                "msg": "禁用显示设备失败：%s\n\n请到设备管理器 → 显示适配器 → "
+                       "右键 → 禁用设备，再右键 → 启用设备。" %
+                       (t1.splitlines()[0][:160] if t1 else "返回码 %s" % rc1)}
+    time.sleep(0.8)
+    rc2, o2 = run(["pnputil", "/enable-device", inst], timeout=150)
+    t2 = (o2 or "").strip()
+    if _pnputil_failed(rc2, o2):
+        # 这一步失败最危险：设备已经禁用，屏幕可能是黑的 —— 必须把话说到最重。
+        return {"ok": False,
+                "msg": "显示设备已被禁用，但重新启用失败！请立即打开设备管理器 → "
+                       "显示适配器 → 右键显示适配器 → 启用设备。\n原始输出：%s" %
+                       (t2.splitlines()[0][:160] if t2 else "返回码 %s" % rc2)}
+    return {"ok": True,
+            "msg": "已重启显卡驱动（旧版系统：禁用→启用）—— 屏幕闪烁属正常现象。"}
 
 
 def gpu_current_wmi_names():
@@ -11705,6 +8761,1591 @@ def gpu_current_wmi_names():
             nm, pnp = line.split("||", 1)
             out.append({"name": nm.strip(), "pnp": pnp.strip()})
     return out
+
+
+# ---- GPU 性能开关（硬件加速 GPU 调度 HAGS / 全屏优化 FSE）----------------
+# 两个都是「读三态 + 一键切换 + 回读复核 + 重启/注销提示」的注册表开关。
+# 键不存在 = 系统默认（第三态，**别当「关」**）。写之前先把原值备份进
+# `WinToolbox_Data\state\gpu_switch.json`，回读一致才算成功，可一键还原。
+_GPU_HAGS_KEY = r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers"
+_GPU_HAGS_VALUE = "HwSchMode"            # 2=开 1=关 缺省=系统默认
+_GPU_FSE_KEY = r"System\GameConfigStore"
+_GPU_FSE_VALUE = "GameDVR_FSEBehaviorMode"  # 0=默认(全屏优化开) 2=禁用全屏优化
+_GPU_LLM_KEY = r"SYSTEM\CurrentControlSet\Services\nvlddmkm\FTS"
+_GPU_LLM_VALUE = "EnableFrameQueue"      # 0=禁用帧队列(最低延迟) 1=默认 2=自适应
+# NVIDIA 最大性能偏好：禁用 PowerMizer 动态降频，让显卡保持最高性能态。
+# 键在显示适配器类下的具体 000X 子键（需枚举 DriverDesc 找 NVIDIA），故用辅助函数动态定位。
+_NVIDIA_CLASS_BASE = (r"SYSTEM\CurrentControlSet\Control\Class"
+                      r"\{4d36e968-e325-11ce-bfc1-08002be10318}")
+_NVIDIA_MAXPERF_VALUE = "PowerMizerEnable"  # 0=禁用降频(最大性能) 1=默认(允许降频)
+_GPU_SWITCH_STATE = os.path.join(DATA, "gpu_switch.json")
+
+
+def _gpu_switch_load():
+    """读 gpu_switch 备份记录（缺失 / 损坏一律返回空 dict，不让读卡住）。"""
+    out = {}
+    try:
+        if os.path.exists(_GPU_SWITCH_STATE):
+            with open(_GPU_SWITCH_STATE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                out = data
+    except Exception:
+        out = {}
+    return out
+
+
+def _gpu_switch_save(rec):
+    """写 gpu_switch 备份记录（建目录，小文件直接落盘）。"""
+    try:
+        os.makedirs(DATA, exist_ok=True)
+        with open(_GPU_SWITCH_STATE, "w", encoding="utf-8") as f:
+            json.dump(rec, f, ensure_ascii=False, indent=2)
+        return True
+    except Exception:
+        return False
+
+
+def _gpu_switch_read(hive, key, value, on_val, off_val):
+    """三态读一个 GPU 开关。
+
+    返回 {state, exists, raw, typ}：
+      state=True  → 开（raw == on_val）
+      state=False → 关（raw == off_val）
+      state=None  → 键不存在（系统默认）或读到既非开也非关的异常值
+    """
+    exists, typ, data = reg_read("%s\\%s" % (hive, key), value)
+    if not exists:
+        return {"state": None, "exists": False, "raw": None, "typ": None}
+    try:
+        raw = int(data)
+    except (TypeError, ValueError):
+        raw = data
+    if isinstance(raw, int):
+        if raw == int(on_val):
+            return {"state": True, "exists": True, "raw": raw, "typ": typ}
+        if raw == int(off_val):
+            return {"state": False, "exists": True, "raw": raw, "typ": typ}
+    return {"state": None, "exists": True, "raw": raw, "typ": typ}
+
+
+def _gpu_switch_backup(name, hive, key, value):
+    """切换前把原值备份进 gpu_switch.json。返回是否成功落盘。"""
+    exists, typ, data = reg_read("%s\\%s" % (hive, key), value)
+    rec = {"name": name, "hive": hive, "key": key, "value": value,
+           "existed": bool(exists),
+           "type": typ if exists else None,
+           "raw": _snap_value(data) if exists else None,
+           "ts": time.strftime("%Y-%m-%d %H:%M:%S")}
+    allrec = _gpu_switch_load()
+    allrec[name] = rec
+    return _gpu_switch_save(allrec)
+
+
+def _gpu_switch_backup_multi(name, entries):
+    """备份多个注册表值（不同键/值都行）。entries 是 [(hive, key, value), ...]。
+
+    与 _gpu_switch_backup 同文件、同还原入口（_gpu_switch_restore 按 multi 标志
+    分发），避免「写多键却只备一个键」的还原不完整坑。返回是否成功落盘。
+    """
+    rec_entries = []
+    for hive, key, value in entries:
+        exists, typ, data = reg_read("%s\\%s" % (hive, key), value)
+        rec_entries.append({"hive": hive, "key": key, "value": value,
+                            "existed": bool(exists),
+                            "type": typ if exists else None,
+                            "raw": _snap_value(data) if exists else None})
+    rec = {"name": name, "multi": True, "entries": rec_entries,
+           "ts": time.strftime("%Y-%m-%d %H:%M:%S")}
+    allrec = _gpu_switch_load()
+    allrec[name] = rec
+    return _gpu_switch_save(allrec)
+
+
+_SWITCH_LABELS = {
+    "HAGS": "硬件加速 GPU 调度",
+    "FSE": "全屏优化",
+    "LLM": "NVIDIA 低延迟",
+    "MAXPERF": "NVIDIA 最大性能",
+    "NTFS_LASTACCESS": "禁用 NTFS 最后访问更新",
+    "NTFS_8DOT3": "禁用 8.3 短文件名",
+    "TIMESLICE": "前台时间片",
+    "MITIGATION": "CPU 软件缓解",
+    "MMCSS": "MMCSS 低延迟音频",
+}
+
+
+def _record_switch_undo(name):
+    """写成功后把备份的原值快照记进撤销中心（失败静默，不阻断写操作）。"""
+    try:
+        from services.history import record_undo
+        rec = _gpu_switch_load().get(name)
+        if not rec:
+            return
+        if rec.get("multi"):
+            entries = rec.get("entries") or []
+        else:
+            entries = [{"hive": rec.get("hive"), "key": rec.get("key"),
+                        "value": rec.get("value"), "existed": rec.get("existed"),
+                        "type": rec.get("type"), "raw": rec.get("raw")}]
+        label = _SWITCH_LABELS.get(name, name)
+        record_undo(label, "reg_multi", {"entries": entries},
+                    source="性能开关", detail="还原到本次修改前的值")
+    except Exception:
+        pass                        # 刻意静默：记账失败不阻断写操作
+
+
+def _gpu_switch_set(name, hive, key, value, target, on_val, off_val):
+    """写一个 GPU 开关：备份原值 → 写 → 回读复核（回读一致才算成功）。"""
+    if winreg is None:
+        return {"ok": False, "msg": "当前环境无法访问注册表"}
+    if not _gpu_switch_backup(name, hive, key, value):
+        return {"ok": False,
+                "msg": "备份原值失败，为安全起见未执行（检查 %s 是否可写）"
+                       % _GPU_SWITCH_STATE}
+    try:
+        reg_write("%s\\%s" % (hive, key), value, "REG_DWORD", int(target))
+    except OSError as e:
+        return {"ok": False, "msg": "写入注册表失败：%s" % e}
+    cur = _gpu_switch_read(hive, key, value, on_val, off_val)
+    if not cur["exists"] or cur["raw"] != int(target):
+        return {"ok": False,
+                "msg": "回读复核不一致：写了 %s 但读到 %s" % (target, cur["raw"])}
+    _record_switch_undo(name)
+    return {"ok": True, "state": cur["state"], "msg": "已写入 %s=%s" % (value, target)}
+
+
+def _gpu_switch_restore(name):
+    """从 gpu_switch.json 还原原值（原本不存在则删除该值）。成功后移除记录。
+
+    支持两种备份：单值（_gpu_switch_backup）与多值（_gpu_switch_backup_multi）。
+    """
+    allrec = _gpu_switch_load()
+    rec = allrec.get(name)
+    if not rec:
+        return {"ok": False, "msg": "没有 %s 的备份记录，无需还原" % name}
+    # 多值还原：逐条还原，一条失败不影响其余
+    if rec.get("multi"):
+        errs = []
+        for e in rec.get("entries") or []:
+            hive, key, value = e.get("hive"), e.get("key"), e.get("value")
+            if not hive or not key or not value:
+                errs.append("备份记录缺字段")
+                continue
+            try:
+                if e.get("existed"):
+                    typ = e.get("type") or "REG_DWORD"
+                    raw = _snap_value(e.get("raw"))
+                    reg_write("%s\\%s" % (hive, key), value, typ, raw)
+                    exists2, _t2, data2 = reg_read("%s\\%s" % (hive, key), value)
+                    if not exists2 or str(_snap_value(data2)) != str(raw):
+                        errs.append("%s\\%s：回读复核不一致" % (key, value))
+                else:
+                    reg_delete("%s\\%s" % (hive, key), value)
+                    exists2, _t2, _d2 = reg_read("%s\\%s" % (hive, key), value)
+                    if exists2:
+                        errs.append("%s\\%s：删除后仍存在" % (key, value))
+            except (OSError, ValueError, TypeError) as ex:
+                errs.append("%s\\%s：%s" % (key, value, ex))
+        ok = not errs
+        if ok:
+            allrec.pop(name, None)
+            _gpu_switch_save(allrec)
+        return {"ok": ok, "msg": "" if ok else "；".join(errs)}
+    # 单值还原（原逻辑不变）
+    hive, key, value = rec.get("hive"), rec.get("key"), rec.get("value")
+    if not hive or not key or not value:
+        return {"ok": False, "msg": "备份记录不完整，无法还原"}
+    try:
+        if rec.get("existed"):
+            reg_write("%s\\%s" % (hive, key), value, "REG_DWORD", int(rec.get("raw")))
+        else:
+            reg_delete("%s\\%s" % (hive, key), value)
+    except (OSError, ValueError, TypeError) as e:
+        return {"ok": False, "msg": "还原失败：%s" % e}
+    cur = _gpu_switch_read(hive, key, value, 2, 1)
+    if rec.get("existed"):
+        ok = cur["exists"] and str(cur["raw"]) == str(rec.get("raw"))
+    else:
+        ok = not cur["exists"]
+    if not ok:
+        return {"ok": False, "msg": "还原后回读复核不一致"}
+    allrec.pop(name, None)
+    _gpu_switch_save(allrec)
+    return {"ok": True, "msg": "已还原 %s 为原值" % name}
+
+
+def gpu_hags_get():
+    """硬件加速 GPU 调度（HAGS）三态读：True 开 / False 关 / None 未设置。"""
+    return _gpu_switch_read("HKLM", _GPU_HAGS_KEY, _GPU_HAGS_VALUE, 2, 1)
+
+
+def gpu_hags_set(on):
+    """切换 HAGS：on=True 写 2（开），on=False 写 1（关）。切换后需重启生效。"""
+    return _gpu_switch_set("HAGS", "HKLM", _GPU_HAGS_KEY, _GPU_HAGS_VALUE,
+                           2 if on else 1, 2, 1)
+
+
+def gpu_hags_restore():
+    """把 HAGS 还原为切换前的原值。"""
+    return _gpu_switch_restore("HAGS")
+
+
+def gpu_fse_get():
+    """全屏优化三态读：True=禁用全屏优化(2)，False=默认(0)，None=未设置。"""
+    return _gpu_switch_read("HKCU", _GPU_FSE_KEY, _GPU_FSE_VALUE, 2, 0)
+
+
+def gpu_fse_set(on):
+    """切换全屏优化：on=True 写 2（禁用全屏优化），on=False 写 0（默认）。"""
+    return _gpu_switch_set("FSE", "HKCU", _GPU_FSE_KEY, _GPU_FSE_VALUE,
+                           2 if on else 0, 2, 0)
+
+
+def gpu_fse_restore():
+    """把全屏优化还原为切换前的原值。"""
+    return _gpu_switch_restore("FSE")
+
+
+def gpu_llm_get():
+    """NVIDIA 低延迟模式三态读：True=最低延迟(EnableFrameQueue=0)，False=默认(1)，None=未设置。"""
+    return _gpu_switch_read("HKLM", _GPU_LLM_KEY, _GPU_LLM_VALUE, 0, 1)
+
+
+def gpu_llm_set(on):
+    """切换 NVIDIA 低延迟：on=True 写 0（禁用帧队列，最低延迟），on=False 写 1（默认）。"""
+    return _gpu_switch_set("LLM", "HKLM", _GPU_LLM_KEY, _GPU_LLM_VALUE,
+                           0 if on else 1, 0, 1)
+
+
+def gpu_llm_restore():
+    """把 NVIDIA 低延迟还原为切换前的原值。"""
+    return _gpu_switch_restore("LLM")
+
+
+def _nvidia_class_key():
+    """枚举显示适配器类，找 NVIDIA 显卡的注册表子键（含 000X）。找不到返回 None。"""
+    if winreg is None:
+        return None
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _NVIDIA_CLASS_BASE,
+                            0, winreg.KEY_READ) as k:
+            i = 0
+            while True:
+                try:
+                    sub = winreg.EnumKey(k, i)
+                except OSError:
+                    break
+                i += 1
+                if not sub.startswith("00"):
+                    continue
+                exists, _t, data = reg_read(
+                    "HKLM\\%s\\%s" % (_NVIDIA_CLASS_BASE, sub), "DriverDesc")
+                if exists and data and "nvidia" in str(data).lower():
+                    return "%s\\%s" % (_NVIDIA_CLASS_BASE, sub)
+    except OSError:
+        return None
+    return None
+
+
+def gpu_maxperf_get():
+    """读 NVIDIA 最大性能偏好三态：True=最大性能，False=默认，None=未找到/未设置。"""
+    key = _nvidia_class_key()
+    if key is None:
+        return {"ok": True, "state": None, "label": "未找到 NVIDIA 显卡"}
+    st = _gpu_switch_read("HKLM", key, _NVIDIA_MAXPERF_VALUE, 0, 1)
+    if st["state"] is True:
+        return {"ok": True, "state": True, "label": "最大性能（已禁用降频）"}
+    if st["state"] is False:
+        return {"ok": True, "state": False, "label": "默认（允许降频节能）"}
+    if st["exists"]:
+        return {"ok": True, "state": None, "label": "异常值：%s" % st["raw"]}
+    return {"ok": True, "state": None, "label": "未设置（驱动默认）"}
+
+
+def gpu_maxperf_set(on):
+    """写 NVIDIA 最大性能偏好：on=True 禁用降频（最大性能），on=False 默认。"""
+    key = _nvidia_class_key()
+    if key is None:
+        return {"ok": False, "msg": "未找到 NVIDIA 显卡，无法设置"}
+    return _gpu_switch_set("MAXPERF", "HKLM", key, _NVIDIA_MAXPERF_VALUE,
+                           0 if on else 1, 0, 1)
+
+
+def gpu_maxperf_restore():
+    """把 NVIDIA 最大性能偏好还原为切换前的原值。"""
+    return _gpu_switch_restore("MAXPERF")
+
+
+# ---- #8 前台/后台时间片比例（Win32PrioritySeparation） ----
+_TIMESLICE_KEY = r"SYSTEM\CurrentControlSet\Control\PriorityControl"
+_TIMESLICE_VALUE = "Win32PrioritySeparation"
+_TIMESLICE_LABELS = {
+    # 短时间片：响应快，游戏推荐（AA=10 短；BB=01 可变 / 10 固定；CC=比例）
+    38: "短可变 + 前台 3:1（游戏推荐）",
+    37: "短可变 + 前台 2:1",
+    36: "短可变 + 前后台 1:1",
+    42: "短固定 + 前台 3:1",
+    41: "短固定 + 前台 2:1",
+    40: "短固定 + 前后台 1:1",
+    # 长时间片：吞吐优先，后台服务友好（AA=01 长）
+    22: "长可变 + 前台 3:1",
+    21: "长可变 + 前台 2:1",
+    20: "长可变 + 前后台 1:1",
+    26: "长固定 + 前台 3:1",
+    25: "长固定 + 前台 2:1",
+    24: "长固定 + 前后台 1:1（后台服务）",
+}
+
+
+def timeslice_get():
+    """读前台/后台时间片比例。raw 为注册表原始值，label 为可读描述。"""
+    exists, typ, data = reg_read("HKLM\\%s" % _TIMESLICE_KEY, _TIMESLICE_VALUE)
+    if not exists:
+        return {"ok": True, "raw": None, "label": "未设置（系统默认）"}
+    try:
+        raw = int(data)
+    except (TypeError, ValueError):
+        return {"ok": True, "raw": data, "label": "异常值：%s" % data}
+    return {"ok": True, "raw": raw,
+            "label": _TIMESLICE_LABELS.get(raw, "自定义值 %d" % raw)}
+
+
+def timeslice_set(val):
+    """写前台/后台时间片比例：备份原值 → 写 → 回读复核。切换后需重启生效。"""
+    if winreg is None:
+        return {"ok": False, "msg": "当前环境无法访问注册表"}
+    try:
+        val = int(val)
+    except (TypeError, ValueError):
+        return {"ok": False, "msg": "时间片值非法：%s" % val}
+    if not _gpu_switch_backup("TIMESLICE", "HKLM", _TIMESLICE_KEY, _TIMESLICE_VALUE):
+        return {"ok": False, "msg": "备份原值失败，为安全起见未执行"}
+    try:
+        reg_write("HKLM\\%s" % _TIMESLICE_KEY, _TIMESLICE_VALUE, "REG_DWORD", val)
+    except OSError as e:
+        return {"ok": False, "msg": "写入注册表失败：%s" % e}
+    exists, typ, data = reg_read("HKLM\\%s" % _TIMESLICE_KEY, _TIMESLICE_VALUE)
+    if not exists or int(data) != val:
+        return {"ok": False, "msg": "回读复核不一致：写了 %s 但读到 %s" % (val, data)}
+    _record_switch_undo("TIMESLICE")
+    return {"ok": True, "raw": val,
+            "label": _TIMESLICE_LABELS.get(val, "自定义值 %d" % val),
+            "msg": "已写入，需重启生效"}
+
+
+def timeslice_restore():
+    """把时间片比例还原为写入前的值。"""
+    return _gpu_switch_restore("TIMESLICE")
+
+
+# ---- NTFS 文件系统开关（最后访问更新 / 8.3 短文件名）----
+_NTFS_KEY = r"SYSTEM\CurrentControlSet\Control\FileSystem"
+_NTFS_LASTACCESS_VALUE = "NtfsDisableLastAccessUpdate"  # 1=禁用(减少磁盘写入)
+_NTFS_8DOT3_VALUE = "NtfsDisable8dot3NameCreation"       # 1=禁用(减少NTFS目录开销)
+
+# ---- 音频设备保持唤醒（禁用省电）----
+_AUDIO_CLASS_BASE = (r"SYSTEM\CurrentControlSet\Control\Class"
+                     r"\{4d36e96c-e325-11ce-bfc1-08002be10318}")
+_AUDIO_WAKE_VALUES = ("ConservationIdleTime", "IdlePowerState", "PerformanceIdleTime")
+_AUDIO_WAKE_STATE = os.path.join(DATA, "audio_wake_backup.json")
+
+# ---- MPO（多平面覆盖）只读检测 ----
+_MPO_KEY = r"SOFTWARE\Microsoft\Windows\Dwm"
+_MPO_VALUE = "OverlayTestMode"  # 5=已禁用MPO，不存在=默认启用
+
+
+def ntfs_lastaccess_get():
+    """读「禁用 NTFS 最后访问更新」三态。True=已禁用，False=默认，None=未设置。"""
+    st = _gpu_switch_read("HKLM", _NTFS_KEY, _NTFS_LASTACCESS_VALUE, 1, 0)
+    if st["state"] is True:
+        return {"ok": True, "state": True, "label": "已禁用最后访问更新"}
+    if st["state"] is False:
+        return {"ok": True, "state": False, "label": "默认（记录最后访问时间）"}
+    if st["exists"]:
+        return {"ok": True, "state": None, "label": "异常值：%s" % st["raw"]}
+    return {"ok": True, "state": None, "label": "未设置（系统默认）"}
+
+
+def ntfs_lastaccess_set(on):
+    """写「禁用 NTFS 最后访问更新」。on=True 禁用（减少磁盘写入），on=False 默认。"""
+    return _gpu_switch_set("NTFS_LASTACCESS", "HKLM", _NTFS_KEY,
+                           _NTFS_LASTACCESS_VALUE, 1 if on else 0, 1, 0)
+
+
+def ntfs_lastaccess_restore():
+    return _gpu_switch_restore("NTFS_LASTACCESS")
+
+
+def ntfs_8dot3_get():
+    """读「禁用 8.3 短文件名」三态。True=已禁用，False=默认，None=未设置。"""
+    st = _gpu_switch_read("HKLM", _NTFS_KEY, _NTFS_8DOT3_VALUE, 1, 0)
+    if st["state"] is True:
+        return {"ok": True, "state": True, "label": "已禁用 8.3 短文件名"}
+    if st["state"] is False:
+        return {"ok": True, "state": False, "label": "默认（启用 8.3 短文件名）"}
+    if st["exists"]:
+        return {"ok": True, "state": None, "label": "异常值：%s" % st["raw"]}
+    return {"ok": True, "state": None, "label": "未设置（系统默认）"}
+
+
+def ntfs_8dot3_set(on):
+    """写「禁用 8.3 短文件名」。on=True 禁用，on=False 默认。"""
+    return _gpu_switch_set("NTFS_8DOT3", "HKLM", _NTFS_KEY,
+                           _NTFS_8DOT3_VALUE, 1 if on else 0, 1, 0)
+
+
+def ntfs_8dot3_restore():
+    return _gpu_switch_restore("NTFS_8DOT3")
+
+
+def _audio_powersettings_keys():
+    """枚举音频设备（{4d36e96c...}）下所有含 PowerSettings 的子键。"""
+    if winreg is None:
+        return []
+    keys = []
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _AUDIO_CLASS_BASE,
+                            0, winreg.KEY_READ) as k:
+            i = 0
+            while True:
+                try:
+                    sub = winreg.EnumKey(k, i)
+                except OSError:
+                    break
+                i += 1
+                if not sub.startswith("00"):
+                    continue
+                ps = "%s\\%s\\PowerSettings" % (_AUDIO_CLASS_BASE, sub)
+                try:
+                    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, ps,
+                                        0, winreg.KEY_READ):
+                        keys.append(ps)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return keys
+
+
+def audio_wake_get():
+    """读「保持音频唤醒」状态（以第一个音频设备的 ConservationIdleTime 为准）。"""
+    keys = _audio_powersettings_keys()
+    if not keys:
+        return {"ok": True, "state": None, "label": "未找到音频设备的 PowerSettings 键"}
+    exists, _t, data = reg_read("HKLM\\%s" % keys[0], "ConservationIdleTime")
+    if not exists:
+        return {"ok": True, "state": None, "label": "未设置（驱动默认）"}
+    try:
+        raw = int(data)
+    except (TypeError, ValueError):
+        return {"ok": True, "state": None, "label": "异常值：%s" % data}
+    if raw == 0:
+        return {"ok": True, "state": True, "label": "已保持音频唤醒（禁用省电）"}
+    return {"ok": True, "state": False, "label": "默认（允许音频设备休眠）"}
+
+
+def audio_wake_set(on):
+    """保持音频唤醒：on=True 把各音频设备 PowerSettings 三个值写 0（禁用省电）。
+
+    多设备多值，备份/还原走独立的 audio_wake_backup.json（_gpu_switch_backup 只支持
+    单键单值）。on=False 直接走 restore（还原备份，不写死默认值）。
+    """
+    if not on:
+        return audio_wake_restore()
+    keys = _audio_powersettings_keys()
+    if not keys:
+        return {"ok": False, "msg": "未找到音频设备的 PowerSettings 键，无法设置"}
+    backup = {}
+    for k in keys:
+        for v in _AUDIO_WAKE_VALUES:
+            exists, typ, data = reg_read("HKLM\\%s" % k, v)
+            backup["%s|%s" % (k, v)] = {
+                "existed": bool(exists),
+                "type": typ if exists else None,
+                "raw": _snap_value(data) if exists else None}
+    try:
+        os.makedirs(DATA, exist_ok=True)
+        with open(_AUDIO_WAKE_STATE, "w", encoding="utf-8") as f:
+            json.dump(backup, f, ensure_ascii=False)
+    except OSError as e:
+        return {"ok": False, "msg": "备份原值失败：%s" % e}
+    errs = []
+    for k in keys:
+        for v in _AUDIO_WAKE_VALUES:
+            try:
+                reg_write("HKLM\\%s" % k, v, "REG_DWORD", 0)
+            except OSError as e:
+                errs.append("%s\\%s：%s" % (k, v, e))
+    after = audio_wake_get()
+    if after.get("state") is not True:
+        errs.append("回读复核未通过（期望已保持唤醒）")
+    ok = not errs
+    return {"ok": ok, "state": after.get("state"),
+            "msg": "" if ok else "；".join(errs)}
+
+
+def audio_wake_restore():
+    """还原音频设备 PowerSettings 到上次写入前的值（读 audio_wake_backup.json）。"""
+    if not os.path.isfile(_AUDIO_WAKE_STATE):
+        return {"ok": False, "msg": "没有音频唤醒备份记录（可能从未修改过）。"}
+    try:
+        with open(_AUDIO_WAKE_STATE, "r", encoding="utf-8") as f:
+            backup = json.load(f)
+    except (OSError, ValueError) as e:
+        return {"ok": False, "msg": "读取备份失败：%s" % e}
+    errs = []
+    for kv, rec in backup.items():
+        if "|" not in kv:
+            continue
+        k, v = kv.split("|", 1)
+        try:
+            if rec.get("existed"):
+                reg_write("HKLM\\%s" % k, v, "REG_DWORD", int(rec.get("raw")))
+            else:
+                reg_delete("HKLM\\%s" % k, v)
+        except (OSError, ValueError, TypeError) as e:
+            errs.append("%s\\%s：%s" % (k, v, e))
+    ok = not errs
+    if ok:
+        try:
+            os.remove(_AUDIO_WAKE_STATE)
+        except OSError:
+            pass
+    return {"ok": ok, "state": audio_wake_get().get("state"),
+            "msg": "" if ok else "；".join(errs)}
+
+
+def mpo_status():
+    """只读检测 MPO（多平面覆盖）是否被禁用。"""
+    exists, _t, data = reg_read("HKLM\\%s" % _MPO_KEY, _MPO_VALUE)
+    if not exists:
+        return {"ok": True, "enabled": True,
+                "label": "MPO 默认启用（未做禁用测试）"}
+    try:
+        raw = int(data)
+    except (TypeError, ValueError):
+        return {"ok": True, "enabled": True,
+                "label": "OverlayTestMode=%s（非标准值，视为启用）" % data}
+    if raw == 5:
+        return {"ok": True, "enabled": False,
+                "label": "MPO 已被禁用（OverlayTestMode=5，常见于修复黑屏/花屏）"}
+    return {"ok": True, "enabled": True, "label": "MPO 启用（OverlayTestMode=%d）" % raw}
+
+
+def bypassio_status():
+    """只读检测 BypassIO（DirectStorage 直通 IO）是否可用（Windows 11）。"""
+    rc, out = run(["fsutil", "bypassio", "state", "C:"], timeout=30)
+    if rc != 0:
+        return {"ok": True, "supported": None,
+                "label": "本机不支持查询 BypassIO（需 Windows 11 + 较新 fsutil）"}
+    text = (out or "").strip()
+    low = text.lower()
+    if "not" in low and "supported" in low:
+        return {"ok": True, "supported": False,
+                "label": "BypassIO 不可用：%s" % text[:120]}
+    if "supported" in low or "compatible" in low:
+        return {"ok": True, "supported": True,
+                "label": "BypassIO 可用（DirectStorage 直通 IO 生效）"}
+    return {"ok": True, "supported": None, "label": "BypassIO 状态：%s" % text[:120]}
+
+
+# ---- #10 CPU 软件缓解（Spectre/Meltdown）+ VBS/Hypervisor ----
+_MIT_KEY = r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management"
+_MIT_VALUE = "FeatureSettingsOverride"
+_MIT_MASK_VALUE = "FeatureSettingsOverrideMask"
+_VBS_KEY = r"SYSTEM\CurrentControlSet\Control\DeviceGuard"
+_VBS_VALUE = "EnableVirtualizationBasedSecurity"
+_HVCI_KEY = r"SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity"
+_HVCI_VALUE = "Enabled"
+
+
+def mitigation_get():
+    """读 CPU 软件缓解（Spectre/Meltdown）状态。
+
+    FeatureSettingsOverride：0=关闭缓解（性能优先）、1=开启（安全默认）、
+    键不存在=系统默认。返回 {ok, raw, enabled, label}。
+    """
+    exists, typ, data = reg_read("HKLM\\%s" % _MIT_KEY, _MIT_VALUE)
+    if not exists:
+        return {"ok": True, "raw": None, "enabled": None,
+                "label": "未设置（系统默认开启缓解）"}
+    try:
+        raw = int(data)
+    except (TypeError, ValueError):
+        return {"ok": True, "raw": data, "enabled": None,
+                "label": "异常值：%s" % data}
+    return {"ok": True, "raw": raw,
+            "enabled": (raw != 0),
+            "label": ("已开启缓解（安全）" if raw != 0 else "已关闭缓解（性能优先）")}
+
+
+def mitigation_set(enable):
+    """开关 CPU 软件缓解。enable=True 开启（安全），False 关闭（性能）。
+
+    写 FeatureSettingsOverride（0/1）+ FeatureSettingsOverrideMask（3），
+    两个值都备份、写后回读复核。改后需重启生效。
+    """
+    if winreg is None:
+        return {"ok": False, "msg": "当前环境无法访问注册表"}
+    target = 1 if enable else 0
+    # 多值备份：两个值都记，还原时一起还原（避免只备一个键的还原不完整坑）
+    if not _gpu_switch_backup_multi("MITIGATION", [
+            ("HKLM", _MIT_KEY, _MIT_VALUE),
+            ("HKLM", _MIT_KEY, _MIT_MASK_VALUE)]):
+        return {"ok": False, "msg": "备份原值失败，为安全起见未执行"}
+    try:
+        reg_write("HKLM\\%s" % _MIT_KEY, _MIT_VALUE, "REG_DWORD", target)
+        reg_write("HKLM\\%s" % _MIT_KEY, _MIT_MASK_VALUE, "REG_DWORD", 3)
+    except OSError as e:
+        return {"ok": False, "msg": "写入注册表失败：%s" % e}
+    exists, typ, data = reg_read("HKLM\\%s" % _MIT_KEY, _MIT_VALUE)
+    if not exists or int(data) != target:
+        return {"ok": False, "msg": "回读复核不一致：写了 %s 但读到 %s" % (target, data)}
+    _record_switch_undo("MITIGATION")
+    return {"ok": True, "enabled": bool(enable),
+            "msg": "已%s CPU 软件缓解，需重启生效" % ("开启" if enable else "关闭")}
+
+
+def mitigation_restore():
+    """把 CPU 软件缓解还原为写入前的值（两个值都还原）。"""
+    return _gpu_switch_restore("MITIGATION")
+
+
+def _bcdedit_get_hv():
+    """读 bcdedit 的 hypervisorlaunchtype（off/auto/...）。读不到返回 None。"""
+    if shutil.which("bcdedit") is None:
+        return None
+    rc, out = run(["bcdedit", "/enum", "{current}"], timeout=15)
+    if rc != 0 or not out:
+        return None
+    for line in out.splitlines():
+        if "hypervisorlaunchtype" in line.lower():
+            v = line.split()[-1].strip()
+            return v if v else None
+    return None
+
+
+def vbs_available():
+    """检测 VBS 功能是否可用：bcdedit 能否访问 BCD 存储。
+    返回 (available: bool, reason: str)。bcdedit 缺失或读不到 BCD 时不可用。"""
+    if shutil.which("bcdedit") is None:
+        return False, "找不到 bcdedit.exe（系统启动配置工具缺失）"
+    rc, out = run(["bcdedit", "/enum", "{current}"], timeout=15)
+    if rc != 0:
+        detail = ((out or "").strip().splitlines() or ["未知错误"])[0][:80]
+        return False, "bcdedit 无法访问系统引导配置：%s" % detail
+    return True, ""
+
+
+def vbs_get():
+    """读 VBS（基于虚拟化的安全性）综合状态。
+
+    综合三处：bcdedit hypervisorlaunchtype、EnableVirtualizationBasedSecurity、
+    HVCI(内存完整性) Enabled。enabled=True 在运行 / False 关闭 / None 无法判定。
+    """
+    res = {"ok": True, "hv": None, "vbs": None, "hvci": None,
+           "enabled": None, "available": True, "avail_reason": "", "msg": ""}
+    res["hv"] = _bcdedit_get_hv()
+    # bcdedit 可用性：不可用时 UI 会置灰 VBS 开关并提示原因
+    _avail, _reason = vbs_available()
+    res["available"] = _avail
+    res["avail_reason"] = _reason
+    e, t, d = reg_read("HKLM\\%s" % _VBS_KEY, _VBS_VALUE)
+    res["vbs"] = int(d) if e else None
+    e2, t2, d2 = reg_read("HKLM\\%s" % _HVCI_KEY, _HVCI_VALUE)
+    res["hvci"] = int(d2) if e2 else None
+    hv = (res["hv"] or "").lower()
+    if hv == "off" and res["vbs"] != 1 and res["hvci"] != 1:
+        res["enabled"] = False
+    elif hv not in ("", "off") or res["vbs"] == 1 or res["hvci"] == 1:
+        res["enabled"] = True
+    return res
+
+
+def vbs_set(off):
+    """关闭/开启 VBS。off=True 关闭（性能），False 开启（安全）。
+
+    涉及 bcdedit hypervisorlaunchtype + DeviceGuard 注册表 + HVCI，均需管理员，
+    改后需重启。写前备份（注册表值），bcdedit 原值单独记在备份 JSON 的 extra 字段。
+    """
+    if not is_admin():
+        return {"ok": False, "msg": "需要管理员权限（请以管理员身份重新运行本程序）"}
+    if winreg is None:
+        return {"ok": False, "msg": "当前环境无法访问注册表"}
+    hv_now = _bcdedit_get_hv()
+    if not _gpu_switch_backup("VBS", "HKLM", _VBS_KEY, _VBS_VALUE):
+        return {"ok": False, "msg": "备份原值失败，为安全起见未执行"}
+    # 把 HVCI 和 bcdedit 原值也记进同一份备份
+    allrec = _gpu_switch_load()
+    rec = allrec.get("VBS") or {}
+    e2, t2, d2 = reg_read("HKLM\\%s" % _HVCI_KEY, _HVCI_VALUE)
+    rec["extra"] = {"hvci_existed": bool(e2),
+                    "hvci_raw": _snap_value(d2) if e2 else None,
+                    "hv": hv_now}
+    allrec["VBS"] = rec
+    if not _gpu_switch_save(allrec):
+        return {"ok": False, "msg": "备份原值失败，为安全起见未执行"}
+    # 1) bcdedit —— 硬前提：失败/缺失就中止，绝不只改注册表留一半状态
+    hv_target = "off" if off else ("auto" if not hv_now else hv_now)
+    if not shutil.which("bcdedit"):
+        return {"ok": False, "enabled": not off,
+                "msg": "找不到 bcdedit.exe（系统启动配置工具缺失），已中止，未做任何改动"}
+    rc, o = run(["bcdedit", "/set", "hypervisorlaunchtype", hv_target], timeout=30)
+    if rc != 0:
+        detail = (o or "").strip()[:120] or "无输出"
+        return {"ok": False, "enabled": not off,
+                "msg": "bcdedit 失败：%s。已中止，未改动 VBS 注册表。\n\n"
+                       "这通常是系统引导配置（BCD/EFI 分区）异常导致，本工具无法绕过；"
+                       "常见于迁移/克隆过系统或装过双系统的机器。"
+                       % detail}
+    errs = []
+    # 2) EnableVirtualizationBasedSecurity
+    try:
+        reg_write("HKLM\\%s" % _VBS_KEY, _VBS_VALUE, "REG_DWORD", 0 if off else 1)
+    except OSError as e:
+        errs.append("写 VBS 注册表失败：%s" % e)
+    # 3) HVCI（内存完整性）
+    try:
+        reg_write("HKLM\\%s" % _HVCI_KEY, _HVCI_VALUE, "REG_DWORD", 0 if off else 1)
+    except OSError as e:
+        errs.append("写 HVCI 注册表失败：%s" % e)
+    # 回读复核（注册表部分）
+    e, t, d = reg_read("HKLM\\%s" % _VBS_KEY, _VBS_VALUE)
+    if e and int(d) != (0 if off else 1):
+        errs.append("回读复核不一致：VBS 注册表期望 %s 实际 %s"
+                    % (0 if off else 1, d))
+    ok = not errs
+    msg = "；".join(errs) if errs else ("已%s VBS，需重启生效" % ("关闭" if off else "开启"))
+    return {"ok": ok, "enabled": not off, "msg": msg}
+
+
+def vbs_restore():
+    """把 VBS 还原为写入前的值（含 bcdedit 与 HVCI）。"""
+    allrec = _gpu_switch_load()
+    rec = allrec.get("VBS")
+    if not rec:
+        return {"ok": False, "msg": "没有 VBS 的备份记录，无需还原"}
+    errs = []
+    extra = rec.get("extra") or {}
+    # 1) bcdedit 还原
+    if extra.get("hv") is not None and shutil.which("bcdedit"):
+        rc, o = run(["bcdedit", "/set", "hypervisorlaunchtype",
+                     extra["hv"]], timeout=30)
+        if rc != 0:
+            errs.append("bcdedit 还原失败：%s" % ((o or "").strip()[:120] or "无输出"))
+    # 2) VBS 注册表还原
+    try:
+        if rec.get("existed"):
+            reg_write("HKLM\\%s" % _VBS_KEY, _VBS_VALUE, "REG_DWORD",
+                      int(rec.get("raw")))
+        else:
+            reg_delete("HKLM\\%s" % _VBS_KEY, _VBS_VALUE)
+    except (OSError, ValueError, TypeError) as e:
+        errs.append("VBS 注册表还原失败：%s" % e)
+    # 3) HVCI 还原
+    try:
+        if extra.get("hvci_existed"):
+            reg_write("HKLM\\%s" % _HVCI_KEY, _HVCI_VALUE, "REG_DWORD",
+                      int(extra.get("hvci_raw")))
+        else:
+            reg_delete("HKLM\\%s" % _HVCI_KEY, _HVCI_VALUE)
+    except (OSError, ValueError, TypeError) as e:
+        errs.append("HVCI 还原失败：%s" % e)
+    ok = not errs
+    if ok:
+        allrec.pop("VBS", None)
+        _gpu_switch_save(allrec)
+    return {"ok": ok, "msg": "" if ok else "；".join(errs)}
+
+
+# ---- #11 高性能 GPU 偏好（UserGpuPreferences）----
+_GPU_PREF_KEY = r"Software\Microsoft\DirectX\UserGpuPreferences"
+_GPU_PREF_LABELS = {2: "高性能（独立显卡）", 1: "节能（集成显卡）",
+                    0: "自动（让 Windows 决定）"}
+
+
+def gpu_pref_list():
+    """列出已设 GPU 偏好的 exe。返回 [{exe, pref, label}]。"""
+    out = []
+    for nm, _t, data in _reg_values("HKCU", _GPU_PREF_KEY, cap=500):
+        pref = None
+        if isinstance(data, str):
+            m = re.search(r"GpuPreference=(\d+)", data)
+            if m:
+                pref = int(m.group(1))
+        out.append({"exe": nm, "pref": pref,
+                    "label": _GPU_PREF_LABELS.get(pref, "自定义（%s）" % data)})
+    return out
+
+
+def gpu_pref_set(exe_path, pref):
+    """设某 exe 的 GPU 偏好（2=高性能 1=节能 0=自动）。写前备份、写后回读复核。"""
+    if winreg is None:
+        return {"ok": False, "msg": "当前环境无法访问注册表"}
+    try:
+        pref = int(pref)
+    except (TypeError, ValueError):
+        return {"ok": False, "msg": "偏好值非法"}
+    if pref not in (0, 1, 2):
+        return {"ok": False, "msg": "偏好值必须是 0 / 1 / 2"}
+    if not _gpu_switch_backup("GPUPREF:%s" % exe_path, "HKCU", _GPU_PREF_KEY, exe_path):
+        return {"ok": False, "msg": "备份原值失败，为安全起见未执行"}
+    try:
+        reg_write("HKCU\\%s" % _GPU_PREF_KEY, exe_path, "REG_SZ",
+                  "GpuPreference=%d;" % pref)
+    except OSError as e:
+        return {"ok": False, "msg": "写入注册表失败：%s" % e}
+    exists, typ, data = reg_read("HKCU\\%s" % _GPU_PREF_KEY, exe_path)
+    if not exists or ("GpuPreference=%d;" % pref) not in str(data):
+        return {"ok": False, "msg": "回读复核不一致：读到 %s" % data}
+    return {"ok": True, "pref": pref, "label": _GPU_PREF_LABELS.get(pref, ""),
+            "msg": "已设置 %s → %s" % (exe_path, _GPU_PREF_LABELS.get(pref, ""))}
+
+
+def gpu_pref_remove(exe_path):
+    """移除某 exe 的 GPU 偏好（写前备份、可撤销）。"""
+    if winreg is None:
+        return {"ok": False, "msg": "当前环境无法访问注册表"}
+    if not _gpu_switch_backup("GPUPREF:%s" % exe_path, "HKCU", _GPU_PREF_KEY, exe_path):
+        return {"ok": False, "msg": "备份原值失败，为安全起见未执行"}
+    try:
+        reg_delete("HKCU\\%s" % _GPU_PREF_KEY, exe_path)
+    except OSError as e:
+        return {"ok": False, "msg": "删除失败：%s" % e}
+    return {"ok": True, "msg": "已移除 %s 的 GPU 偏好" % exe_path}
+
+
+def rebar_status():
+    """检测 Resizable BAR（ReBAR / AMD SAM）是否开启。
+
+    NVIDIA 卡用 `nvidia-smi -q` 查 BAR1 内存总量：接近显存大小 = 已开启；
+    只有几十~几百 MiB = 未开启（BIOS 里没开 Above 4G Decoding / Re-Size BAR）。
+    非 NVIDIA 卡或无 nvidia-smi 返回 state=None（无法检测）。
+    """
+    if shutil.which("nvidia-smi") is None:
+        return {"ok": True, "state": None, "bar1_mb": None,
+                "label": "无法检测（未找到 NVIDIA 显卡 / nvidia-smi）"}
+    rc, out = run(["nvidia-smi", "-q"], timeout=20)
+    if rc != 0 or not out:
+        return {"ok": True, "state": None, "bar1_mb": None,
+                "label": "无法检测（nvidia-smi 查询失败）"}
+    bar1 = None
+    lines = out.splitlines()
+    for i, line in enumerate(lines):
+        if "BAR1 Memory Usage" in line:
+            for j in range(i + 1, min(i + 6, len(lines))):
+                if "Total" in lines[j]:
+                    m = re.search(r"(\d+)\s*MiB", lines[j])
+                    if m:
+                        bar1 = int(m.group(1))
+                    break
+            break
+    if bar1 is None:
+        return {"ok": True, "state": None, "bar1_mb": None,
+                "label": "读不到 BAR1 信息（驱动可能过旧）"}
+    enabled = bar1 >= 1024      # BAR1 > 1GB 视为开启
+    return {"ok": True, "state": enabled, "bar1_mb": bar1,
+            "label": ("Resizable BAR 已开启（BAR1 %d MiB）" % bar1 if enabled
+                      else "Resizable BAR 未开启（BAR1 仅 %d MiB，需去 BIOS 开启 "
+                           "Above 4G Decoding + Re-Size BAR Support）" % bar1)}
+
+
+def vrr_status():
+    """检测显示器 VRR（可变刷新率 / FreeSync / G-SYNC）支持。
+
+    用 `dxdiag /t` 导出报告，解析「Variable Refresh Rate Support / 可变刷新率」
+    字段。只读检测，不修改任何设置。
+    """
+    if shutil.which("dxdiag") is None:
+        return {"ok": True, "state": None,
+                "label": "无法检测（找不到 dxdiag）"}
+    tmp = os.path.join(tempfile.gettempdir(), "wtb_dxdiag_%d.txt" % os.getpid())
+    try:
+        rc, _ = run(["dxdiag", "/t", tmp], timeout=40)
+        if rc != 0 or not os.path.isfile(tmp):
+            return {"ok": True, "state": None, "label": "无法检测（dxdiag 导出失败）"}
+        try:
+            txt = open(tmp, "r", encoding="utf-8", errors="replace").read()
+        except OSError:
+            return {"ok": True, "state": None, "label": "无法检测（读报告失败）"}
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+    vrr = None
+    for line in txt.splitlines():
+        if "Variable Refresh Rate Support" in line or "可变刷新率" in line:
+            low = line.lower()
+            if "yes" in low or "已启用" in line or "启用" in line or "是" in line:
+                vrr = True
+            elif "no" in low or "未" in line or "否" in line:
+                vrr = False
+            break
+    if vrr is None:
+        return {"ok": True, "state": None,
+                "label": "报告里未读到 VRR 字段（驱动 / 显示器可能不支持）"}
+    return {"ok": True, "state": vrr,
+            "label": ("显示器 VRR：已支持（FreeSync / G-SYNC 可用）" if vrr
+                      else "显示器 VRR：未支持（可去显示器 OSD / 显卡控制面板开启 "
+                           "FreeSync / G-SYNC）")}
+
+
+# ---- #13 低延迟音频（MMCSS）----
+_MMCSS_KEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile"
+_MMCSS_AUDIO_KEY = _MMCSS_KEY + r"\Tasks\Audio"
+
+
+def mmcss_status():
+    """读 MMCSS 低延迟音频状态（SystemResponsiveness=0 表示已调低延迟）。"""
+    e1, t1, d1 = reg_read("HKLM\\%s" % _MMCSS_KEY, "SystemResponsiveness")
+    e2, t2, d2 = reg_read("HKLM\\%s" % _MMCSS_AUDIO_KEY, "Scheduling Category")
+    sysresp = int(d1) if e1 else None
+    sched = (str(d2) if e2 else None)
+    enabled = (sysresp == 0)
+    return {"ok": True, "sysresp": sysresp, "sched": sched, "enabled": enabled,
+            "label": ("MMCSS 已调低延迟（SystemResponsiveness=0）" if enabled
+                      else "MMCSS 默认（未调低延迟）")}
+
+
+def mmcss_set(enable):
+    """开关 MMCSS 低延迟音频。写 SystemResponsiveness=0 + Tasks 音频高优先级。
+
+    写前备份全部 3 个键值对、写后回读复核。改后需重启音频应用（或注销）生效。
+    """
+    if winreg is None:
+        return {"ok": False, "msg": "当前环境无法访问注册表"}
+    # 多值备份：3 个键值对一起备（含 type，Scheduling Category 是 REG_SZ 不是 DWORD）
+    if not _gpu_switch_backup_multi("MMCSS", [
+            ("HKLM", _MMCSS_KEY, "SystemResponsiveness"),
+            ("HKLM", _MMCSS_KEY, "NetworkThrottlingIndex"),
+            ("HKLM", _MMCSS_AUDIO_KEY, "Scheduling Category")]):
+        return {"ok": False, "msg": "备份原值失败，为安全起见未执行"}
+    try:
+        reg_write("HKLM\\%s" % _MMCSS_KEY, "SystemResponsiveness", "REG_DWORD",
+                  0 if enable else 20)
+        reg_write("HKLM\\%s" % _MMCSS_KEY, "NetworkThrottlingIndex", "REG_DWORD",
+                  0xFFFFFFFF if enable else 10)
+        # Tasks\Audio 优先级：低延迟时用 High
+        reg_write("HKLM\\%s" % _MMCSS_AUDIO_KEY, "Scheduling Category", "REG_SZ",
+                  "High" if enable else "Medium")
+    except OSError as e:
+        return {"ok": False, "msg": "写入注册表失败：%s" % e}
+    exists, typ, data = reg_read("HKLM\\%s" % _MMCSS_KEY, "SystemResponsiveness")
+    if not exists or int(data) != (0 if enable else 20):
+        return {"ok": False, "msg": "回读复核不一致：读到 %s" % data}
+    _record_switch_undo("MMCSS")
+    return {"ok": True, "enabled": bool(enable),
+            "msg": "已%s MMCSS 低延迟音频" % ("开启" if enable else "关闭")}
+
+
+def mmcss_restore():
+    """把 MMCSS 低延迟音频还原为写入前的值（3 个键值对都还原）。"""
+    return _gpu_switch_restore("MMCSS")
+
+
+# ---- 游戏模式（一键预设，编排多个性能开关）----
+_GAME_MODE_STATE = os.path.join(DATA, "game_mode_state.json")
+
+
+def _game_mode_steps():
+    """游戏模式编排的开关清单：(名称, 进入函数, 退出函数)。
+
+    每个开关的 set 会自动备份「进入前」原值、restore 会还原到进入前，
+    所以游戏模式本身不需要再额外快照各值 —— 只需记住「哪些项进入成功了」，
+    退出时只还原那些成功过的项。
+    """
+    return [
+        ("处理器加速模式（激进）", lambda: cpu_boost_set(2, 2), cpu_boost_restore),
+        ("前台时间片（游戏推荐）", lambda: timeslice_set(38), timeslice_restore),
+        ("核心停泊（完全不停泊）", lambda: core_parking_set(100, 100),
+         core_parking_restore),
+        ("禁用 CPU 空闲（C-State）", lambda: cpu_idle_set(True), cpu_idle_restore),
+        ("硬件加速 GPU 调度", lambda: gpu_hags_set(True), gpu_hags_restore),
+        ("MMCSS 低延迟音频", lambda: mmcss_set(True), mmcss_restore),
+        ("保持唤醒（防睡眠）", lambda: sleep_timeout_set(0, 0), sleep_timeout_restore),
+        ("计时器精度（1ms）", lambda: timer_resolution_set(True),
+         lambda: timer_resolution_set(False)),
+    ]
+
+
+def game_mode_status():
+    """读当前是否处于游戏模式。"""
+    if os.path.isfile(_GAME_MODE_STATE):
+        try:
+            with open(_GAME_MODE_STATE, "r", encoding="utf-8") as f:
+                st = json.load(f)
+            return {"active": True, "since": st.get("since"),
+                    "results": st.get("results") or []}
+        except (OSError, ValueError):
+            pass
+    return {"active": False, "since": None, "results": []}
+
+
+def game_mode_enter(selected=None):
+    """一键进入游戏模式：应用一组高性能设置。逐项执行，失败不阻断其余项。
+
+    selected 是要执行的项名列表（对应 _game_mode_steps 的 name），None = 全部。
+    """
+    if game_mode_status().get("active"):
+        return {"ok": False, "active": True,
+                "msg": "已在游戏模式中，请先退出再重新进入"}
+    steps = _game_mode_steps()
+    if selected is not None:
+        sel = set(selected)
+        steps = [s for s in steps if s[0] in sel]
+    if not steps:
+        return {"ok": False, "active": False,
+                "msg": "没有勾选任何项，未执行"}
+    results = []
+    for name, enter_fn, _exit_fn in steps:
+        try:
+            r = enter_fn() or {}
+            results.append({"name": name, "ok": bool(r.get("ok")),
+                            "msg": r.get("msg") or ""})
+        except Exception as e:
+            results.append({"name": name, "ok": False, "msg": str(e)})
+    st = {"since": time.strftime("%Y-%m-%d %H:%M:%S"), "results": results}
+    try:
+        os.makedirs(DATA, exist_ok=True)
+        with open(_GAME_MODE_STATE, "w", encoding="utf-8") as f:
+            json.dump(st, f, ensure_ascii=False)
+    except OSError:
+        pass                        # 状态保存失败不阻断（各开关已生效）
+    ok_cnt = sum(1 for r in results if r["ok"])
+    if ok_cnt == len(results):
+        msg = "已进入游戏模式（全部 %d 项生效）" % len(results)
+    else:
+        msg = "游戏模式部分生效（%d/%d 项，失败项见结果）" % (ok_cnt, len(results))
+    return {"ok": ok_cnt == len(results), "active": True, "results": results,
+            "msg": msg}
+
+
+def game_mode_exit():
+    """一键退出游戏模式：只还原「进入时成功」的开关到进入前的值。"""
+    st = game_mode_status()
+    if not st.get("active"):
+        return {"ok": False, "active": False, "msg": "当前不在游戏模式中"}
+    entered = {r.get("name"): bool(r.get("ok")) for r in (st.get("results") or [])}
+    results = []
+    for name, _enter_fn, exit_fn in _game_mode_steps():
+        if not entered.get(name):
+            continue                # 进入时失败的项，退出时跳过（它本就没被改）
+        try:
+            r = exit_fn() or {}
+            results.append({"name": name, "ok": bool(r.get("ok")),
+                            "msg": r.get("msg") or ""})
+        except Exception as e:
+            results.append({"name": name, "ok": False, "msg": str(e)})
+    ok_cnt = sum(1 for r in results if r["ok"])
+    if ok_cnt == len(results):
+        try:
+            os.remove(_GAME_MODE_STATE)
+        except OSError:
+            pass
+    else:
+        # 部分还原失败：保留状态文件，只留「进入成功但本次还原失败」的项，
+        # 下次退出时只重试这些，避免重复还原已成功的项。
+        failed = {r["name"] for r in results if not r["ok"]}
+        remain = [r for r in (st.get("results") or [])
+                  if r.get("name") in failed and r.get("ok")]
+        try:
+            os.makedirs(DATA, exist_ok=True)
+            with open(_GAME_MODE_STATE, "w", encoding="utf-8") as f:
+                json.dump({"since": st.get("since"), "results": remain},
+                          f, ensure_ascii=False)
+        except OSError:
+            pass
+    if ok_cnt == len(results):
+        msg = "已退出游戏模式（全部 %d 项还原）" % len(results)
+    else:
+        msg = "退出游戏模式（%d/%d 项还原，失败项见结果）" % (ok_cnt, len(results))
+    return {"ok": ok_cnt == len(results), "active": False, "results": results,
+            "msg": msg}
+
+
+# ---- 网络 QoS（Nagle 禁用 + QoS 保留带宽释放）----
+_TCPIP_INTERFACES = r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces"
+_PSCHED_KEY = r"SOFTWARE\Policies\Microsoft\Windows\Psched"
+_PSCHED_VALUE = "NonBestEffortLimit"       # 0=释放全部带宽（不留 20% 给 QoS）
+_QOS_NAGLE_STATE = os.path.join(DATA, "qos_nagle_backup.json")
+
+
+def _active_iface_guids():
+    """枚举活动网卡 GUID：Interfaces 下带非回环 IPv4 地址的子键。"""
+    if winreg is None:
+        return []
+    guids = []
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _TCPIP_INTERFACES,
+                            0, winreg.KEY_READ) as k:
+            i = 0
+            while True:
+                try:
+                    guid = winreg.EnumKey(k, i)
+                except OSError:
+                    break
+                i += 1
+                ips = []
+                try:
+                    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                                        "%s\\%s" % (_TCPIP_INTERFACES, guid),
+                                        0, winreg.KEY_READ) as ik:
+                        for vname in ("IPAddress", "DhcpIPAddress"):
+                            try:
+                                val, _ = winreg.QueryValueEx(ik, vname)
+                            except OSError:
+                                continue
+                            if isinstance(val, (list, tuple)):
+                                ips += [str(x) for x in val]
+                            elif val:
+                                ips.append(str(val))
+                except OSError:
+                    continue
+                if any(x and x != "0.0.0.0" and not x.startswith("127.")
+                       for x in ips):
+                    guids.append(guid)
+    except OSError:
+        pass
+    return guids
+
+
+def qos_nagle_get():
+    """读 Nagle 禁用状态。True=已禁用（所有活动网卡 TcpAckFrequency=1 且 TCPNoDelay=1）。"""
+    guids = _active_iface_guids()
+    if not guids:
+        return {"ok": True, "state": None, "label": "未找到活动网卡"}
+    for guid in guids:
+        base = "HKLM\\%s\\%s" % (_TCPIP_INTERFACES, guid)
+        e1, _t1, d1 = reg_read(base, "TcpAckFrequency")
+        e2, _t2, d2 = reg_read(base, "TCPNoDelay")
+        if not (e1 and e2 and int(d1) == 1 and int(d2) == 1):
+            return {"ok": True, "state": False, "label": "默认（Nagle 算法开启）"}
+    return {"ok": True, "state": True, "label": "已禁用 Nagle（低延迟）"}
+
+
+def qos_nagle_set(on):
+    """禁用/恢复 Nagle 算法。on=True 对每个活动网卡写 TcpAckFrequency=1 + TCPNoDelay=1；
+    on=False 删掉这两个值（恢复系统默认）。多网卡多值，独立备份。"""
+    if winreg is None:
+        return {"ok": False, "msg": "当前环境无法访问注册表"}
+    guids = _active_iface_guids()
+    if not guids:
+        return {"ok": False, "msg": "未找到活动网卡，无法设置"}
+    backup = {}
+    for guid in guids:
+        base = "HKLM\\%s\\%s" % (_TCPIP_INTERFACES, guid)
+        for v in ("TcpAckFrequency", "TCPNoDelay"):
+            exists, typ, data = reg_read(base, v)
+            backup["%s|%s" % (guid, v)] = {
+                "guid": guid, "value": v,
+                "existed": bool(exists),
+                "type": typ if exists else None,
+                "raw": _snap_value(data) if exists else None}
+    try:
+        os.makedirs(DATA, exist_ok=True)
+        with open(_QOS_NAGLE_STATE, "w", encoding="utf-8") as f:
+            json.dump(backup, f, ensure_ascii=False)
+    except OSError as e:
+        return {"ok": False, "msg": "备份原值失败：%s" % e}
+    errs = []
+    for guid in guids:
+        base = "HKLM\\%s\\%s" % (_TCPIP_INTERFACES, guid)
+        try:
+            if on:
+                reg_write(base, "TcpAckFrequency", "REG_DWORD", 1)
+                reg_write(base, "TCPNoDelay", "REG_DWORD", 1)
+            else:
+                reg_delete(base, "TcpAckFrequency")
+                reg_delete(base, "TCPNoDelay")
+        except OSError as e:
+            errs.append("%s：%s" % (guid, e))
+    after = qos_nagle_get()
+    if on and after.get("state") is not True:
+        errs.append("回读复核未通过（期望已禁用 Nagle）")
+    if not on and after.get("state") is not False:
+        errs.append("回读复核未通过（期望已恢复默认）")
+    ok = not errs
+    return {"ok": ok, "state": after.get("state"),
+            "msg": "" if ok else "；".join(errs)}
+
+
+def qos_nagle_restore():
+    """还原 Nagle 到写入前的值（读 qos_nagle_backup.json）。"""
+    if not os.path.isfile(_QOS_NAGLE_STATE):
+        return {"ok": False, "msg": "没有 Nagle 备份记录（可能从未修改过）。"}
+    try:
+        with open(_QOS_NAGLE_STATE, "r", encoding="utf-8") as f:
+            backup = json.load(f)
+    except (OSError, ValueError) as e:
+        return {"ok": False, "msg": "读取备份失败：%s" % e}
+    errs = []
+    for rec in backup.values():
+        guid, value = rec.get("guid"), rec.get("value")
+        base = "HKLM\\%s\\%s" % (_TCPIP_INTERFACES, guid)
+        try:
+            if rec.get("existed"):
+                reg_write(base, value, rec.get("type") or "REG_DWORD",
+                          _snap_value(rec.get("raw")))
+            else:
+                reg_delete(base, value)
+        except (OSError, ValueError, TypeError) as e:
+            errs.append("%s\\%s：%s" % (guid, value, e))
+    ok = not errs
+    if ok:
+        try:
+            os.remove(_QOS_NAGLE_STATE)
+        except OSError:
+            pass
+    return {"ok": ok, "msg": "" if ok else "；".join(errs)}
+
+
+def qos_bandwidth_get():
+    """读 QoS 保留带宽状态。True=已释放（NonBestEffortLimit=0），False=默认。"""
+    exists, _t, data = reg_read("HKLM\\%s" % _PSCHED_KEY, _PSCHED_VALUE)
+    if exists and int(data) == 0:
+        return {"ok": True, "state": True, "label": "已释放 QoS 保留带宽"}
+    return {"ok": True, "state": False, "label": "默认（保留 20% 带宽给 QoS）"}
+
+
+def qos_bandwidth_set(release):
+    """释放/恢复 QoS 保留带宽。release=True 写 NonBestEffortLimit=0；False 删键恢复默认。"""
+    if winreg is None:
+        return {"ok": False, "msg": "当前环境无法访问注册表"}
+    if not _gpu_switch_backup("QOS_PSCHED", "HKLM", _PSCHED_KEY, _PSCHED_VALUE):
+        return {"ok": False, "msg": "备份原值失败，为安全起见未执行"}
+    try:
+        if release:
+            reg_write("HKLM\\%s" % _PSCHED_KEY, _PSCHED_VALUE, "REG_DWORD", 0)
+        else:
+            reg_delete("HKLM\\%s" % _PSCHED_KEY, _PSCHED_VALUE)
+    except OSError as e:
+        return {"ok": False, "msg": "写入失败：%s" % e}
+    exists, _t, data = reg_read("HKLM\\%s" % _PSCHED_KEY, _PSCHED_VALUE)
+    if release and (not exists or int(data) != 0):
+        return {"ok": False, "msg": "回读复核不一致：读到 %s" % data}
+    if not release and exists:
+        return {"ok": False, "msg": "回读复核不一致：键仍存在"}
+    return {"ok": True, "state": release,
+            "msg": "已%s QoS 保留带宽" % ("释放" if release else "恢复默认")}
+
+
+def qos_bandwidth_restore():
+    """把 QoS 保留带宽还原为写入前的值。"""
+    return _gpu_switch_restore("QOS_PSCHED")
+
+
+# ---- TCP 自动调优（netsh autotuninglevel）----
+_TCP_AUTOTUNING_STATE = os.path.join(DATA, "tcp_autotuning_backup.json")
+_TCP_AUTOTUNING_LABELS = {
+    "normal": "默认（自动调优开）",
+    "disabled": "已禁用（低延迟，可能降低下载速度）",
+    "restricted": "受限（折中）",
+    "highlyrestricted": "高度受限",
+    "experimental": "实验性",
+}
+
+
+def tcp_autotuning_get():
+    """读 TCP 接收窗口自动调优级别（netsh int tcp show global）。"""
+    rc, out = run(["netsh", "int", "tcp", "show", "global"], timeout=15)
+    if rc != 0 or not out:
+        return {"ok": False, "level": None, "label": "无法读取（netsh 失败）"}
+    for line in (out or "").splitlines():
+        if "自动调节级别" in line or "Auto-Tuning Level" in line:
+            v = line.split(":")[-1].strip().lower()
+            return {"ok": True, "level": v,
+                    "label": _TCP_AUTOTUNING_LABELS.get(v, v)}
+    return {"ok": False, "level": None, "label": "未读到自动调节级别"}
+
+
+def tcp_autotuning_set(level):
+    """设置 TCP 自动调优级别（normal/disabled/restricted）。写前备份、写后回读复核。"""
+    level = (level or "").lower()
+    if level not in _TCP_AUTOTUNING_LABELS:
+        return {"ok": False, "msg": "未知的调优级别：%s" % level}
+    before = tcp_autotuning_get()
+    try:
+        os.makedirs(DATA, exist_ok=True)
+        with open(_TCP_AUTOTUNING_STATE, "w", encoding="utf-8") as f:
+            json.dump({"level": before.get("level"), "ts": time.time()},
+                      f, ensure_ascii=False)
+    except OSError as e:
+        return {"ok": False, "msg": "备份原值失败：%s" % e}
+    rc, out = run(["netsh", "int", "tcp", "set", "global",
+                   "autotuninglevel=%s" % level], timeout=15)
+    if rc != 0:
+        return {"ok": False, "msg": "设置失败：%s" % ((out or "").strip()[:120] or "无输出")}
+    after = tcp_autotuning_get()
+    if after.get("level") != level:
+        return {"ok": False, "msg": "回读复核不一致：期望 %s 实际 %s"
+                % (level, after.get("level"))}
+    try:
+        from services.history import record_undo
+        record_undo("TCP 自动调优", "netsh", {"kind": "tcp_autotuning"},
+                    source="网络设置", detail="还原到本次修改前的值")
+    except Exception:
+        pass
+    return {"ok": True, "level": level, "label": _TCP_AUTOTUNING_LABELS.get(level, level),
+            "msg": "已设为 %s" % _TCP_AUTOTUNING_LABELS.get(level, level)}
+
+
+def tcp_autotuning_restore():
+    """把 TCP 自动调优还原为写入前的值。"""
+    if not os.path.isfile(_TCP_AUTOTUNING_STATE):
+        return {"ok": False, "msg": "没有 TCP 自动调优备份记录（可能从未修改过）。"}
+    try:
+        with open(_TCP_AUTOTUNING_STATE, "r", encoding="utf-8") as f:
+            rec = json.load(f)
+        old = rec.get("level")
+    except (OSError, ValueError) as e:
+        return {"ok": False, "msg": "读取备份失败：%s" % e}
+    if not old or old not in _TCP_AUTOTUNING_LABELS:
+        return {"ok": False, "msg": "备份记录无有效原值"}
+    rc, out = run(["netsh", "int", "tcp", "set", "global",
+                   "autotuninglevel=%s" % old], timeout=15)
+    if rc != 0:
+        return {"ok": False, "msg": "还原失败：%s" % ((out or "").strip()[:120] or "无输出")}
+    try:
+        os.remove(_TCP_AUTOTUNING_STATE)
+    except OSError:
+        pass
+    return {"ok": True, "level": old, "msg": "已还原为 %s"
+            % _TCP_AUTOTUNING_LABELS.get(old, old)}
+
+
+# ---- 一键切换 DNS（netsh interface ip set dns）----
+_DNS_STATE = os.path.join(DATA, "dns_backup.json")
+_DNS_PRESETS = [
+    ("cloudflare", "Cloudflare", "1.1.1.1", "1.0.0.1"),
+    ("google", "Google", "8.8.8.8", "8.8.4.4"),
+    ("ali", "阿里", "223.5.5.5", "223.6.6.6"),
+    ("dnspod", "腾讯 DNSPod", "119.29.29.29", "119.28.28.28"),
+]
+_VIRTUAL_NIC_HINTS = ("radmin", "vmware", "virtualbox", "loopback", "vpn",
+                     "hyper-v", "vethernet", "tap", "tunnel", "virtual")
+
+
+def dns_adapters():
+    """枚举「已连接」的物理网卡接口名（排除 VPN/虚拟机等虚拟网卡）。"""
+    rc, out = run(["netsh", "interface", "show", "interface"], timeout=15)
+    if rc != 0 or not out:
+        return []
+    adapters = []
+    for line in (out or "").splitlines():
+        if "已连接" not in line:
+            continue
+        if "接口名称" in line or "----" in line:
+            continue
+        m = re.search(r"已启用\s+已连接\s+\S+\s+(.+)$", line)
+        if not m:
+            continue
+        name = m.group(1).strip()
+        if not name:
+            continue
+        low = name.lower()
+        if any(h in low for h in _VIRTUAL_NIC_HINTS):
+            continue
+        adapters.append(name)
+    return adapters
+
+
+def dns_get(adapter):
+    """读某网卡当前 DNS。返回 {ok, dhcp, dns}，dhcp=True=自动获取。"""
+    rc, out = run(["netsh", "interface", "ip", "show", "dnsservers", adapter],
+                  timeout=15)
+    if rc != 0 or not out:
+        return {"ok": False, "dhcp": None, "dns": [], "label": "无法读取"}
+    dhcp = None
+    dns = []
+    for line in out.splitlines():
+        if "DNS 服务器" not in line and "dnsservers" not in line.lower():
+            continue
+        if ":" not in line:
+            continue
+        val = line.split(":", 1)[-1].strip()
+        if val:
+            dns.append(val)
+        if "DHCP" in line:
+            dhcp = True
+        elif "静态" in line or "statically" in line.lower():
+            dhcp = False
+    label = ("自动获取（%s）" % dns[0]) if (dhcp and dns) else \
+            ("手动（%s）" % ", ".join(dns)) if dns else "未读到 DNS"
+    return {"ok": True, "dhcp": dhcp, "dns": dns, "label": label}
+
+
+def _dns_backup_load():
+    if os.path.isfile(_DNS_STATE):
+        try:
+            with open(_DNS_STATE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            pass
+    return {}
+
+
+def _dns_backup_save(rec):
+    try:
+        os.makedirs(DATA, exist_ok=True)
+        with open(_DNS_STATE, "w", encoding="utf-8") as f:
+            json.dump(rec, f, ensure_ascii=False)
+        return True
+    except OSError:
+        return False
+
+
+def dns_set(adapter, preset_key):
+    """把某网卡 DNS 设为预设（Cloudflare/Google/阿里/DNSPod）。写前备份、回读复核。"""
+    preset = next((p for p in _DNS_PRESETS if p[0] == preset_key), None)
+    if preset is None:
+        return {"ok": False, "msg": "未知的 DNS 预设：%s" % preset_key}
+    _, pname, dns1, dns2 = preset
+    before = dns_get(adapter)
+    if not before.get("ok"):
+        return {"ok": False, "msg": "读取当前 DNS 失败，无法备份"}
+    rec = _dns_backup_load()
+    rec[adapter] = {"dhcp": before.get("dhcp"), "dns": before.get("dns")}
+    if not _dns_backup_save(rec):
+        return {"ok": False, "msg": "备份原值失败，为安全起见未执行"}
+    rc, out = run(["netsh", "interface", "ip", "set", "dns", adapter,
+                   "static", dns1], timeout=20)
+    if rc != 0:
+        return {"ok": False, "msg": "设置失败：%s"
+                % ((out or "").strip()[:120] or "无输出")}
+    # 第二个 DNS（index=2 失败不致命，主 DNS 已生效）
+    run(["netsh", "interface", "ip", "add", "dns", adapter, dns2, "index=2"],
+        timeout=20)
+    run(["ipconfig", "/flushdns"], timeout=20)     # 切 DNS 后清缓存立即生效
+    after = dns_get(adapter)
+    if dns1 not in after.get("dns", []):
+        return {"ok": False, "msg": "回读复核不一致：期望 %s 实际 %s"
+                % (dns1, after.get("dns"))}
+    try:
+        from services.history import record_undo
+        record_undo("DNS（%s）" % adapter, "netsh", {"kind": "dns", "adapter": adapter},
+                    source="网络设置", detail="还原到本次修改前的值")
+    except Exception:
+        pass
+    return {"ok": True, "dns": after.get("dns"), "label": pname,
+            "msg": "已切换到 %s（%s / %s）" % (pname, dns1, dns2)}
+
+
+def dns_restore(adapter):
+    """把某网卡 DNS 还原为切换前的值（自动获取或原静态 DNS）。"""
+    rec = _dns_backup_load().get(adapter)
+    if not rec:
+        return {"ok": False, "msg": "没有该网卡的 DNS 备份记录（可能从未修改过）。"}
+    errs = []
+    if rec.get("dhcp"):
+        rc, out = run(["netsh", "interface", "ip", "set", "dns", adapter,
+                       "dhcp"], timeout=20)
+        if rc != 0:
+            errs.append("还原为自动获取失败：%s" % ((out or "").strip()[:120] or "无输出"))
+    else:
+        dns_list = rec.get("dns") or []
+        if not dns_list:
+            errs.append("备份里没有可还原的静态 DNS")
+        else:
+            rc, out = run(["netsh", "interface", "ip", "set", "dns", adapter,
+                           "static", dns_list[0]], timeout=20)
+            if rc != 0:
+                errs.append("还原 DNS 失败：%s" % ((out or "").strip()[:120] or "无输出"))
+            for i, d in enumerate(dns_list[1:], start=2):
+                run(["netsh", "interface", "ip", "add", "dns", adapter, d,
+                     "index=%d" % i], timeout=20)
+    run(["ipconfig", "/flushdns"], timeout=20)
+    if not errs:
+        allrec = _dns_backup_load()
+        allrec.pop(adapter, None)
+        _dns_backup_save(allrec)
+    return {"ok": not errs, "msg": "" if not errs else "；".join(errs)}
+
+
+def memory_clear(command):
+    """清理系统内存列表（NtSetSystemInformation）。返回前后可用内存与净释放。
+
+    执行前后各读一次 GlobalMemoryStatusEx，算出「释放 X MB」。非管理员直接拒绝。
+    """
+    res = {"ok": False, "command": command, "status": None,
+           "before_mb": None, "after_mb": None, "freed_mb": None, "msg": ""}
+    if not is_admin():
+        res["msg"] = "需要管理员权限（请以管理员身份重新运行本程序）"
+        return res
+    try:
+        cmd_int = int(command)
+    except (TypeError, ValueError):
+        cmd_int = -1
+    label = MEMORY_LIST_COMMANDS.get(cmd_int, "未知命令")
+    try:
+        before = mem_status()
+        res["before_mb"] = int(before.ullAvailPhys // (1024 * 1024))
+    except Exception:
+        res["before_mb"] = None
+    status = clear_memory_list(command)
+    res["status"] = status
+    try:
+        after = mem_status()
+        res["after_mb"] = int(after.ullAvailPhys // (1024 * 1024))
+    except Exception:
+        res["after_mb"] = None
+    if res["before_mb"] is not None and res["after_mb"] is not None:
+        res["freed_mb"] = res["after_mb"] - res["before_mb"]
+    if status is None or status < 0:
+        res["msg"] = "调用 NtSetSystemInformation 失败（无法发起调用）"
+        return res
+    if status == _STATUS_PRIVILEGE_NOT_HELD:
+        res["msg"] = "权限不足：未能启用 SeProfileSingleProcessPrivilege"
+        return res
+    if status >= 0x80000000:
+        res["msg"] = "NtSetSystemInformation 返回 NTSTATUS 0x%08X" % status
+        return res
+    res["ok"] = True
+    res["msg"] = "已执行 %s" % label
+    return res
+
+
+def file_cache_set(min_mb, max_mb):
+    """调整系统文件缓存（NTFS 缓存池）工作集大小。非管理员直接拒绝。
+
+    min_mb/max_mb 为工作集大小（MB）。返回 {ok, status, msg}。
+    """
+    res = {"ok": False, "status": None, "min_mb": min_mb, "max_mb": max_mb,
+           "msg": ""}
+    if not is_admin():
+        res["msg"] = "需要管理员权限（请以管理员身份重新运行本程序）"
+        return res
+    try:
+        min_b = int(min_mb) * 1024 * 1024
+        max_b = int(max_mb) * 1024 * 1024
+    except (TypeError, ValueError):
+        res["msg"] = "缓存大小非法"
+        return res
+    status = set_file_cache(min_b, max_b)
+    res["status"] = status
+    if status is None or status < 0:
+        res["msg"] = "调用 NtSetSystemInformation 失败（无法发起调用）"
+        return res
+    if status == _STATUS_PRIVILEGE_NOT_HELD:
+        res["msg"] = "权限不足：未能启用 SeIncreaseQuotaPrivilege"
+        return res
+    if status >= 0x80000000:
+        res["msg"] = "NtSetSystemInformation 返回 NTSTATUS 0x%08X" % status
+        return res
+    res["ok"] = True
+    res["msg"] = "已设置系统文件缓存：最小 %s MB / 最大 %s MB" % (min_mb, max_mb)
+    return res
+
+
+def timer_resolution_get():
+    """门面：查询系统计时器当前分辨率（毫秒）。"""
+    return query_timer_resolution()
+
+
+def timer_resolution_set(enable):
+    """门面：提升 / 恢复系统计时器分辨率（幂等，退出时由服务端 atexit 兜底）。"""
+    return set_timer_resolution(enable)
 
 
 def _perf_script():
@@ -11731,221 +10372,21 @@ def _perf_script():
     )
 
 
-# ==========================================================================
-# 实时性能计数器（PDH）——「读系统资源管理器」那条路
-#
-# 之前读磁盘/网络实时速率走 PowerShell 起进程，一次往返 1.5s 以上，
-# 既慢又不可能做 1s 级刷新；而 WMI 的 PerfFormattedData 缓存约 1s，
-# 请求比它快就会拿到重复样本。
-#
-# 这里改用 Windows 自带的 PDH（Performance Data Helper）API —— 也就是
-# 任务管理器 / 资源监视器底层用的同一套计数器：
-#   \PhysicalDisk(*)\Disk Read Bytes/sec、Disk Write Bytes/sec、% Disk Time
-#   \Network Interface(*)\Bytes Received/sec、Bytes Sent/sec
-# 特点：
-#   * 纯 ctypes 调用，单次采样 <1ms，无进程启动开销 -> 可以做到真正的 1s 实时；
-#   * 速率由系统自己维护（两次 collect 之间自动平均），不用我们自己算差值；
-#   * 不需要管理员权限（性能计数器默认对 Users 组可读）。
-#
-# 关键坑（已踩）：PDH_FMT_COUNTERVALUE 里 CStatus 后面有 4 字节填充，
-# doubleValue 的偏移是 8 而不是 4；写成 c_double 直接接在 DWORD 后面会
-# 读到填充区，结果恒为 0。
-# ==========================================================================
-class PDH_FMT_COUNTERVALUE(ctypes.Structure):
-    _fields_ = [("CStatus", wt.DWORD),
-                ("_pad", wt.DWORD),
-                ("doubleValue", ctypes.c_double)]
 
 
-_PDH_FMT_DOUBLE = 0x00000200
-_PDH_FMT_NOCAP100 = 0x00008000
-_PDH_MORE_DATA = 0x800007D2
-
-_pdh = None
-try:
-    _pdh = ctypes.WinDLL("pdh", use_last_error=True)
-    _pdh.PdhOpenQueryW.restype = wt.LONG
-    _pdh.PdhOpenQueryW.argtypes = [wt.LPCWSTR, ctypes.c_void_p,
-                                   ctypes.POINTER(ctypes.c_void_p)]
-    _pdh.PdhAddEnglishCounterW.restype = wt.LONG
-    _pdh.PdhAddEnglishCounterW.argtypes = [ctypes.c_void_p, wt.LPCWSTR,
-                                           ctypes.c_void_p,
-                                           ctypes.POINTER(ctypes.c_void_p)]
-    _pdh.PdhCollectQueryData.restype = wt.LONG
-    _pdh.PdhCollectQueryData.argtypes = [ctypes.c_void_p]
-    _pdh.PdhGetFormattedCounterValue.restype = wt.LONG
-    _pdh.PdhGetFormattedCounterValue.argtypes = [
-        ctypes.c_void_p, wt.DWORD, ctypes.POINTER(wt.DWORD),
-        ctypes.POINTER(PDH_FMT_COUNTERVALUE)]
-    _pdh.PdhCloseQuery.restype = wt.LONG
-    _pdh.PdhCloseQuery.argtypes = [ctypes.c_void_p]
-except Exception:
-    _pdh = None
 
 
-class _PdhQuery:
-    """一组性能计数器的常驻查询句柄。
-
-    PdhCollectQueryData 连续调用即可拿到「自上次调用以来」的平均速率，
-    所以常驻一个 query、每秒 collect 一次就够，无需重建。
-    """
-
-    def __init__(self, paths):
-        self.paths = list(paths)
-        self.q = None
-        self.handles = []       # [(path, handle)]
-        self.ready = False
-
-    def open(self):
-        if _pdh is None:
-            return False
-        try:
-            q = ctypes.c_void_p()
-            if _pdh.PdhOpenQueryW(None, None, ctypes.byref(q)) != 0:
-                return False
-            self.q = q
-            hs = []
-            for p in self.paths:
-                h = ctypes.c_void_p()
-                if _pdh.PdhAddEnglishCounterW(q, p, None, ctypes.byref(h)) == 0:
-                    hs.append((p, h))
-            self.handles = hs
-            # 首个样本无效（无基线），先 collect 一次预热
-            _pdh.PdhCollectQueryData(q)
-            return len(hs) > 0
-        except Exception:
-            self.close()
-            return False
-
-    def collect_and_read(self):
-        """collect 一次并返回 {path: value}（无效项为 None）。"""
-        if _pdh is None or self.q is None:
-            return {}
-        try:
-            _pdh.PdhCollectQueryData(self.q)
-            out = {}
-            for p, h in self.handles:
-                typ = wt.DWORD(0)
-                cv = PDH_FMT_COUNTERVALUE()
-                rc = _pdh.PdhGetFormattedCounterValue(
-                    h, _PDH_FMT_DOUBLE, ctypes.byref(typ), ctypes.byref(cv))
-                # CStatus: 0 = VALID_DATA, 1 = NEW_DATA，其余视为无效
-                out[p] = cv.doubleValue if (rc == 0 and cv.CStatus <= 1) else None
-            return out
-        except Exception:
-            return {}
-
-    def close(self):
-        try:
-            if _pdh is not None and self.q is not None:
-                _pdh.PdhCloseQuery(self.q)
-        except Exception:
-            pass
-        self.q = None
-        self.handles = []
 
 
-def pdh_instances(obj):
-    """用 PowerShell 枚举性能对象实例名（PDH 的 EnumObjectItems 在本机返回空，
-    而 Get-Counter -ListSet 稳定可靠；只在启动时调一次，不影响实时性）。
-
-    返回 [(实例名, 计数路径前缀)]，例如 [('0 C: D:', '\\PhysicalDisk(0 C: D:)')]。
-    """
-    script = (
-        "try{(Get-Counter -ListSet '%s' -ErrorAction Stop).PathsWithInstances"
-        "|ForEach-Object{'I|'+$_}}catch{}" % obj)
-    rc, out = ps(script, timeout=20)
-    seen = []
-    for line in (out or "").splitlines():
-        line = line.strip()
-        if not line.startswith("I|"):
-            continue
-        path = line[2:]
-        # \PhysicalDisk(0 C: D:)\Disk Read Bytes/sec -> 取括号里的实例名
-        if "(" not in path or ")" not in path:
-            continue
-        inst = path[path.index("(") + 1:path.index(")")]
-        if inst not in seen:
-            seen.append(inst)
-    return seen
 
 
-# 磁盘/网络的主路径缓存
-_perf_conn = {"t": 0.0, "disk_q": None, "net_q": None,
-              "disk_inst": [], "net_inst": [], "units": {}}
-_PERF_CONN_TTL = 120.0
-_perf_conn_lock = threading.Lock()
 
 
-def _perf_conn_get():
-    """惰性建立 PDH 查询（含实例名发现），120 秒后重建以适应网卡插拔。"""
-    now = time.time()
-    with _perf_conn_lock:
-        need = (now - _perf_conn["t"] > _PERF_CONN_TTL or
-                _perf_conn["disk_q"] is None)
-        if not need:
-            return _perf_conn
-        # 拆掉旧的
-        for k in ("disk_q", "net_q"):
-            if _perf_conn.get(k):
-                _perf_conn[k].close()
-        disk_inst = pdh_instances("PhysicalDisk")
-        net_inst = pdh_instances("Network Interface")
-        # _Total 放最前，用于聚合值
-        disk_inst = ["_Total"] + [i for i in disk_inst if i != "_Total"]
-
-        dq_paths = []
-        for inst in disk_inst:
-            base = "\\PhysicalDisk(%s)" % inst
-            dq_paths += [base + "\\Disk Read Bytes/sec",
-                         base + "\\Disk Write Bytes/sec",
-                         base + "\\% Disk Time",
-                         base + "\\% Idle Time"]
-        dq = _PdhQuery(dq_paths)
-        dq.open()
-
-        nq_paths = []
-        for inst in net_inst:
-            base = "\\Network Interface(%s)" % inst
-            nq_paths += [base + "\\Bytes Received/sec",
-                         base + "\\Bytes Sent/sec",
-                         base + "\\Current Bandwidth"]
-        nq = _PdhQuery(nq_paths)
-        nq.open() if nq_paths else None
-
-        _perf_conn.update(t=now, disk_q=dq if dq.handles else None,
-                          net_q=nq if nq.handles else None,
-                          disk_inst=disk_inst, net_inst=net_inst)
-        return _perf_conn
 
 
-# --------------------------------------------------------------------------
-# 网络实时速率：常驻后台采样
-# --------------------------------------------------------------------------
-_net_lock = threading.Lock()
-_net_state = {
-    "t": 0.0,          # 上次采样时间戳（time.monotonic）
-    "last_read": 0.0,  # 上次有人调用 net_info() 的时间（空闲降频用）
-    "spans": {},       # 实例名 -> {"rx": Mbps, "tx": Mbps, "bw": 协商带宽bps}
-    "err": None,
-    "stop": False,
-    "thread": None,
-    "warming": False,  # 首轮建立 PDH 查询中（此时尚无样本，属正常）
-}
 
 
-# --------------------------------------------------------------------------
-# 监测暂停开关
-#
-# 窗口被最小化 / 收进系统托盘时，UI 侧所有 1 秒轮询都会被 page_active() 拦掉，
-# 这两个常驻采样线程也就再没人来取数 —— 与其「降频空转」，不如直接停：由 UI 在
-# 窗口状态变化时置位、恢复窗口时清零。暂停期间不 collect PDH、不喂 nvidia-smi、
-# 不读热区，整机彻底安静。
-#
-# 「核心调度」这类功能都是即写即生效的注册表 / 电源计划写入（进程亲和性、
-# 内存·IO 优先级、电源计划切换…），不依赖后台线程，所以停掉采样不影响它们。
-# --------------------------------------------------------------------------
-_MON_PAUSED = threading.Event()
+
 
 
 def set_monitor_paused(on):
@@ -11961,379 +10402,112 @@ def monitors_paused():
     return _MON_PAUSED.is_set()
 
 
-def _net_loop():
-    """常驻线程：每秒 collect 一次 PDH 网络计数器。
-
-    PDH 的 Bytes Received/sec 已经是「自上次 collect 以来的平均速率」，
-    所以只要保持稳定的 collect 节奏就得到连续真实的曲线。
-
-    首次迭代要建立 PDH 查询（含 PowerShell 实例枚举，约 5~8s），
-    这段耗时发生在后台线程里，不阻塞任何 HTTP 请求。
-
-    窗口被最小化 / 收进托盘时整个循环停下（见 _MON_PAUSED）：不 collect、
-    不查网卡；恢复后先丢掉一帧重建基线再继续。
-    """
-    prev = 0.0
-    first = True
-    skip = 0                 # >0：这一帧只把 PDH 基准挪到「现在」，数值不写进状态
-    while not _net_state["stop"]:
-        if _MON_PAUSED.is_set():
-            # 窗口不可见 → 彻底停采。顺手清掉速率并标「准备中」，免得 UI 显示
-            # 暂停前的旧值；恢复后的第一帧差值是跨暂停算出来的（只是平均值），
-            # 所以也一并丢掉，否则恢复瞬间会闪一个偏低的速率。
-            if not skip:
-                skip = 1
-            with _net_lock:
-                _net_state["warming"] = True
-                _net_state["spans"] = {}
-            time.sleep(0.5)
-            continue
-        try:
-            if first:
-                # 如实告知调用方「正在准备」，避免它误判为「无数据」
-                with _net_lock:
-                    _net_state["warming"] = True
-            conn = _perf_conn_get()
-            nq = conn.get("net_q")
-            if nq is not None:
-                vals = nq.collect_and_read()
-                if skip:
-                    skip -= 1                 # 基线帧：只把 PDH 基准挪到「现在」
-                else:
-                    spans = {}
-                    for inst in conn.get("net_inst") or []:
-                        base = "\\Network Interface(%s)" % inst
-                        rx = vals.get(base + "\\Bytes Received/sec")
-                        tx = vals.get(base + "\\Bytes Sent/sec")
-                        bw = vals.get(base + "\\Current Bandwidth")
-                        if rx is None and tx is None:
-                            continue
-                        spans[inst] = {
-                            "rx": max(0.0, (rx or 0.0) * 8.0 / 1e6),   # B/s -> Mbps
-                            "tx": max(0.0, (tx or 0.0) * 8.0 / 1e6),
-                            "bw": bw,
-                        }
-                    with _net_lock:
-                        _net_state["spans"] = spans
-                        _net_state["t"] = time.monotonic()
-                        _net_state["err"] = None
-                        _net_state["warming"] = False
-            else:
-                _net_loop_fallback()
-        except Exception as e:
-            with _net_lock:
-                _net_state["err"] = "%s: %s" % (type(e).__name__, e)
-        finally:
-            if first:
-                first = False
-        # 最近 20 秒没人读（停在别的页面）就降到 5 秒一次；
-        # 一旦有人读立刻恢复 1 秒节奏
-        with _net_lock:
-            last_read = float(_net_state.get("last_read") or 0.0)
-        idle = (time.monotonic() - last_read) > 20
-        time.sleep(5.0 if idle else max(0.05, 1.0 - (time.monotonic() - prev)))
-        prev = time.monotonic()
 
 
-_NET_SAMPLE_SCRIPT = (
-    "$sw=[System.Diagnostics.Stopwatch]::StartNew();"
-    "try{foreach($x in Get-NetAdapterStatistics -ErrorAction SilentlyContinue){"
-    "$n=[string]$x.Name;"
-    "'NS|'+$n+'|'+[string]$x.ReceivedBytes+'|'+[string]$x.SentBytes}}catch{};"
-    "'T|'+[string][int]$sw.ElapsedMilliseconds;"
-)
 
 
-def _net_sample_once():
-    """PDH 不可用时的回退：单次采集所有网卡的累计收发字节。"""
-    rc, out = ps(_NET_SAMPLE_SCRIPT, timeout=15)
-    elapsed = 0
-    res = {}
-    for line in (out or "").splitlines():
-        line = line.strip()
-        if line.startswith("NS|"):
-            p = line.split("|")
-            if len(p) >= 4:
-                try:
-                    res[p[1]] = (int(float(p[2])), int(float(p[3])))
-                except Exception:
-                    pass
-        elif line.startswith("T|"):
-            try:
-                elapsed = int(float(line.split("|", 1)[1]))
-            except Exception:
-                elapsed = 0
-    return time.monotonic() - elapsed / 1000.0, res
 
 
-_net_fb_prev = {"t": 0.0, "data": {}}
 
 
-def _net_loop_fallback():
-    """回退路径：两次 Get-NetAdapterStatistics 差值。"""
-    now, cur = _net_sample_once()
-    prev = _net_fb_prev
-    spans = {}
-    if prev["data"] and prev["t"]:
-        dt = now - prev["t"]
-        if dt > 0.05:
-            for name, (rx, tx) in cur.items():
-                if name in prev["data"]:
-                    p0 = prev["data"][name]
-                    spans[name] = {
-                        "rx": max(0.0, (rx - p0[0]) * 8.0 / dt / 1e6),
-                        "tx": max(0.0, (tx - p0[1]) * 8.0 / dt / 1e6),
-                        "bw": None,
-                    }
-    _net_fb_prev.update(t=now, data=cur)
-    with _net_lock:
-        _net_state["spans"] = spans
-        _net_state["t"] = now
-        # 回退路径也要清「准备中」——否则 PDH 不可用的机器上界面永远显示准备中
-        _net_state["warming"] = False
-        _net_state["err"] = "PDH 网络计数器不可用，已回退 Get-NetAdapterStatistics"
 
 
-def net_sampler_start():
-    """幂等启动后台采样线程。"""
-    with _net_lock:
-        th = _net_state.get("thread")
-        if th is not None and th.is_alive():
-            return
-        _net_state["stop"] = False
-        th = threading.Thread(target=_net_loop, name="netsampler", daemon=True)
-        _net_state["thread"] = th
-    th.start()
 
 
-def _net_ensure_async():
-    """把「PDH 首次建立」丢到后台，绝不阻塞请求线程。
-
-    只在网络采样尚未就绪时被 net_info() 调用；重复调用无副作用，
-    因为 net_sampler_start() 本身是幂等的，而 _net_loop 内部会做收集。
-    """
-    net_sampler_start()
 
 
-def _parse_linkspeed(s):
-    """'1 Gbps' / '100 Mbps' / '2.5 Gbps' -> 数值 Mbps（int）。"""
-    s = (s or "").strip().lower()
-    if not s:
-        return 0
-    m = re.search(r"([\d.]+)", s)
-    if not m:
-        return 0
-    try:
-        v = float(m.group(1))
-    except Exception:
-        return 0
-    if "gbps" in s or "gbit" in s or "g/" in s:
-        v *= 1000.0
-    elif "kbps" in s or "kbit" in s:
-        v /= 1000.0
-    return int(round(v))
 
 
-_NET_META_SCRIPT = (
-    "$a=@();"
-    "try{$a=@(Get-NetAdapter -ErrorAction SilentlyContinue)}catch{};"
-    "foreach($x in $a){$ls='';try{$ls=[string]$x.LinkSpeed}catch{};"
-    "$mt='';try{$mt=[string]$x.MediaType}catch{};"
-    "$ni='';try{$ni=[string]$x.InterfaceDescription}catch{};"
-    "$sp='';try{$sp=[string]$x.Speed}catch{};"
-    "$st='';try{$st=[string]$x.Status}catch{};"
-    "'NET|'+$x.Name+'|'+$mt+'|'+$ls+'|'+$ni+'|'+$sp+'|'+$st}"
-)
 
-_net_adapters_cache = {"t": 0.0, "data": None}
 _NET_ADAPTERS_TTL = float("inf")   # 进程内永久：网卡静态信息只在启动时查一次，
-                                 # 之后每秒轮询不再起 PowerShell（要更新用 force=True）
-_net_adapters_lock = threading.Lock()
 
 
-def net_adapters_all(force=False):
-    """全部网卡（含未连接）的静态信息：名称/介质/类型/协商速率/描述/是否在线。
 
-    这项信息几乎不变（只在插拔网线/切换网卡时变化），但每次都要起 PowerShell
-    （往返 1~2s）。UI 每秒轮询一次，若不缓存会把请求线程拖到秒级 —— 所以
-    **进程内只查一次**，要更新用 force=True。
+
+_NET_FULL_SCRIPT = (
+    "try{$a=@(Get-NetAdapter -ErrorAction SilentlyContinue)}catch{$a=@()};"
+    "foreach($x in $a){$sp='';try{$sp=[string]$x.Speed}catch{};"
+    "'ADP|'+$x.ifIndex+'|'+$x.Name+'|'+$x.InterfaceDescription+'|'+$x.Status+'|'+"
+    "$x.MacAddress+'|'+$x.InterfaceType+'|'+$sp};"
+    "foreach($x in @(Get-NetIPAddress -ErrorAction SilentlyContinue)){"
+    "'IP|'+$x.InterfaceIndex+'|'+$x.AddressFamily+'|'+$x.IPAddress+'|'+"
+    "$x.PrefixLength+'|'+$x.PrefixOrigin};"
+    "foreach($x in @(Get-NetRoute -ErrorAction SilentlyContinue)){"
+    "'RT|'+$x.DestinationPrefix+'|'+$x.NextHop+'|'+$x.InterfaceIndex+'|'+$x.RouteMetric};"
+    "foreach($x in @(Get-DnsClientServerAddress -ErrorAction SilentlyContinue)){"
+    "'DNS|'+$x.InterfaceIndex+'|'+$x.AddressFamily+'|'+($x.ServerAddresses -join ',')};"
+    "foreach($x in @(Get-NetAdapterStatistics -ErrorAction SilentlyContinue)){"
+    "'ST|'+$x.Name+'|'+$x.ReceivedBytes+'|'+$x.SentBytes+'|'+"
+    "$x.ReceivedPacketErrors+'|'+$x.SentPacketErrors}"
+)
+
+
+def net_full_info():
+    """全部网络信息（只读、结构化）：适配器 / IP / 路由 / DNS / 统计 / 代理。
+
+    一次 PS 调用取回前五类（约 1~2 秒），代理读注册表（毫秒级）。
+    用途：排查网络时看"到底有几张卡、各自什么 IP、走哪条路由、有没有收发包错误"。
     """
-    now = time.monotonic()
-    with _net_adapters_lock:
-        cur = _net_adapters_cache.get("all")
-        if not force and cur is not None:
-            return [dict(a) for a in cur]
-        # 上一次查询刚失败过就退避：否则「查不到 → 不写缓存 → 下一秒再查」会死循环，
-        # 退化成每秒起一个 PowerShell（拿不到网卡信息的老机器就是这么被吃满 CPU 的）
-        if not force and (now - float(_net_adapters_cache.get("fail_t") or 0.0)
-                          < _NET_ADAPTERS_FAIL_TTL):
-            return [dict(a) for a in cur] if cur else []
+    rc, out = ps(_NET_FULL_SCRIPT, timeout=25)
+    adps, ips, routes, dns, stats = [], [], [], [], []
 
-    rc, out = ps(_NET_META_SCRIPT, timeout=15)
-    items = []
+    def _int(v):
+        try:
+            return int(str(v).strip())
+        except (TypeError, ValueError):
+            return 0
+
     for line in (out or "").splitlines():
-        line = line.strip()
-        if not line.startswith("NET|"):
+        s = line.strip()
+        if not s or "|" not in s:
             continue
-        p = line.split("|")
-        if len(p) < 5:
-            continue
-        ls = _parse_linkspeed(p[3])
-        if ls <= 0 and len(p) >= 6:
-            # LinkSpeed 缺失时退回 Speed（bps 数值）
-            try:
-                ls = int(round(float(p[5]) / 1e6))
-            except Exception:
-                ls = 0
-        mt = p[2].lower()
-        kind = "WiFi" if ("wireless" in mt or "802.11" in mt or "wlan" in mt) else "以太网"
-        status = p[6].strip() if len(p) >= 7 else ""
-        items.append({"name": p[1], "media": p[2], "kind": kind, "link_mbps": ls,
-                      "desc": p[4], "status": status,
-                      "up": status.lower() == "up"})
+        p = s.split("|")
+        tag = p[0]
+        if tag == "ADP" and len(p) >= 8:
+            adps.append({"ifindex": _int(p[1]), "name": p[2], "desc": p[3],
+                         "status": p[4], "mac": p[5], "media": p[6],
+                         "link_bps": _int(p[7])})
+        elif tag == "IP" and len(p) >= 6:
+            ips.append({"ifindex": _int(p[1]), "family": p[2], "addr": p[3],
+                        "prefix": p[4], "origin": p[5]})
+        elif tag == "RT" and len(p) >= 5:
+            routes.append({"dest": p[1], "gw": p[2], "ifindex": _int(p[3]),
+                           "metric": _int(p[4])})
+        elif tag == "DNS" and len(p) >= 4:
+            dns.append({"ifindex": _int(p[1]), "family": p[2],
+                        "servers": [x for x in (p[3] or "").split(",") if x.strip()]})
+        elif tag == "ST" and len(p) >= 6:
+            stats.append({"name": p[1], "rx": _int(p[2]), "tx": _int(p[3]),
+                          "rx_err": _int(p[4]), "tx_err": _int(p[5])})
 
-    # 只有拿到结果才写「成功缓存」（避免一次失败把空列表固化）；失败记时间戳配合退避
-    if items:
-        with _net_adapters_lock:
-            _net_adapters_cache["all"] = [dict(a) for a in items]
-            _net_adapters_cache["t"] = time.monotonic()
-            _net_adapters_cache["fail_t"] = 0.0
-        return items
-    with _net_adapters_lock:
-        _net_adapters_cache["fail_t"] = time.monotonic()
-    if cur is not None:
-        return [dict(a) for a in cur]
-    return items
+    proxy = {"on": False, "server": ""}
+    try:
+        _k = r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Internet Settings"
+        ex, _t, data = reg_read(_k, "ProxyEnable")
+        proxy["on"] = bool(ex and _int(data) == 1)
+        ex2, _t2, d2 = reg_read(_k, "ProxyServer")
+        proxy["server"] = str(d2 or "") if ex2 else ""
+    except Exception:
+        pass
 
-
-def net_adapters(force=False):
-    """**在线**网卡（Status=Up）—— 保持原语义，供 _pick_primary 选主网卡用。"""
-    return [a for a in net_adapters_all(force) if a.get("up")]
-
-_NET_VIRTUAL_KEYS = ("virtual", "vmware", "hyper-v", "loopback", "bluetooth",
-                     "tap", "vpn", "wintun", "radmin")
+    return {"ok": bool(adps or ips), "adapters": adps, "ips": ips,
+            "routes": routes, "dns": dns, "stats": stats, "proxy": proxy,
+            "err": "" if (adps or ips) else "读不到网络信息（系统查询失败或无网卡）"}
 
 
-def _net_is_virtual(a):
-    """虚拟/隧道网卡（VMware、VPN、蓝牙 PAN、加速器 TAP…）不该出现在网卡选择里。"""
-    d = ((a or {}).get("desc") or "").lower()
-    return any(k in d for k in _NET_VIRTUAL_KEYS)
 
 
-def _pick_primary(adapters):
-    """选主网卡：优先非虚拟且协商速率最高的那张。"""
-    best = None
-    for a in adapters:
-        if _net_is_virtual(a):
-            continue
-        if best is None or (a["link_mbps"] or 0) > (best["link_mbps"] or 0):
-            best = a
-    if best is None and adapters:
-        best = adapters[0]
-    return best
 
 
-def _net_span_of(adapter, spans):
-    """按驱动描述把某张网卡对到它的 PDH 实例。
-
-    与 `_match_net_instance` 的区别：**不做「取流量最大」兜底** ——
-    那个兜底是给主网卡准备的，用在其它网卡上会把主网卡的速率张冠李戴，
-    所以次级网卡匹配不到就老实返回 None（界面显示 0）。
-    """
-    if not spans:
-        return None
-    desc = (adapter or {}).get("desc") or ""
-    if not desc:
-        return None
-    if desc in spans:
-        return spans[desc]
-    norm = desc.replace("[", "").replace("]", "").lower()
-    for k, v in spans.items():
-        kn = k.replace("[", "").replace("]", "").lower()
-        if kn == norm or kn.startswith(norm) or norm.startswith(kn):
-            return v
-    return None
 
 
-def _match_net_instance(primary, spans, net_inst):
-    """把 PDH 的 Network Interface 实例对到主网卡上。
-
-    PDH 的实例名是「网卡驱动描述」（如 'Realtek PCIe GbE Family Controller'），
-    而 Get-NetAdapter 的 Name 是「连接名」（如 '以太网'），两者不同名，
-    所以用描述做包含匹配；重名时（PDH 用 ' _2' 后缀区分）按顺序兜底。
-    """
-    if not spans:
-        return None
-    desc = (primary or {}).get("desc") or ""
-    if desc:
-        # 优先精确
-        if desc in spans:
-            return spans[desc]
-        # 再前缀/包含匹配（PDH 会把方括号转义成 [R] 之类）
-        norm = desc.replace("[", "").replace("]", "").lower()
-        for k, v in spans.items():
-            kn = k.replace("[", "").replace("]", "").lower()
-            if kn == norm or kn.startswith(norm) or norm.startswith(kn):
-                return v
-    # 兜底：取流量最大的那个
-    return max(spans.values(), key=lambda v: (v.get("rx") or 0) + (v.get("tx") or 0))
 
 
-def net_info():
-    """当前活跃网卡的：名称 / 类型(WiFi|以太网) / 协商速率 / 实时收发速率。
 
-    静态信息走 Get-NetAdapter；实时速率来自常驻采样线程，
-    主路径是 PDH 性能计数器（\\Network Interface(*)\\Bytes Received/sec），
-    PDH 不可用时回退 Get-NetAdapterStatistics 差值。
-    """
-    net_sampler_start()
-    adapters = net_adapters()
-    primary = _pick_primary(adapters)
 
-    with _net_lock:
-        _net_state["last_read"] = time.monotonic()     # 告诉采样线程"有人在看"
-        spans = dict(_net_state.get("spans") or {})
-        seen = float(_net_state.get("t") or 0.0)
-        err = _net_state.get("err")
-        warming = bool(_net_state.get("warming"))
 
-    rx = tx = bw = None
-    hit = _match_net_instance(primary, spans, None)
-    if hit:
-        rx = round(hit.get("rx") or 0.0, 3)
-        tx = round(hit.get("tx") or 0.0, 3)
-        if hit.get("bw"):
-            try:
-                bw = int(round(float(hit["bw"]) / 1e6))     # bps -> Mbps
-            except Exception:
-                bw = None
 
-    # 采样线程刚起步、还没有样本时：**不能在这里同步等待**。
-    # PDH 首次建立要枚举实例（PowerShell 往返约 5~8s），若在此 sleep，
-    # UI 每秒一次的轮询会连续堆积，表现为「网络监测没反应」。
-    # 正确做法：让后台线程去准备，本次请求先如实返回 rx=None，下一拍就有数。
-    if rx is None and primary and not spans:
-        _net_ensure_async()
 
-    # 每张网卡各自的实时速率（供概览页「网络」卡切换网卡用）。
-    # 用全量列表：未连接的也列出来（否则本机只连一张时下拉里就只有一个选项）；
-    # 在线的排前面，未连接的速率留空、界面标「未连接」。
-    alist = net_adapters_all()
-    real = [a for a in alist if not _net_is_virtual(a)] or alist
-    items = []
-    for a in (sorted(real, key=lambda x: (not x.get("up"), -(x.get("link_mbps") or 0)))
-              or adapters):
-        hit = _net_span_of(a, spans)
-        items.append({"name": a.get("name"), "kind": a.get("kind"),
-                      "desc": a.get("desc"), "link_mbps": a.get("link_mbps"),
-                      "up": bool(a.get("up")),
-                      "rx_mbps": (round(hit.get("rx") or 0.0, 3) if hit else None),
-                      "tx_mbps": (round(hit.get("tx") or 0.0, 3) if hit else None)})
-
-    age = round(max(0.0, time.monotonic() - seen), 1) if seen else None
-    return {"adapters": adapters, "primary": primary, "items": items,
-            "rx_mbps": rx, "tx_mbps": tx, "speed_mbps": bw,
-            "sample_age": age, "error": err, "warming": warming}
 
 
 def _gpu_aggregate():
@@ -12353,27 +10527,18 @@ def _gpu_aggregate():
         return None
 
 
-# --------------------------------------------------------------------------
-# --------------------------------------------------------------------------
 # 实时磁盘活动：走 PDH 性能计数器（与任务管理器同一套数据源）
 #
-# 早期版本用 WMI `Win32_PerfFormattedData_PerfDisk_PhysicalDisk`，两个毛病：
 #   1) WMI 原始样本缓存约 1s，请求比它快就会反复拿到同一个样本，看起来「不实时」；
 #   2) 枚举 WMI 类要起 PowerShell，往返 1.5s 以上，做不了 1s 刷新。
 # 也试过直接对 \\.\PhysicalDriveN 发 IOCTL_DISK_PERFORMANCE：非管理员下
 # 返回的是 24 字节零值桩（Windows 对磁盘性能计数器有额外权限要求），不可用。
 #
-# 最终用 PDH（PdhOpenQuery / PdhCollectQueryData / PdhGetFormattedCounterValue）：
-#   \PhysicalDisk(0 C: D:)\Disk Read Bytes/sec、Disk Write Bytes/sec、% Disk Time
 #   * 纯 ctypes，单次采样 <1ms，无进程启动开销 -> 真正的 1s 实时；
 #   * 速率型计数器由系统在两次 collect 之间自动平均，无需自己算差值；
 #   * 默认对普通用户可读，不需要管理员。
-# --------------------------------------------------------------------------
 def disk_activity():
     """从常驻 PDH 磁盘查询里读一次，返回 (per_disk列表, 聚合util)。
-
-    per_disk 元素：{"name", "util", "read_mbps", "write_mbps"}。
-    PDH 不可用时返回 (None, None)，由调用方走 WMI 回退。
     """
     conn = _perf_conn_get()
     dq = conn.get("disk_q")
@@ -12423,12 +10588,6 @@ def disk_activity():
 
 def _disk_util(disk_time, idle_time, rd_bps=None, wr_bps=None):
     """把磁盘忙碌率归一成 0~100。
-
-    三种情况：
-      * 机械盘 / 走 % Disk Time：直接可用，但多队列系统可能 >100，此时用 % Idle Time 反推；
-      * NVMe / SSD：% Disk Time 只统计「控制器忙」，高吞吐下依然很低（例如 112 MB/s
-        写入也只有 3%），对用户没参考价值 —— 这时改用吞吐折算的等效忙碌度；
-      * 都拿不到时返回 None。
     """
     busy = None
     if disk_time is not None:
@@ -12459,34 +10618,11 @@ _slow_cache = {"t": 0.0, "data": None}
 _SLOW_TTL = 8.0
 _slow_lock = threading.Lock()
 
-_FAST_SCRIPT = (
-    "$t=$null;"
-    "try{$z=Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature"
-    " -ErrorAction SilentlyContinue|Sort-Object CurrentTemperature -Descending"
-    "|Select-Object -First 1;"
-    "if($z){$t=[math]::Round($z.CurrentTemperature/10.0-273.15,1)}}catch{};"
-    "if($null -eq $t){try{$z2=Get-CimInstance Win32_PerfFormattedData_Counters_ThermalZoneInformation"
-    " -ErrorAction SilentlyContinue|Sort-Object Temperature -Descending|Select-Object -First 1;"
-    "if($z2){$t=[math]::Round([double]$z2.Temperature-273.15,1)}}catch{}};"
-    "if($null -eq $t){$t='NA'};"
-    "'CPUTEMP='+$t;"
-)
 
-# ---- CPU 温度直读：PDH「Thermal Zone Information」（~1ms，免 PowerShell 进程）----
-# 原实现每次读温度都要起一个 PowerShell（0.5~1.4s），后台每秒采样也吃 CPU；
-# PDH 是 Windows 自带计数器 API，一次读取亚毫秒级，才能真正做到 1s 级刷新。
-_tz_conn = {"q": None, "t": 0.0, "hi": False}
-_TZ_TTL = 300.0
-_tz_lock = threading.Lock()
-_HI_TZ = r"\Thermal Zone Information(*)\High Precision Temperature"
-_RAW_TZ = r"\Thermal Zone Information(*)\Temperature"
 
 
 def _tz_open():
     """建立热区计数器查询：优先「High Precision Temperature」（1/10 K 刻度）。
-
-    直接用通配符路径 open，**不**先 pdh_instances 预检（枚举计数器集要 1s+）；
-    建立后丢弃首个样本（PDH 首次 collect 会拿到初始化假值，实测偏高近 7℃）。
     """
     q = _PdhQuery([_HI_TZ])
     if q.open():
@@ -12527,11 +10663,6 @@ def _cpu_temp_pdh():
     return round((mx / 10.0 - 273.15) if hi else (mx - 273.15), 1)
 
 
-_CPU_TEMP_CACHE = {"t": 0.0, "v": None}
-# PDH 直读 ~1ms，可跟 1s 刷新同频（旧实现受限于 PowerShell 往返，只能 1.8s）
-_CPU_TEMP_TTL = 1.0
-_CPU_TEMP_HIST = []          # 中位数滤波窗口
-_CPU_TEMP_EMA = {"v": None}
 
 
 def _cpu_temp_filter(v):
@@ -12556,8 +10687,6 @@ def _cpu_temp_filter(v):
 
 def cpu_temp():
     """CPU 温度(℃)：PDH 直读优先（~1ms），失败才回退 PowerShell CIM（~1s）。
-
-    多热区取最高值；读数经中位数 + EMA 抑制 ACPI 固有抖动。读不到返回 None。
     """
     with _CPU_TEMP_LOCK:
         now = time.time()
@@ -12605,9 +10734,6 @@ _WMI_PERF = {"t": 0.0, "v": None}
 
 def _wmi_perf_fallback():
     """PDH 磁盘不可用时的回退：走 WMI PerfFormattedData。
-
-    带 4 秒缓存：以前没有缓存，PDH 建不起来的老机器会退化成**每秒一个 PowerShell**，
-    这是「老电脑一打开就卡」的隐藏放大器。
     """
     now = time.time()
     if _WMI_PERF["v"] is not None and now - _WMI_PERF["t"] < 4.0:
@@ -12659,12 +10785,6 @@ def _slow_fetch():
     return {"gpus": gpus, "gpu_temp": gpu_temp}
 
 
-# --------------------------------------------------------------------------
-# 温度后台采样：CPU 温度要走一次 PowerShell（约 0.5s），若放在刷新任务里会让
-# 每秒的刷新耗时超过 1 秒而排队。这里用常驻后台线程每秒预热缓存，
-# UI 读取时直接命中 → 温度照样 1 秒刷新，但刷新任务本身几乎零耗时。
-# --------------------------------------------------------------------------
-_sampler = {"thread": None, "last_read": 0.0}
 
 
 def _temp_loop():
@@ -12706,12 +10826,93 @@ def temp_sampler_start():
     _sampler["thread"] = th
 
 
+def uac_status():
+    """UAC 是否开启（只读注册表 EnableLUA）。True/False/None（读不到）。"""
+    try:
+        import winreg
+        k = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                           r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System")
+        try:
+            v, _t = winreg.QueryValueEx(k, "EnableLUA")
+            return bool(v)
+        finally:
+            winreg.CloseKey(k)
+    except Exception:
+        return None
+
+
+_FW_BASE = r"HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy"
+_FW_PROFILES = ("DomainProfile", "StandardProfile", "PublicProfile")
+
+
+def firewall_status():
+    """防火墙是否全开（Domain/Private/Public 三个配置文件全部 Enabled）。
+    直接读注册表 EnableFirewall（毫秒级）；三态：True 全开 / False 有 profile 关闭 / None 读不到。"""
+    try:
+        vals = [_reg_dword(_FW_BASE + "\\" + p, "EnableFirewall")
+                for p in _FW_PROFILES]
+        if any(v == 0 for v in vals):
+            return False            # 明确有 profile 关闭
+        if all(v == 1 for v in vals):
+            return True             # 三个都开
+        return None                 # 有读不到（None）且没看到 0 → 不确定
+    except Exception:
+        return None
+
+
+def battery_status():
+    """电源来源（只读 GetSystemPowerStatus）。{has_battery, ac, pct} / None。"""
+    import ctypes
+    from ctypes import wintypes
+
+    class _SP(ctypes.Structure):
+        _fields_ = [("ACLineStatus", ctypes.c_ubyte),
+                    ("BatteryFlag", ctypes.c_ubyte),
+                    ("BatteryLifePercent", ctypes.c_ubyte),
+                    ("Reserved1", ctypes.c_ubyte),
+                    ("BatteryLifeTime", ctypes.c_uint32),
+                    ("BatteryFullLifeTime", ctypes.c_uint32)]
+
+    k32 = ctypes.windll.kernel32
+    k32.GetSystemPowerStatus.argtypes = [ctypes.POINTER(_SP)]
+    k32.GetSystemPowerStatus.restype = wintypes.BOOL
+    try:
+        st = _SP()
+        if not k32.GetSystemPowerStatus(ctypes.byref(st)):
+            return None
+        pct = st.BatteryLifePercent
+        return {"has_battery": st.BatteryFlag != 128,      # 128 = 无电池
+                "ac": st.ACLineStatus == 1,                # 1 = 已接通
+                "pct": pct if 0 <= pct <= 100 else None}
+    except Exception:
+        return None
+
+
+_VIDEO_SUB = "7516b95f-f776-4464-8c53-06167f40cc99"    # SUB_VIDEO
+_VIDEOIDLE = "3c0bc021-c8a8-4e07-a973-6b14cbcb2b7e"    # 熄屏超时
+
+
+def screen_timeouts():
+    """当前计划的熄屏超时（秒）{ac, dc}（只读 powercfg -q，约 0.2s）。"""
+    rc, out = run(["powercfg", "-q", "SCHEME_CURRENT", _VIDEO_SUB, _VIDEOIDLE],
+                  timeout=30)
+    if rc != 0:
+        return None
+    vals = {}
+    for line in (out or "").splitlines():
+        line = line.strip()
+        if "索引" in line and "0x" in line:
+            try:
+                v = int(line.rsplit("0x", 1)[1].split()[0], 16)
+            except Exception:
+                continue
+            key = "dc" if ("直流" in line or "DC" in line.upper()) else "ac"
+            vals.setdefault(key, v)
+    return vals or None
+
+
 def perf_stats():
     """CPU temp, GPU list, disk list. Values are None when unsupported.
-
-    两层缓存，合并后结构与老版本完全一致（UI 无需改字段）：
-      - fast（1s）：CPU 温度 / GPU 温度 / GPU 聚合 / 磁盘实时活动 —— 负责「实时」；
-      - slow（8s）：nvidia-smi 明细 —— 负责「完整」。
     """
     temp_sampler_start()          # 温度由后台线程预热，这里读到的永远是 1 秒内的新值
     _sampler["last_read"] = time.time()      # 有人在看 → 采样线程保持 1 秒频率
@@ -12741,7 +10942,6 @@ def perf_stats():
     ft = fast.get("gpu_temp")
     if ft is not None:
         data["gpu_temp"] = ft
-    # 每块 GPU 的实时占用：PDH GPU Engine（全厂商通用）优先，NVIDIA 无 PDH 时用 nvidia-smi 兜底
     utils = data.get("gpu_utils") or {}
     if data.get("gpus"):
         for g in data["gpus"]:
@@ -12758,228 +10958,1243 @@ def perf_stats():
     return data
 
 
-# --------------------------------------------------------------------------
-# HTTP layer
-# --------------------------------------------------------------------------
-MIME = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
-        ".js": "application/javascript; charset=utf-8", ".json": "application/json; charset=utf-8",
-        ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon",
-        ".woff2": "font/woff2"}
 
 
-class Handler(BaseHTTPRequestHandler):
-    server_version = "WinToolbox/1.0"
+def oem_info():
+    """读 `HKLM\\...\\OEMInformation` 的 6 字段。返回 `{values, has_backup, logo}`。"""
+    values = {}
+    if winreg is not None:
+        for name, _typ, data in _reg_values("HKLM", OEM_SUB, cap=64):
+            if name in OEM_FIELDS:
+                values[name] = str(data)
+    has_backup = os.path.exists(OEM_JSON) or bool(_oem_reg_backup())
+    return {"values": values, "has_backup": has_backup,
+            "logo": values.get("Logo", "")}
 
-    def log_message(self, fmt, *args):
-        pass
 
-    def _json(self, obj, code=200):
-        body = json.dumps(obj, ensure_ascii=False, default=str).encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(body)
-
-    def _body(self):
+def _oem_reg_backup():
+    """找最新的 OEM .reg 备份（BK_OEM / BK_REGISTRY 都扫）。没有返回 ""。"""
+    cands = []
+    for d in (BK_OEM, BK_REGISTRY):
+        if not os.path.isdir(d):
+            continue
         try:
-            n = int(self.headers.get("Content-Length") or 0)
-            if n <= 0:
-                return {}
-            return json.loads(self.rfile.read(n).decode("utf-8"))
-        except Exception:
-            return {}
-
-    def do_GET(self):
-        u = urlparse(self.path)
-        q = parse_qs(u.query)
-        p = u.path
-
-        if p.startswith("/api/"):
+            names = os.listdir(d)
+        except OSError:
+            continue
+        for nm in names:
+            if not nm.lower().endswith(".reg"):
+                continue
+            if "oeminformation" not in nm.lower():
+                continue
+            fp = os.path.join(d, nm)
             try:
-                return self.api_get(p, q)
-            except Exception as e:
-                return self._json({"ok": False, "error": "%s: %s" % (type(e).__name__, e)}, 500)
-
-        rel = p.lstrip("/") or "index.html"
-        full = os.path.normpath(os.path.join(WEB, rel))
-        if not full.startswith(WEB) or not os.path.isfile(full):
-            return self._json({"ok": False, "error": "not found"}, 404)
-        with open(full, "rb") as f:
-            body = f.read()
-        self.send_response(200)
-        self.send_header("Content-Type", MIME.get(os.path.splitext(full)[1].lower(),
-                                                  "application/octet-stream"))
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def do_POST(self):
-        u = urlparse(self.path)
-        if not u.path.startswith("/api/"):
-            return self._json({"ok": False, "error": "not found"}, 404)
-        try:
-            return self.api_post(u.path, self._body())
-        except Exception as e:
-            return self._json({"ok": False, "error": "%s: %s" % (type(e).__name__, e)}, 500)
-
-    # ---------------- GET ----------------
-    def api_get(self, p, q):
-        if p == "/api/health":
-            return self._json({"ok": True, "data": {"admin": is_admin(), "python": sys.version.split()[0]}})
-
-        if p == "/api/sysinfo":
-            b = sys_basic()
-            m = mem_status()
-            return self._json({"ok": True, "data": {
-                "os": {"caption": b["caption"], "version": b["version"], "arch": b["arch"]},
-                "cpu": b["cpu"], "cores": b["cores"], "logical": b["logical"],
-                "mem": {"total": m.ullTotalPhys, "avail": m.ullAvailPhys},
-                "disks": disks(), "uptime": uptime_seconds(), "admin": is_admin(),
-                "host": socket.gethostname(), "user": os.environ.get("USERNAME", ""),
-            }})
-
-        if p == "/api/metrics":
-            m = mem_status()
-            return self._json({"ok": True, "data": {
-                "cpu": round(cpu_percent(), 1),
-                "mem": round((m.ullTotalPhys - m.ullAvailPhys) * 100.0 / m.ullTotalPhys, 1),
-                "mem_total": m.ullTotalPhys, "mem_used": m.ullTotalPhys - m.ullAvailPhys,
-            }})
-
-        if p == "/api/perf":
-            return self._json({"ok": True, "data": perf_stats()})
-
-        if p == "/api/netinfo":
-            return self._json({"ok": True, "data": net_info()})
-
-        if p == "/api/processes":
-            limit = int(q.get("limit", ["50"])[0])
-            return self._json({"ok": True, "data": list_processes(limit)})
-
-        if p == "/api/rules":
-            return self._json({"ok": True, "data": load_rules_with_state()})
-
-        if p == "/api/software":
-            return self._json({"ok": True, "data": list_software()})
-
-        if p == "/api/startup":
-            return self._json({"ok": True, "data": list_startup()})
-
-        if p == "/api/services":
-            return self._json({"ok": True, "data": list_services()})
-
-        if p == "/api/network/diagnose":
-            return self._json({"ok": True, "data": net_diagnose()})
-
-        if p == "/api/cleanup/scan":
-            return self._json({"ok": True, "data": scan_junk()})
-
-        if p == "/api/policies/scan":
-            return self._json({"ok": True, "data": policies_scan()})
-
-        if p == "/api/network/dns":
-            return self._json({"ok": True, "data": dns_test(q.get("mode", ["mixed"])[0])})
-
-        if p == "/api/network/ping":
-            return self._json({"ok": True, "data": ping_host(q.get("host", ["www.baidu.com"])[0])})
-
-        return self._json({"ok": False, "error": "unknown endpoint " + p}, 404)
-
-    # ---------------- POST ----------------
-    def api_post(self, p, body):
-        if p == "/api/memory/trim":
-            mode = body.get("mode", "all")
-            if mode == "all":
-                ok, total = trim_all()
-                return self._json({"ok": True, "data": {"trimmed": ok, "total": total}})
-            pid = int(body.get("pid", 0))
-            ok = trim_process(pid)
-            return self._json({"ok": True, "data": {"pid": pid, "ok": ok}})
-
-        if p == "/api/optimize/apply":
-            rules = load_rules()
-            return self._json({"ok": True, "data": snapshot_and_apply(rules, body.get("ids", []))})
-
-        if p == "/api/optimize/restore":
-            rules = load_rules()
-            return self._json({"ok": True, "data": restore_rules(rules, body.get("ids", []))})
-
-        if p == "/api/optimize/undo":
-            j = journal_load()
-            if not j:
-                return self._json({"ok": False, "error": "没有可撤销的记录"}, 400)
-            entry = j.pop(0)
-            journal_save(j)
-            fixed = 0
-            for it in entry["items"]:
-                try:
-                    if it["existed"]:
-                        reg_write(it["key"], it["value"], it["type"], it["data"])
-                    else:
-                        reg_delete(it["key"], it["value"])
-                    fixed += 1
-                except Exception:
-                    pass
-            return self._json({"ok": True, "data": {"time": entry["time"], "restored": fixed}})
-
-        if p == "/api/soft/uninstall":
-            cmd = body.get("cmd") or ""
-            if not cmd:
-                return self._json({"ok": False, "error": "缺少卸载命令"}, 400)
-            if cmd.lower().startswith("msiexec"):
-                rc, out = run(["cmd", "/c", cmd + " /qn /norestart"], timeout=300)
-            else:
-                rc, out = run(["cmd", "/c", "start", "", cmd], timeout=60)
-            return self._json({"ok": True, "data": {"rc": rc, "note": out.strip()[:300]}})
-
-        if p == "/api/startup/toggle":
-            hive, sub, name = body["hive"], body["path"], body["name"]
-            enable = bool(body.get("enable"))
-            # 与桌面端一致：只改 StartupApproved 标志，不删 Run 值（删了就再也列不出来）
-            r = set_startup_enabled(hive, sub, name,
-                                    folder=bool(body.get("folder")), on=enable)
-            if not r.get("ok"):
-                return self._json({"ok": False, "error": r.get("msg") or "操作失败"}, 400)
-            return self._json({"ok": True, "data": {"enable": enable}})
-
-        if p == "/api/service":
-            ok, note = set_service(body["name"], body["action"])
-            return self._json({"ok": True, "data": {"ok": ok, "note": note}})
-
-        if p == "/api/network/repair":
-            return self._json({"ok": True, "data": net_repair(body.get("steps", []))})
-
-        if p == "/api/cleanup/clean":
-            return self._json({"ok": True, "data": clean_junk(body.get("ids", []))})
-
-        if p == "/api/policies/fix":
-            return self._json({"ok": True, "data": policies_fix(body.get("paths", []))})
-
-        if p == "/api/win/restart":
-            rc, _ = run(["shutdown", "/r", "/t", "30"])
-            return self._json({"ok": True, "data": {"scheduled": rc == 0}})
-
-        return self._json({"ok": False, "error": "unknown endpoint " + p}, 404)
+                cands.append((os.path.getmtime(fp), fp))
+            except OSError:
+                continue
+    if not cands:
+        return ""
+    cands.sort(reverse=True)
+    return cands[0][1]
 
 
-def main():
-    srv = ThreadingHTTPServer((HOST, PORT), Handler)
-    url = "http://%s:%d/" % (HOST, PORT)
-    print("=" * 62)
-    print(" WinToolbox  ->  %s" % url)
-    print(" admin        : %s" % ("yes" if is_admin() else "NO  (run as admin for registry/service changes)"))
-    print(" python       : %s" % sys.version.split()[0])
-    print(" Ctrl+C to stop")
-    print("=" * 62)
-    threading.Timer(0.8, lambda: webbrowser.open(url)).start() if not os.environ.get("WTB_NO_BROWSER") else None
+def _oem_valid_url(u):
+    """SupportURL 允许为空；非空时必须能解析出 http/https 主机。"""
+    u = (u or "").strip()
+    if not u:
+        return True
+    if len(u) > 2048:
+        return False
     try:
-        srv.serve_forever()
-    except KeyboardInterrupt:
-        print("\nbye")
-        srv.shutdown()
+        p = urlparse(u)
+        return p.scheme.lower() in ("http", "https") and bool(p.netloc)
+    except ValueError:
+        return False
+
+
+def _oem_write_snapshot(snap):
+    """按 `{name: [text, type, created]}` 快照写回 6 字段。
+
+    created=1 表示原本不存在 → 删除该值；created=0 → 写回原值。
+    返回失败字段列表。
+    """
+    fails = []
+    for name in OEM_FIELDS:
+        v = snap.get(name)
+        if v is None:
+            # 旧快照没有这个字段 → 按「原本不存在」处理，删除
+            reg_delete(OEM_PATH, name)
+            ex, _t, _d = reg_read(OEM_PATH, name)
+            if ex:
+                fails.append(name + "（删除后仍存在）")
+            continue
+        try:
+            text, typ, created = (list(v) + [0, 0, 0])[:3]
+        except (TypeError, ValueError):
+            fails.append(name + "（快照格式异常）")
+            continue
+        try:
+            if created:
+                reg_delete(OEM_PATH, name)
+                ex, _t, _d = reg_read(OEM_PATH, name)
+                if ex:
+                    fails.append(name + "（删除后仍存在）")
+            else:
+                reg_write(OEM_PATH, name, "REG_SZ", "" if text is None else str(text))
+                ex, _t, got = reg_read(OEM_PATH, name)
+                if not ex or str(got) != str("" if text is None else text):
+                    fails.append(name + "（回读不一致）")
+        except OSError as e:
+            fails.append("%s（%s）" % (name, e))
+    return fails
+
+
+def _oem_restore_json():
+    """按 oem_original.json 值级快照还原（原本不存在的字段删除）。"""
+    if not os.path.isfile(OEM_JSON):
+        return {"ok": False, "msg": "没有找到 OEM 值级备份"}
+    try:
+        with open(OEM_JSON, "r", encoding="utf-8") as f:
+            snap = (json.load(f) or {}).get("values") or {}
+    except (OSError, ValueError) as e:
+        return {"ok": False, "msg": "OEM 值级备份读取失败：%s" % e}
+    fails = _oem_write_snapshot(snap)
+    if fails:
+        return {"ok": False,
+                "msg": "部分字段还原失败：%s。备份已保留，可重试。" % "、".join(fails[:3])}
+    return {"ok": True, "msg": "已按值级快照还原 OEM 信息"}
+
+
+
+
+def oem_restore():
+    """还原 OEM 信息：优先值级快照，缺失则 fallback 到 .reg 备份。"""
+    if not is_admin():
+        return {"ok": False, "msg": "需要管理员权限（UAC 提权被拒绝）"}
+    if os.path.exists(OEM_JSON):
+        r = _oem_restore_json()
+        if r.get("ok"):
+            return r
+        # 值级还原失败，继续尝试 .reg 兜底（下面的逻辑会带上失败原因）
+        json_note = r.get("msg") or ""
+    else:
+        json_note = ""
+    reg = _oem_reg_backup()
+    if not reg:
+        return {"ok": False, "msg": json_note or "没有找到 OEM 备份"}
+    rr = reg_backup_restore(reg)
+    if rr.get("ok"):
+        return {"ok": True, "msg": "已按 .reg 备份还原 OEM 信息"}
+    return {"ok": False, "msg": "值级与 .reg 还原均失败：%s" % (rr.get("msg") or json_note)}
+
+
+def oem_open_sysprops():
+    """打开「系统属性」面板（rundll32 sysdm.cpl），不阻塞调用方。"""
+    if not is_admin():
+        return {"ok": False, "msg": "需要管理员权限"}
+    try:
+        subprocess.Popen(["rundll32", "shell32.dll,Control_RunDLL", "sysdm.cpl"],
+                         creationflags=0x08000000)
+        return {"ok": True, "msg": "已打开系统属性面板"}
+    except Exception as e:
+        return {"ok": False, "msg": "打开失败：%s" % e}
+
+
+# =====================================================================
+# 一键体检（功能 1）：只读聚合 6 类检查 + 按 kind 分发修复
+# =====================================================================
+# 6 类等权、每类约 16 分；severity 倍率先写死（可调后置）。各 issue 的
+# `deduct` 已经是**按倍率折算后的最终扣分**，`score_health` 只做求和。
+_SEV_FACTOR = {"high": 1.0, "mid": 0.6, "low": 0.3}
+_HEALTH_CATS = (
+    ("disk", "磁盘空间"), ("startup", "启动项"), ("junk", "垃圾文件"),
+    ("network", "网络"), ("dns", "DNS"), ("security", "安全设置"),
+)
+# 6 类扣分倍率的缺省值：1.0 = 等权（与旧版行为完全一致）。
+HEALTH_WEIGHT_DEFAULTS = {"disk": 1.0, "startup": 1.0, "junk": 1.0,
+                          "network": 1.0, "dns": 1.0, "security": 1.0}
+# 倍率上下限：防止用户把某类设成 0（完全失效）或设超大值（分数失真）。
+_HEALTH_WEIGHT_MIN = 0.5
+_HEALTH_WEIGHT_MAX = 2.0
+
+# 最近一次体检结果（进程级缓存）。概览页顶部「系统健康分」统一用它显示体检得分，
+# 与一键体检页的得分同一口径，避免两套算法打架（2026-11-19 用户反馈「结果没同步」）。
+_LAST_HEALTH = None
+
+
+def _health_weight(cat, weights):
+    """取某类权重：缺省 1.0，非法值回落到 1.0，并夹在 [0.5, 2.0]。"""
+    w = 1.0
+    try:
+        w = float((weights or {}).get(cat, 1.0))
+    except (TypeError, ValueError, AttributeError):
+        w = 1.0
+    return max(_HEALTH_WEIGHT_MIN, min(_HEALTH_WEIGHT_MAX, w))
+
+
+def _health_issue(iid, category, name, severity, deduct, detail, fix=None):
+    return {"id": iid, "category": category, "name": name,
+            "severity": severity, "deduct": int(deduct),
+            "detail": detail, "fix": fix or {}}
+
+
+def health_scan(on_progress=None, weights=None):
+    """串行跑 6 类只读检查，`on_progress(cat, done, total)` 线程内回调。
+
+    `weights`：`{category id → 倍率 float}`，缺省 1.0。倍率只折算每类的
+    `deduct`（进而影响总分），**不改变** issue 的生成、数量与 severity。
+
+    返回 `{score, grade, issues, checks, time}`。
+    """
+    import time as _t
+    t0 = _t.time()
+    checks, issues = [], []
+    total = len(_HEALTH_CATS)
+
+    def step(cat, done):
+        if on_progress is not None:
+            try:
+                on_progress(cat, done, total)
+            except Exception:
+                pass
+
+    def push(cat, cat_name, items):
+        ok = not items
+        sev = "" if ok else max((x["severity"] for x in items),
+                                key=lambda s: {"high": 3, "mid": 2, "low": 1}.get(s, 0))
+        w = _health_weight(cat, weights)
+        # 给每条 issue 补「折算后扣分」，让问题表「扣分」列与总分一致。
+        # 类总扣分 = 各条折算扣分之和（先单条取整再加总），保证「问题清单扣分之和
+        # 恒等于总分扣分」——否则权重非 1.0 且多条低分项时，先求和再取整会差 1 分。
+        for x in items:
+            x["weighted_deduct"] = int(int(x.get("deduct") or 0) * w)
+        deduct = sum(int(x.get("weighted_deduct") or 0) for x in items)
+        checks.append({"category": cat, "name": cat_name, "ok": ok,
+                       "severity": sev, "deduct": deduct,
+                       "detail": "；".join(x["detail"] for x in items) or "正常",
+                       "issues": items})
+        issues.extend(items)
+
+    # 1 磁盘空间（系统盘）
+    step("disk", 1)
+    disk_items = []
+    sysdrive = ((os.environ.get("SystemDrive") or "C:").rstrip("\\") + "\\").upper()
+    disk = next((d for d in disks() if str(d.get("drive", "")).upper() == sysdrive), None)
+    if disk:
+        pct = float(disk.get("percent") or 0)
+        free = int(disk.get("free") or 0)
+        if pct >= 90:
+            disk_items.append(_health_issue(
+                "disk_low", "disk", "系统盘可用空间不足",
+                "high", 8,
+                "系统盘 %s 已用 %.1f%%，仅剩 %s" % (sysdrive, pct, _fmt_b(free)),
+                {"kind": "goto", "target": "cleanup"}))
+        elif pct >= 80:
+            disk_items.append(_health_issue(
+                "disk_low", "disk", "系统盘可用空间偏少",
+                "mid", 4,
+                "系统盘 %s 已用 %.1f%%，剩余 %s" % (sysdrive, pct, _fmt_b(free)),
+                {"kind": "goto", "target": "cleanup"}))
+    push("disk", "磁盘空间", disk_items)
+
+    # 2 启动项（第三方已启用 > 阈值）
+    step("startup", 2)
+    startup_items = []
+    try:
+        ups = [s for s in list_startup()
+               if s.get("enabled") and not s.get("folder")
+               and s.get("kind") not in ("runonce",)
+               and (s.get("publisher") or s.get("exe"))
+               and str(s.get("exe") or "").lower().startswith(_WINROOT) is False]
+    except Exception:
+        ups = []
+    if len(ups) > 8:
+        names = "、".join(x.get("name") for x in ups[:6])
+        startup_items.append(_health_issue(
+            "startup_many", "startup", "开机启动项过多",
+            "mid", 4, "检测到 %d 个第三方启动项（%s…），拖慢开机速度"
+            % (len(ups), names),
+            {"kind": "goto", "target": "startup"}))
+    push("startup", "启动项", startup_items)
+
+    # 3 垃圾文件（recommend 级 > 1GB）
+    step("junk", 3)
+    junk_items = []
+    big = []
+    try:
+        for t in junk_targets():
+            if t.get("level") != "recommend":
+                continue
+            r = junk_item_size(t["id"])
+            if r and int(r.get("size") or 0) >= 200 * 1024 * 1024:
+                big.append(r)
+    except Exception:
+        big = []
+    if big:
+        tot = sum(int(r.get("size") or 0) for r in big)
+        if tot >= 1024 ** 3:
+            junk_items.append(_health_issue(
+                "junk_big", "junk", "可清理垃圾较多",
+                "high" if tot >= 3 * 1024 ** 3 else "mid",
+                8 if tot >= 3 * 1024 ** 3 else 4,
+                "建议清理约 %s：%s" % (_fmt_b(tot),
+                                       "、".join(r.get("name") for r in big[:5])),
+                {"kind": "clean_junk", "target": [r["id"] for r in big]}))
+    push("junk", "垃圾文件", junk_items)
+
+    # 4 网络
+    step("network", 4)
+    net_items = []
+    try:
+        nd = net_diagnose()
+    except Exception:
+        nd = None
+    if nd:
+        bad = [s for s in nd.get("steps", []) if not s.get("ok")]
+        if bad:
+            net_items.append(_health_issue(
+                "network_fail", "network", "网络存在异常",
+                "high" if len(bad) >= 3 else "mid",
+                8 if len(bad) >= 3 else 4,
+                "；".join("%s：%s" % (s.get("name"), s.get("detail"))
+                          for s in bad[:4]),
+                {"kind": "net_repair", "target": ["flushdns", "registerdns", "arpr"]}))
+    push("network", "网络", net_items)
+
+    # 5 DNS
+    step("dns", 5)
+    dns_items = []
+    try:
+        dr = dns_test(mode="local")
+    except Exception:
+        dr = []
+    if dr:
+        best = dr[0]
+        if not best.get("ok"):
+            dns_items.append(_health_issue(
+                "dns_fail", "dns", "DNS 解析异常",
+                "high", 6, "没有可用的 DNS 服务器（测速全部超时）",
+                {"kind": "dns_apply", "target": ["223.5.5.5", "119.29.29.29"]}))
+        elif best.get("ms") is not None and best["ms"] > 200:
+            dns_items.append(_health_issue(
+                "dns_slow", "dns", "DNS 响应偏慢",
+                "mid", 3, "当前最快 DNS %s（%s）延迟 %.0fms"
+                % (best.get("name"), best.get("ip"), best["ms"]),
+                {"kind": "dns_apply", "target": ["223.5.5.5", "119.29.29.29"]}))
+    push("dns", "DNS", dns_items)
+
+    # 6 安全设置（防火墙/更新一键修复；Defender 只提示不自动开启）
+    step("security", 6)
+    sec_items = []
+    fw = firewall_status()
+    if fw is False:
+        sec_items.append(_health_issue(
+            "sec_firewall", "security", "防火墙未全部开启",
+            "mid", 4, "至少一个网络配置文件的防火墙处于关闭状态",
+            {"kind": "firewall_enable"}))
+    upd = update_status()
+    if upd and (upd.get("blocked") or upd.get("paused")):
+        sec_items.append(_health_issue(
+            "sec_update", "security", "Windows 更新未正常工作",
+            "mid", 4, "；".join(upd.get("reasons") or ["更新被关闭/暂停"]),
+            {"kind": "update_on"}))
+    df = defender_status()
+    if df is not None and df.get("effectively_off"):
+        sec_items.append(_health_issue(
+            "sec_defender", "security", "Windows Defender 已关闭",
+            "low", 1, "实时保护与防病毒均已关闭（仅提示，不自动开启）",
+            {}))
+    push("security", "安全设置", sec_items)
+
+    from services.health import score_health
+    score, grade = score_health(checks)
+    result = {"score": score, "grade": grade, "issues": issues,
+              "checks": checks, "time": round(_t.time() - t0, 1)}
+    global _LAST_HEALTH
+    _LAST_HEALTH = result
+    return result
+
+
+def last_health_result():
+    """返回最近一次体检结果（未体检过则为 None）。概览页顶部统一显示它。"""
+    return _LAST_HEALTH
+
+
+def dns_apply(servers):
+    """把已启用网卡的 DNS 服务器设为指定地址（Set-DnsClientServerAddress）。"""
+    if not is_admin():
+        return {"ok": False, "msg": "需要管理员权限"}
+    servers = [str(s).strip() for s in (servers or [])
+               if re.match(r"^\d{1,3}(\.\d{1,3}){3}$", str(s).strip())]
+    if not servers:
+        return {"ok": False, "msg": "没有有效的 DNS 服务器地址"}
+    arr = ",".join("'%s'" % s for s in servers)
+    rc, out = ps("Get-NetAdapter | Where-Object Status -eq 'Up' | "
+                 "Set-DnsClientServerAddress -ServerAddresses @(%s) "
+                 "-ErrorAction SilentlyContinue" % arr, timeout=60)
+    if rc == 0:
+        return {"ok": True, "msg": "已将 DNS 设为：%s" % "、".join(servers)}
+    return {"ok": False, "msg": "设置 DNS 失败：%s" % (out or "").strip()[:160]}
+
+
+def firewall_enable():
+    """开启所有网络配置文件的防火墙（Set-NetFirewallProfile）。"""
+    if not is_admin():
+        return {"ok": False, "msg": "需要管理员权限"}
+    rc, out = ps("Set-NetFirewallProfile -All -Enabled True", timeout=60)
+    if rc == 0:
+        return {"ok": True, "msg": "已开启防火墙"}
+    return {"ok": False, "msg": "开启防火墙失败：%s" % (out or "").strip()[:160]}
+
+
+def health_fix(issue):
+    """按 issue 的 `fix.kind` 分发到既有写函数。"""
+    if not is_admin():
+        return {"ok": False, "msg": "需要管理员权限"}
+    fix = (issue or {}).get("fix") or {}
+    kind = fix.get("kind")
+    target = fix.get("target") or {}
+    if kind == "toggle_startup":
+        r = set_startup_enabled(target.get("hive"), target.get("sub"),
+                                target.get("name"), folder=bool(target.get("folder")),
+                                on=bool(target.get("on")))
+        return {"ok": bool((r or {}).get("ok")), "msg": (r or {}).get("msg") or ""}
+    if kind == "clean_junk":
+        res = clean_junk(target or [], recycle=True)
+        freed = sum(int(r.get("freed") or 0) for r in res)
+        return {"ok": True, "msg": "已清理 %s" % _fmt_b(freed),
+                "results": res}
+    if kind == "net_repair":
+        res = net_repair(target or [])
+        ok = all(r.get("ok") for r in res) if res else False
+        return {"ok": ok, "msg": "已执行网络修复 %d 项" % len(res),
+                "results": res}
+    if kind == "dns_apply":
+        return dns_apply(target)
+    if kind == "firewall_enable":
+        return firewall_enable()
+    if kind == "update_on":
+        res = set_update(True)
+        ok = all(r.get("ok") for r in res) if res else False
+        return {"ok": ok, "msg": "已尝试恢复 Windows 更新", "results": res}
+    if kind == "goto":
+        return {"ok": True, "goto": target or "", "msg": "请到对应页面处理"}
+    return {"ok": False, "msg": "该问题不支持自动修复"}
+
+
+
+
+# =====================================================================
+# 系统盘深度清理（功能 3）：DISM 不可逆、放最后；旧驱动删前备份
+# =====================================================================
+def _winsxs_is_resetbase(cmd):
+    """断言辅助：命令里是否带 /ResetBase（DISM 不可逆开关，仅专家模式允许）。"""
+    return any(str(a).lower() == "/resetbase" for a in (cmd or []))
+
+
+def _deepclean_append_resetbase(cmd):
+    """给组件清理命令追加不可逆开关 /ResetBase（仅专家模式调用）。
+
+    ⚠️ 防重复：命令已含 /ResetBase 时不再追加（避免拼出两个 /ResetBase）。
+    """
+    _cmd = list(cmd or [])
+    if any(str(a).lower() == "/resetbase" for a in _cmd):
+        return _cmd
+    return _cmd + ["/ResetBase"]
+
+
+
+
+def dism_winsxs_analyze(timeout=120):
+    """`Dism /Online /Cleanup-Image /AnalyzeComponentStore`，返回可回收空间估算。"""
+    cmd = ["Dism", "/Online", "/Cleanup-Image", "/AnalyzeComponentStore"]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True,
+                           encoding="mbcs", errors="replace",
+                           timeout=timeout, creationflags=0x08000000)
+    except subprocess.TimeoutExpired:
+        return {"reclaimable": -1, "detail": "DISM 分析超时"}
+    except Exception as e:
+        return {"reclaimable": -1, "detail": "调用 DISM 失败：%s" % e}
+    out = (r.stdout or "") + (r.stderr or "")
+    reclaimable = 0
+    recommended = False
+    for line in out.splitlines():
+        low = line.lower()
+        if "reclaimable" in low or "可回收" in line or "回收" in line:
+            reclaimable = _parse_size_text(line)
+        if "cleanup recommended" in low or "清理建议" in line:
+            recommended = ("yes" in low) or ("是" in line)
+    detail_lines = [l.strip() for l in out.splitlines()
+                    if l.strip() and ("reclaimable" in l.lower() or "回收" in l
+                                      or "cleanup recommended" in l.lower()
+                                      or "清理建议" in l or "建议" in l)]
+    return {"reclaimable": reclaimable, "recommended": recommended,
+            "detail": "；".join(detail_lines[:4]) or ("返回码 %d" % r.returncode)}
+
+
+def _oem_driver_packages():
+    """列出第三方驱动包（published 形如 oemXX.inf）。"""
+    from services import drivers as D
+    out = []
+    for d in D.enum_drivers():
+        pn = str(d.get("published") or "")
+        if pn.lower().startswith("oem") and pn.lower().endswith(".inf"):
+            out.append(d)
+    return out
+
+
+def _driver_repo_size(original):
+    """按「原始名称」在 FileRepository 里找对应目录并算大小。"""
+    base = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"),
+                        r"System32\DriverStore\FileRepository")
+    orig = str(original or "").strip().lower()
+    if not orig.endswith(".inf") or not os.path.isdir(base):
+        return 0
+    size = 0
+    try:
+        for nm in os.listdir(base):
+            if nm.lower().startswith(orig + "_"):
+                s, _n = dir_size(os.path.join(base, nm))
+                size += s
+    except OSError:
+        pass
+    return size
+
+
+def deepclean_scan(on_progress=None):
+    """扫描 5 组可清理项。返回 `{groups:[{id, group, name, size, reclaimable,
+    reversible, risk, detail, cmd, path}]}`（path 为对应真实目录，可定位）。
+
+    B1 增量：把原「DISM / 交付优化缓存」拆成 `delivery_opt` + `dism_logs` 两组，
+    使「一键更新清理」能精确只勾低风险项；每组新增 `risk`（低/中/不可逆）。
+    """
+    win = os.environ.get("SystemRoot", r"C:\Windows")
+    groups = []
+
+    def step(name, done):
+        if on_progress is not None:
+            try:
+                on_progress(name, done, 5)
+            except Exception:
+                pass
+
+    step("WinSxS", 1)
+    a = dism_winsxs_analyze()
+    groups.append({"id": "winsxs", "group": "系统组件",
+                   "name": "WinSxS 组件存储清理",
+                   "size": max(0, int(a.get("reclaimable") or 0)),
+                   "reclaimable": int(a.get("reclaimable") or 0),
+                   "reversible": False, "risk": "不可逆",
+                   "detail": a.get("detail") or "",
+                   "path": os.path.join(win, "WinSxS"),
+                   "cmd": "Dism /Online /Cleanup-Image /StartComponentCleanup"})
+
+    step("旧驱动", 2)
+    pkgs = _oem_driver_packages()
+    drv_size = sum(_driver_repo_size(d.get("original")) for d in pkgs)
+    groups.append({"id": "drivers", "group": "驱动",
+                   "name": "旧版驱动包（%d 个 oem*.inf）" % len(pkgs),
+                   "size": drv_size, "reclaimable": drv_size,
+                   "reversible": True, "risk": "中",
+                   "detail": "删除前先 pnputil /export-driver 备份到备份目录",
+                   "path": os.path.join(win, r"System32\DriverStore\FileRepository"),
+                   "cmd": "pnputil /delete-driver <oemXX.inf>"})
+
+    step("更新缓存", 3)
+    wu = junk_item_size("wu_cache") or {}
+    groups.append({"id": "wu_cache", "group": "更新",
+                   "name": "Windows 更新下载缓存",
+                   "size": int(wu.get("size") or 0),
+                   "reclaimable": int(wu.get("size") or 0),
+                   "reversible": False, "risk": "低",
+                   "detail": "SoftwareDistribution\\Download",
+                   "path": os.path.join(win, r"SoftwareDistribution\Download"),
+                   "cmd": "停 wuauserv → 清理 → 启动"})
+
+    step("交付优化", 4)
+    do = junk_item_size("delivery_opt") or {}
+    groups.append({"id": "delivery_opt", "group": "系统缓存",
+                   "name": "交付优化缓存 (DeliveryOptimization)",
+                   "size": int(do.get("size") or 0),
+                   "reclaimable": int(do.get("size") or 0),
+                   "reversible": False, "risk": "低",
+                   "detail": "SoftwareDistribution\\DeliveryOptimization",
+                   "path": os.path.join(win, r"SoftwareDistribution\DeliveryOptimization"),
+                   "cmd": "clean_junk"})
+
+    step("系统日志", 5)
+    wl = junk_item_size("win_logs") or {}
+    groups.append({"id": "dism_logs", "group": "系统缓存",
+                   "name": "DISM / CBS 系统日志",
+                   "size": int(wl.get("size") or 0),
+                   "reclaimable": int(wl.get("size") or 0),
+                   "reversible": False, "risk": "低",
+                   "detail": "Windows\\Logs（DISM/CBS 日志）",
+                   "path": os.path.join(win, "Logs"),
+                   "cmd": "clean_junk"})
+    return {"groups": groups}
+
+
+
+
+
+
+def deepclean_run(ids, on_each=None, expert=False, on_progress=None):
+    """逐组执行深度清理。`on_each(id, ok, freed, note, manual_cmd)` 线程内回调；
+    `on_progress(stage_name, done, total)` 阶段性进度（每组开始各 emit 一次）。
+    普通路径（expert=False）绝不使用不可逆组件清理；仅专家入口允许。
+
+    返回 `{results:[{id,ok,freed,note,manual_cmd}], before, after, net}`：
+    `before/after` 是 WinSxS 可回收量清理前后对比，`net = max(0, before-after)`。
+    """
+    if not is_admin():
+        return {"results": [{"id": "", "ok": False, "freed": 0,
+                             "note": "需要管理员权限", "manual_cmd": ""}],
+                "before": 0, "after": 0, "net": 0}
+    results = []
+    total = len(ids or []) or 1
+
+    def emit(gid, ok, freed, note, manual):
+        results.append({"id": gid, "ok": ok, "freed": freed, "note": note,
+                        "manual_cmd": manual})
+        if on_each is not None:
+            try:
+                on_each(gid, ok, freed, note, manual)
+            except Exception:
+                pass
+
+    def progress(stage_name, done):
+        if on_progress is not None:
+            try:
+                on_progress(stage_name, done, total)
+            except Exception:
+                pass
+
+    before = after = 0
+    if "winsxs" in (ids or []):
+        _pre = dism_winsxs_analyze()
+        before = max(0, int(_pre.get("reclaimable") or 0))
+
+    for done, gid in enumerate(ids or [], 1):
+        progress(gid, done)
+        if gid == "winsxs":
+            cmd = ["Dism", "/Online", "/Cleanup-Image", "/StartComponentCleanup"]
+            if expert:
+                cmd = _deepclean_append_resetbase(cmd)
+            if not expert and _winsxs_is_resetbase(cmd):
+                emit(gid, False, 0, "内部错误：普通清理命令含不可逆开关（已拦截）", "")
+                continue
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True,
+                                   encoding="mbcs", errors="replace",
+                                   timeout=900, creationflags=0x08000000)
+                txt = (r.stdout or "") + (r.stderr or "")
+                ok = r.returncode == 0
+                tail = txt.strip().splitlines()
+                note = ("DISM 组件存储清理完成" if ok
+                        else "DISM 清理失败：%s" % (tail[-1][:160] if tail else "无输出"))
+                emit(gid, ok, 0, note, "" if ok else " ".join(cmd))
+            except subprocess.TimeoutExpired:
+                emit(gid, False, 0, "DISM 清理超时", " ".join(cmd))
+            except Exception as e:
+                emit(gid, False, 0, "DISM 清理失败：%s" % e, " ".join(cmd))
+            # 清理后回读 AnalyzeComponentStore，算净释放
+            _post = dism_winsxs_analyze()
+            after = max(0, int(_post.get("reclaimable") or 0))
+        elif gid == "drivers":
+            pkgs = _oem_driver_packages()
+            if not pkgs:
+                emit(gid, True, 0, "没有找到第三方驱动包", "")
+                continue
+            backed, backup_fail = [], []
+            for d in pkgs:
+                r = driver_package_backup(d["published"])
+                (backed if r.get("ok") else backup_fail).append(d["published"])
+            deleted, del_fail, manuals = [], [], []
+            freed = 0
+            for d in pkgs:
+                pn = d["published"]
+                if pn in backup_fail:
+                    continue
+                freed += _driver_repo_size(d.get("original"))
+                r = driver_package_delete(pn)
+                (deleted if r.get("ok") else del_fail).append(pn)
+                if not r.get("ok") and r.get("manual_cmd"):
+                    manuals.append(r.get("manual_cmd"))
+            note = "已备份 %d、删除 %d" % (len(backed), len(deleted))
+            if backup_fail:
+                note += "；备份失败 %d 个（未删除）" % len(backup_fail)
+            if del_fail:
+                note += "；删除失败 %d 个" % len(del_fail)
+            emit(gid, not del_fail, freed, note, "；".join(manuals[:5]))
+        elif gid == "wu_cache":
+            set_service("wuauserv", "stop")
+            res = clean_junk(["wu_cache"], recycle=True)
+            set_service("wuauserv", "start")
+            freed = sum(int(r.get("freed") or 0) for r in res)
+            ok = all(r.get("ok") for r in res) if res else True
+            emit(gid, ok, freed, "已清理 Windows 更新下载缓存", "")
+        elif gid == "delivery_opt":
+            res = clean_junk(["delivery_opt"], recycle=True)
+            freed = sum(int(r.get("freed") or 0) for r in res)
+            ok = all(r.get("ok") for r in res) if res else True
+            emit(gid, ok, freed, "已清理交付优化缓存", "")
+        elif gid == "dism_logs":
+            res = clean_junk(["win_logs"], recycle=True)
+            freed = sum(int(r.get("freed") or 0) for r in res)
+            ok = all(r.get("ok") for r in res) if res else True
+            emit(gid, ok, freed, "已清理 DISM / CBS 系统日志", "")
+        else:
+            emit(gid, False, 0, "未知清理组：%s" % gid, "")
+    return {"results": results, "before": before, "after": after,
+            "net": max(0, before - after)}
+
+
+def deepclean_run_expert(ids, on_each=None):
+    """专家模式深度清理：选中 winsxs 时追加 /ResetBase（不可逆，删除所有被取代
+    组件，之后无法装回旧更新/回滚）。入口必须经过三重确认后方可调用。"""
+    return deepclean_run(ids, on_each=on_each, expert=True)
+
+
+# ============================================================================
+# 驱动卸载（通用 + NVIDIA 深度卸载）
+#
+# 安全铁律（QA 会重点查）：
+#   ① 绝不 `pnputil /delete-driver ... /force`；
+#   ② service_delete 绝不触碰 CRITICAL_SERVICES 或非 nv* 服务；
+#   ③ 注册表 UpperFilters/LowerFilters 只删 nv* 值、不删键；
+#   ④ 目录清理只走模板白名单，绝不接收任意路径；
+#   ⑤ 任何删除前必有备份（.reg / export-driver / Export-ScheduledTask），
+#      备份失败则跳过删除；
+#   ⑥ service_delete / task_delete 删后必回读复核。
+# ============================================================================
+
+
+
+
+
+
+
+
+def nv_vendors():
+    """列出支持的厂商：`[{id, label}]`，给页面厂商下拉用。"""
+    return [{"id": vid, "label": (tpl.get("label") or vid)}
+            for vid, tpl in VENDOR_TEMPLATES.items()]
+
+
+def _nv_driver_items(vendor="nvidia"):
+    """厂商驱动包 = published 是 oem*.inf 且命中 driver 模板。
+
+    ⚠️ 收件箱自带的 `nv_dispi.inf`（published 非 oem）绝不纳入 —— 它是系统
+    自带驱动，删了会造成显示异常。
+
+    AMD/Intel 的 provider 会命中大量 System / Extension 类 chipset 驱动，
+    模板声明 `driver.class_guids` 时只放显示类通过（nvidia 无此字段，保持现状）。
+    """
+    from services import drivers as D
+    tpl = _nv_tmpl(vendor)
+    out = []
+    for d in D.enum_drivers():
+        pn = str(d.get("published") or "").lower()
+        if pn.startswith("oem") and pn.endswith(".inf") and D.driver_match(d, tpl):
+            class_guids = ((tpl.get("driver") or {}).get("class_guids") or ())
+            if class_guids and not D.driver_class_match(d, class_guids):
+                continue
+            out.append(d)
+    return out
+
+
+
+
+
+
+
+
+# ---------------------------------------------------------------------------
+# A. 通用驱动卸载（保守）
+# ---------------------------------------------------------------------------
+def driver_packages():
+    """枚举 + 分类第三方 / 系统内置驱动。
+
+    返回 `[{published, original, provider, class_name, version, signer,
+    third_party, vendor}]`；`third_party=True` 表示 published 形如 oem*.inf
+    （可卸载），否则系统内置（只读禁勾选）。
+    """
+    from services import drivers as D
+    out = []
+    for d in D.enum_drivers():
+        pn = str(d.get("published") or "")
+        third = bool(pn.lower().startswith("oem") and pn.lower().endswith(".inf"))
+        vendor = ""
+        for vid, tpl in VENDOR_TEMPLATES.items():
+            if D.driver_match(d, tpl):
+                vendor = tpl.get("label") or vid
+                break
+        out.append({"published": pn,
+                    "original": d.get("original") or "",
+                    "provider": d.get("provider") or "",
+                    "class_name": d.get("class_name") or "",
+                    "class_guid": d.get("class_guid") or "",
+                    "version": d.get("version") or "",
+                    "signer": d.get("signer") or "",
+                    "third_party": third,
+                    "vendor": vendor})
+    return out
+
+
+
+
+
+
+
+
+# ---------------------------------------------------------------------------
+# B. NVIDIA 检测 / 模板 / 安全闸
+# ---------------------------------------------------------------------------
+def service_exists(name):
+    """服务是否仍存在：用注册表 `SYSTEM\\CurrentControlSet\\Services\\<name>`
+    是否存在判定（**不用 `sc query`** —— 它被安全策略拦时恒假阴性）。
+    """
+    if not name:
+        return False
+    return _key_exists("HKLM", r"SYSTEM\CurrentControlSet\Services\%s" % name)
+
+
+def nv_services_list(vendor="nvidia"):
+    """列出厂商服务名：`services.prefix` 前缀 + `services.names` 显式名单
+    （仍受 CRITICAL_SERVICES + 模板 blocklist 两闸）。"""
+    tpl = _nv_tmpl(vendor)
+    svc = tpl.get("services") or {}
+    prefixes = tuple(str(x).lower() for x in (svc.get("prefix") or ()))
+    names = {str(x).lower() for x in (svc.get("names") or ())}
+    block = {str(x).lower() for x in (tpl.get("blocklist_services") or ())}
+    out = []
+    for name in _subkeys("HKLM", r"SYSTEM\CurrentControlSet\Services"):
+        low = name.lower()
+        if block and low in block:
+            continue
+        if low in CRITICAL_SERVICES:
+            continue
+        if low in names or (prefixes and low.startswith(prefixes)):
+            out.append(name)
+    out.sort()
+    return out
+
+
+def _nv_task_kw_hit(text, kws):
+    """文本是否命中任一关键词（词边界：kw 前后不能紧跟小写字母）。
+
+    计划任务与配套软件共用；避免 ati/arc/intel/amd 这类短词误伤
+    comparative / native / search / intelligence / corporation。
+    """
+    low = (text or "").lower()
+    for kw in (kws or ()):
+        kw = str(kw).lower()
+        if kw and re.search(r"(?<![a-z])%s(?![a-z])" % re.escape(kw), low):
+            return True
+    return False
+
+
+def nv_tasks_list(vendor="nvidia"):
+    """列出厂商相关计划任务：`tasks.names` 显式名单（叶名逐项相等，先判）
+    + `tasks.keywords` 词边界匹配；排除 `\\Microsoft\\` 开头的系统任务。"""
+    tpl = _nv_tmpl(vendor)
+    tasks = tpl.get("tasks") or {}
+    names = {str(x).lower() for x in (tasks.get("names") or ())}
+    kws = tuple(str(x).lower() for x in (tasks.get("keywords") or ()))
+    out = []
+    for path, name in _task_list_raw():
+        if not name or name.lower().startswith("microsoft\\"):
+            continue
+        full = path + name
+        if full.lower().startswith("\\microsoft\\"):
+            continue
+        leaf = str(name).lower()
+        if names and leaf in names:
+            out.append(full)
+            continue
+        if _nv_task_kw_hit(name + " " + full, kws):
+            out.append(full)
+    out.sort()
+    return out
+
+
+def _nv_filter_values(vendor="nvidia"):
+    """读显示类 UpperFilters / LowerFilters 里的 nv* 条目（只读）。"""
+    tpl = _nv_tmpl(vendor)
+    reg = tpl.get("registry") or {}
+    fk = reg.get("filter_key") or ""
+    prefixes = tuple(str(x).lower() for x in reg.get("filter_prefix") or ())
+    out = []
+    for value in ("UpperFilters", "LowerFilters"):
+        nv_entries = [e for e in _reg_multi_read("HKLM", fk, value)
+                      if any(e.lower().startswith(p) for p in prefixes)]
+        if nv_entries:
+            out.append({"value": value, "nv_entries": nv_entries})
+    return out
+
+
+def nv_companion_list(vendor="nvidia"):
+    """列出厂商配套软件；`exclude_kw` 整项剔除、`optional_kw` 打 `optional` 标记。
+
+    ⚠️ 关键词用**词边界**匹配：AMD 的 `ati` 若做子串匹配会命中
+    "Corporation"（a-ti-on），导致几乎每个大厂软件都被误判成 AMD。
+    """
+    tpl = _nv_tmpl(vendor)
+    comp = tpl.get("companion") or {}
+    name_kw = tuple(str(x).lower() for x in comp.get("name_kw") or ())
+    pub_kw = tuple(str(x).lower() for x in comp.get("publisher_kw") or ())
+    exclude_kw = tuple(str(x).lower() for x in comp.get("exclude_kw") or ())
+    optional_kw = tuple(str(x).lower() for x in comp.get("optional_kw") or ())
+    dev_pub_kw = tuple(str(x).lower() for x in comp.get("devtools_pub_kw") or ())
+    dev_name_kw = tuple(str(x).lower() for x in comp.get("devtools_name_kw") or ())
+    out = []
+    for it in list_software(force=False):
+        nm = str(it.get("name") or "").lower()
+        pub = str(it.get("publisher") or "").lower()
+        blob = nm + " " + pub
+        if _nv_task_kw_hit(blob, exclude_kw):
+            continue
+        # 开发工具（如 CUDA 全家桶）：publisher 命中厂商 AND 名字命中开发工具关键词，
+        # 双条件 → optional（默认不勾选，用户可勾选一并卸载）。放在正常配套之前判断，
+        # 避免被 name_kw 误归入必选项。
+        if dev_pub_kw and _nv_task_kw_hit(pub, dev_pub_kw) \
+                and _nv_task_kw_hit(nm, dev_name_kw):
+            it = dict(it)
+            it["optional"] = True
+            out.append(it)
+            continue
+        if _nv_task_kw_hit(nm, name_kw) or _nv_task_kw_hit(pub, pub_kw):
+            it = dict(it)
+            it["optional"] = bool(_nv_task_kw_hit(blob, optional_kw))
+            out.append(it)
+    return out
+
+
+def _nv_detect(vendor="nvidia"):
+    """只读检测厂商残留（6 组），返回 `(detect, found, groups)`。"""
+    tpl = _nv_tmpl(vendor)
+    label = _nv_label(vendor)
+    drv_hits = _nv_driver_items(vendor)
+    services = nv_services_list(vendor)
+    reg = tpl.get("registry") or {}
+    reg_soft_hklm = [p for p in (reg.get("soft_hklm") or ()) if _key_exists("HKLM", p)]
+    reg_soft_hkcu = [p for p in (reg.get("soft_hkcu") or ()) if _key_exists("HKCU", p)]
+    filters = _nv_filter_values(vendor)
+    reg_values = list(reg.get("values") or ())
+    dirs = [p for p in (tpl.get("dirs") or ()) if os.path.isdir(os.path.expandvars(p))]
+    tasks = nv_tasks_list(vendor)
+    companion = nv_companion_list(vendor)
+
+    detect = {
+        "drivers": drv_hits,
+        "services": services,
+        "reg_soft_hklm": reg_soft_hklm,
+        "reg_soft_hkcu": reg_soft_hkcu,
+        "filters": filters,
+        "reg_values": reg_values,
+        "dirs": dirs,
+        "tasks": tasks,
+        "companion": companion,
+    }
+    found = bool(drv_hits or services or reg_soft_hklm or reg_soft_hkcu
+                 or filters or dirs or tasks or companion)
+    groups = [
+        {"id": "drv_pkg", "name": "驱动包（oem*.inf）", "count": len(drv_hits),
+         "detail": "pnputil /delete-driver 前先 export-driver 备份"},
+        {"id": "services", "name": "%s 服务" % label, "count": len(services),
+         "detail": "stop → 禁用 → 删除，删前 .reg 备份、删后回读"},
+        {"id": "registry", "name": "注册表项",
+         "count": len(reg_soft_hklm) + len(reg_soft_hkcu) + len(filters) + len(reg_values),
+         "detail": "服务键 / SOFTWARE 项 / 显示类过滤器值 / 声明注册表值（只删值）"},
+        {"id": "dirs", "name": "残留目录", "count": len(dirs),
+         "detail": "回收站式删除，仅模板白名单目录"},
+        {"id": "tasks", "name": "计划任务", "count": len(tasks),
+         "detail": "Export-ScheduledTask 备份 → Unregister → 回读"},
+        {"id": "companion", "name": "配套软件", "count": len(companion),
+         "detail": "%s 配套软件（可选默认不卸）" % label},
+    ]
+    return detect, found, groups
+
+
+def nv_components(vendor="nvidia"):
+    """只读检测厂商残留，返回 `{vendor, label, warning, found, detect, groups}`。"""
+    tpl = _nv_tmpl(vendor)
+    detect, found, groups = _nv_detect(vendor)
+    return {"vendor": vendor, "label": _nv_label(vendor),
+            "warning": tpl.get("warning") or "",
+            "found": found, "detect": detect, "groups": groups}
+
+
+def nv_driver_backup(vendor="nvidia", on_each=None):
+    """备份**全部**厂商驱动包（export-driver 到 BK_DRIVERS）。不可跳过。"""
+    label = _nv_label(vendor)
+    items = _nv_driver_items(vendor)
+    if not items:
+        return {"ok": True, "done": 0, "failed": [], "msg": "没有找到 %s 驱动包" % label}
+    if not is_admin():
+        return {"ok": False, "done": 0, "failed": [d["published"] for d in items],
+                "msg": "需要管理员权限"}
+    done, failed = [], []
+    for i, d in enumerate(items, 1):
+        r = driver_package_backup(d["published"])
+        (done if r.get("ok") else failed).append(d["published"])
+        if on_each is not None:
+            try:
+                on_each(i, len(items), d["published"], r)
+            except Exception:
+                pass
+    return {"ok": not failed, "done": len(done), "failed": failed,
+            "msg": "已备份 %d 个 %s 驱动包，失败 %d 个" % (len(done), label, len(failed))}
+
+
+def _nv_ar_snapshot_path(vendor="nvidia"):
+    return os.path.join(DATA, "nv_autoreinstall_%s.json" % vendor)
+
+
+
+
+def nv_reinstall_state(vendor="nvidia"):
+    """读当前「自动重装」开关状态。返回 `{exists, value, blocked, msg}`。"""
+    tpl = _nv_tmpl(vendor)
+    ar = tpl.get("auto_reinstall") or {}
+    path = ar.get("path") or r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\DriverSearching"
+    value = ar.get("value") or "SearchOrderConfig"
+    off = int(ar.get("off", 0))
+    exists, _typ, data = reg_read(path, value)
+    blocked = bool(exists and data == off)
+    return {"exists": exists, "value": data, "blocked": blocked,
+            "msg": ("当前已阻止自动重装" if blocked
+                    else ("当前未阻止自动重装" if not exists else "当前值：%s" % data))}
+
+
+# ---------------------------------------------------------------------------
+# C. NVIDIA 深度清理
+# ---------------------------------------------------------------------------
+def _svc_allowed(name):
+    """service_delete 只允许删除厂商模板声明的服务（前缀 + names 显式名单）。
+
+    这是**独立**于调用方 `nv_services_list` 的第二道闸 —— 即使未来某个调用点
+    传错了名字，非模板服务也会在这里被拒，绝不发出 sc 命令。
+    """
+    low = str(name or "").lower()
+    if not low:
+        return False
+    for tpl in VENDOR_TEMPLATES.values():
+        svc = tpl.get("services") or {}
+        prefixes = svc.get("prefix") or ()
+        names = {str(x).lower() for x in (svc.get("names") or ())}
+        if low in names or any(low.startswith(str(p).lower()) for p in prefixes):
+            return True
+    return False
+
+
+def service_delete(name):
+    """停止 → 禁用 → 删除一个服务，删前 .reg 备份、删后回读复核。
+
+    两道安全闸：① 绝不触碰 CRITICAL_SERVICES；② 非厂商模板服务一律拒绝
+    —— 不依赖调用方过滤。
+    """
+    if not name:
+        return {"ok": False, "name": name, "note": "服务名为空", "manual_cmd": ""}
+    low = str(name).lower()
+    if low in CRITICAL_SERVICES:
+        return {"ok": False, "name": name, "note": "关键系统服务，禁止删除", "manual_cmd": ""}
+    if not _svc_allowed(name):
+        return {"ok": False, "name": name, "note": "非厂商模板服务，已拦截", "manual_cmd": ""}
+    if not is_admin():
+        return {"ok": False, "name": name, "note": "需要管理员权限", "manual_cmd": ""}
+    sub = r"SYSTEM\CurrentControlSet\Services\%s" % name
+    if not _key_exists("HKLM", sub):
+        return {"ok": True, "name": name, "note": "服务已不存在", "manual_cmd": ""}
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    bk = _reg_backup("HKLM", sub, stamp)
+    if not bk:
+        return {"ok": False, "name": name, "note": "备份失败，未删除（安全起见跳过）",
+                "manual_cmd": "sc delete %s" % name}
+    run(["sc", "stop", name])
+    run(["sc", "config", name, "start=", "disabled"])
+    run(["sc", "delete", name])
+    if not service_exists(name):
+        return {"ok": True, "name": name,
+                "note": "已删除（.reg 备份 %s）" % os.path.basename(bk), "manual_cmd": ""}
+    return {"ok": False, "name": name, "note": "删除后服务仍存在",
+            "manual_cmd": "sc delete %s" % name}
+
+
+def task_delete(full_name):
+    """删除一个计划任务：Export-ScheduledTask 备份 → Unregister → 回读复核。
+
+    ⚠️ 全程走 PowerShell（schtasks 被安全策略拦，rc 恒 2）。
+    """
+    path, tname = _task_split(full_name)
+    manual = "Unregister-ScheduledTask -TaskName '%s' -TaskPath '%s' -Confirm:$false" % (
+        tname.replace("'", "''"), path.replace("'", "''"))
+    if not tname:
+        return {"ok": False, "name": full_name, "note": "任务名无效", "manual_cmd": ""}
+    if not is_admin():
+        return {"ok": False, "name": full_name, "note": "需要管理员权限", "manual_cmd": manual}
+    if not _task_exists(full_name):
+        return {"ok": True, "name": full_name, "note": "任务已不存在", "manual_cmd": ""}
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    safe = re.sub(r"[^0-9A-Za-z_.-]+", "_", full_name)[:80] or "task"
+    bkdir = os.path.join(BK_REGISTRY, "tasks")
+    try:
+        os.makedirs(bkdir, exist_ok=True)
+    except OSError as e:
+        return {"ok": False, "name": full_name, "note": "备份目录创建失败：%s" % e,
+                "manual_cmd": manual}
+    xml = os.path.join(bkdir, "%s_%s.xml" % (stamp, safe))
+    st, why = _rp_run(
+        "$ErrorActionPreference='Stop';"
+        "try { Export-ScheduledTask -TaskName '%s' -TaskPath '%s' "
+        "-ErrorAction Stop | Out-File -Encoding utf8 '%s'; '%s' } "
+        "catch { '%s' + $_.Exception.Message }"
+        % (tname.replace("'", "''"), path.replace("'", "''"),
+           xml.replace("'", "''"), _SRP_OK, _SRP_ERR))
+    if st != "ok" or not os.path.exists(xml):
+        return {"ok": False, "name": full_name,
+                "note": "备份失败，未删除（%s）" % (why or "未生成 XML"), "manual_cmd": manual}
+    st2, why2 = _rp_run(
+        "$ErrorActionPreference='Stop';"
+        "try { Unregister-ScheduledTask -TaskName '%s' -TaskPath '%s' "
+        "-Confirm:$false -ErrorAction Stop; '%s' } "
+        "catch { '%s' + $_.Exception.Message }"
+        % (tname.replace("'", "''"), path.replace("'", "''"), _SRP_OK, _SRP_ERR))
+    if _task_exists(full_name):
+        return {"ok": False, "name": full_name, "note": "删除后任务仍存在（%s）" % (why2 or ""),
+                "manual_cmd": manual}
+    return {"ok": True, "name": full_name, "note": "已删除（XML 备份 %s）" % os.path.basename(xml),
+            "manual_cmd": ""}
+
+
+
+
+
+
+
+
+
+
+
+
+def nv_deepclean_run(selection, on_each=None, vendor="nvidia", should_stop=None,
+                     companion_keys=None):
+    """厂商深度卸载（DDU 式）。
+
+    编排顺序固定：**步骤0 无条件备份全部厂商驱动包** → 服务 → 驱动包 → 注册表
+    → 目录 → 计划任务 → 配套软件。`selection` 为要执行的分组 id 集合/列表；
+    `companion_keys` 透传给第 6 步，只卸载勾选的配套软件。
+    """
+    if not is_admin():
+        return [{"id": "", "ok": False, "note": "需要管理员权限", "manual_cmd": ""}]
+    label = _nv_label(vendor)
+    sel = set(selection or ())
+    results = []
+
+    def emit(gid, ok, note, manual):
+        results.append({"id": gid, "ok": ok, "note": note, "manual_cmd": manual})
+        if on_each is not None:
+            try:
+                on_each(gid, ok, note, manual)
+            except Exception:
+                pass
+
+    # 步骤 0：无条件备份全部厂商驱动包（不可跳过）
+    b = nv_driver_backup(vendor)
+    backup_failed = set(b.get("failed") or [])
+    emit("nv_backup", b.get("ok"), "备份全部 %s 驱动包：%s" % (label, b.get("msg")), "")
+
+    # 1 服务
+    if "services" in sel:
+        svcs = nv_services_list(vendor)
+        notes, allok, manuals = [], True, []
+        for name in svcs:
+            r = service_delete(name)
+            allok = allok and r.get("ok")
+            notes.append("%s：%s" % (name, r.get("note")))
+            if r.get("manual_cmd"):
+                manuals.append(r.get("manual_cmd"))
+        emit("services", allok, "；".join(notes) or "无 %s 服务" % label, "；".join(manuals[:5]))
+
+    # 2 驱动包（备份失败的驱动包一律跳过删除 —— 与通用路径 deepclean_run 一致）
+    if "drv_pkg" in sel:
+        items = _nv_driver_items(vendor)
+        notes, allok, manuals = [], True, []
+        for d in items:
+            pn = d["published"]
+            if pn in backup_failed:
+                allok = False
+                notes.append("%s：备份失败，跳过删除" % pn)
+                continue
+            r = driver_package_delete(pn)
+            allok = allok and r.get("ok")
+            notes.append("%s：%s" % (pn, r.get("msg")))
+            if r.get("manual_cmd"):
+                manuals.append(r.get("manual_cmd"))
+        emit("drv_pkg", allok, "；".join(notes) or "无 %s 驱动包" % label,
+             "；".join(manuals[:5]))
+
+    # 3 注册表（服务键 + SOFTWARE 键 + 显示类过滤器值 + 声明注册表值）
+    if "registry" in sel:
+        reg_results = nv_reg_clean(vendor)
+        flt_results = nv_filter_clean(vendor)
+        val_results = nv_reg_values_clean(vendor)
+        all_results = reg_results + flt_results + val_results
+        allok = all(r.get("ok") for r in all_results) if all_results else True
+        notes = ["注册表 %d 项" % len(reg_results), "过滤器 %d 项" % len(flt_results),
+                 "注册表值 %d 项" % len(val_results)]
+        manuals = [r.get("manual_cmd") for r in all_results if r.get("manual_cmd")]
+        emit("registry", allok, "；".join(notes), "；".join(manuals[:5]))
+
+    # 4 目录
+    if "dirs" in sel:
+        dir_results = nv_dirs_clean(vendor)
+        allok = all(r.get("ok") for r in dir_results) if dir_results else True
+        manuals = [r.get("manual_cmd") for r in dir_results if r.get("manual_cmd")]
+        emit("dirs", allok, "已处理 %d 个目录" % len(dir_results), "；".join(manuals[:5]))
+
+    # 5 计划任务
+    if "tasks" in sel:
+        tasks = nv_tasks_list(vendor)
+        notes, allok, manuals = [], True, []
+        for full in tasks:
+            r = task_delete(full)
+            allok = allok and r.get("ok")
+            notes.append("%s：%s" % (full, r.get("note")))
+            if r.get("manual_cmd"):
+                manuals.append(r.get("manual_cmd"))
+        emit("tasks", allok, "；".join(notes) or "无 %s 计划任务" % label,
+             "；".join(manuals[:5]))
+
+    # 6 配套软件（只卸勾选的 companion_keys）
+    if "companion" in sel:
+        comp_results = nv_companion_clean(vendor, should_stop=should_stop,
+                                          only=companion_keys)
+        allok = all(r.get("ok") for r in comp_results) if comp_results else True
+        manuals = [r.get("manual_cmd") for r in comp_results if r.get("manual_cmd")]
+        notes = "；".join("%s：%s" % (r.get("name"), r.get("note")) for r in comp_results)
+        emit("companion", allok, notes or "无 %s 配套软件" % label, "；".join(manuals[:5]))
+
+    return results
+
+
+def nv_verify(vendor="nvidia"):
+    """净空验证（只读）：重新检测 6 组残留 + 自动重装开关状态。"""
+    label = _nv_label(vendor)
+    detect, found, _g = _nv_detect(vendor)
+    return {"vendor": vendor, "found": found, "leftover": detect,
+            "auto_reinstall": nv_reinstall_state(vendor),
+            "msg": "仍有 %s 残留" % label if found else "未发现 %s 残留" % label}
+
+
+
+
+
 
 
 if __name__ == "__main__":
-    main()
+    # 主入口已随拆分迁到 app.py（portable.spec 打包的也是 app.py）；server.py 只是
+    # 服务端模块，直接 `python server.py` 不会启动软件，故只提示不启动。
+    print("WinToolbox 主入口是 app.py：请运行 python app.py（或双击 启动.bat）")

@@ -1,0 +1,480 @@
+# -*- coding: utf-8 -*-
+"""垃圾清理页面。
+"""
+
+import os
+import re
+import time
+import json
+import queue
+import threading
+from PySide6.QtCore import Qt, QTimer, QThread, Signal, QFileInfo
+from PySide6.QtGui import QBrush, QColor, QFontMetrics, QFont, QIcon, QPixmap
+from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
+                               QLabel, QPushButton, QCheckBox, QComboBox,
+                               QSpinBox, QLineEdit, QTableWidget, QButtonGroup, QAbstractItemView, QFileDialog,
+                               QFileIconProvider,
+                               QTableWidgetItem, QFrame, QScrollArea,
+                               QGridLayout, QMenu, QProgressBar, QSizePolicy,
+                               QTabWidget, QListWidget, QListWidgetItem,
+                               QDialog, QMessageBox, QTextBrowser, QSplitter,
+                               QRadioButton, QGroupBox, QDialogButtonBox)
+from ui_base import native_file_menu, open_power_control, set_startup, show_file_properties
+import theme as T
+import server as S
+from ui_base import (Page, Tasks, ScanCtl, warn, info, confirm, confirm_ex,
+                     batch_run, safety_confirm, plain_name, fit_labels,
+                     fit_kv_text, elide_keep_words, copy_text, attach_reveal,
+                     attach_row_menu, reveal_in_explorer, file_icon,
+                     open_with_default, exe_from_cmd, _row_menu, _table_tsv,
+                     HELP_CPU, DETAIL_ROWS, notice_html)
+from ui_kit import (btn, card, notice, pill, make_table, fill_table, picked_key,
+                    picked_keys, fmt_bytes, fmt_pct, fmt_mbps, fmt_rate,
+                    fmt_linkspeed, fmt_uptime, fmt_temp, fmt_ghz, SortItem,
+                    _sort_num, select_all_button, is_dgpu, gpu_short,
+                    short_cpu_name, short_hw_name, gpu_model_short,
+                    ProgressSpin, running, fade_in)
+from ui_widgets import (NumberTween, BarTween, Sparkline, HueBar, page_active,
+                        restyle, _cls, _set, _rich_text_lines,
+                        _rich_text_height, fit_label)
+from ui_base import settings_save
+
+class CleanupPage(Page):
+    title = "垃圾清理"
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.items = []
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 18, 20, 18)
+        root.setSpacing(12)
+
+        bar = QHBoxLayout()
+        self.btn_scan = btn("开始扫描", "Primary")
+        bar.addWidget(self.btn_scan)
+        self.ctl_clean = ScanCtl(self.btn_scan, lambda *_: self.scan())
+        self.btn_clean = btn("清理所选", "Danger", on_click=self.clean)
+        self.btn_clean.setEnabled(self.win.admin_mode)
+        bar.addWidget(self.btn_clean)
+        bar.addStretch(1)
+        # 文件年龄阈值：只清「够旧」的文件，程序正在用（刚生成）的临时文件不动。
+        # 之前是无差别删目录下所有条目，程序刚创建、稍后才读的临时文件会被误删。
+        bar.addWidget(QLabel("文件年龄："))
+        self.combo_age = QComboBox()
+        for _k in ("normal", "strict", "off"):
+            self.combo_age.addItem(S.JUNK_AGE_LABELS[_k], _k)
+        self.combo_age.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        # 选项文案长（"只清理 30 天前修改的文件"），AdjustToContents 会撑到 341px，
+        # 800×600 下把页面顶出 48px。限宽即可 —— 完整含义在下面的 tooltip 里。
+        # 210 → 190：审计在「数据已加载」的真实环境下测出最小宽仍比视口多 1px，
+        # 再收紧 20px 留出余量（diag 探针测 651 是因为它打桩了数据加载，内容偏短）。
+        self.combo_age.setMaximumWidth(int(190 * (getattr(win, "scale", 1.0) or 1.0)))
+        _m = self.win.settings.get("junk_age_mode", S.JUNK_AGE_DEFAULT)
+        _ix = self.combo_age.findData(_m)
+        self.combo_age.setCurrentIndex(_ix if _ix >= 0 else 0)
+        self.combo_age.setToolTip(
+            "只清理「修改时间」早于该阈值的文件。<br>"
+            "临时文件默认 24 小时、内存/崩溃转储 48 小时 —— "
+            "这样程序正在写、稍后才读的临时文件不会被误删。<br>"
+            "「不限制」会连刚生成的文件一起清，可能让某些程序出错。")
+        self.combo_age.currentIndexChanged.connect(self.on_age_mode)
+        bar.addWidget(self.combo_age)
+        self.sum = pill("—", "")
+        bar.addWidget(self.sum)
+        root.addLayout(bar)
+        root.addWidget(notice(
+            "扫描只统计体积，不会删除东西。清理时正在被占用的文件会自动跳过。<br>"
+            "<b>建议清理</b>（绿色）＝删了没有任何影响；<b>可以清理</b>（蓝色）＝删了会重新生成，"
+            "首次打开可能稍慢；<b>谨慎清理</b>（橙色）＝涉及回收站或系统缓存，默认不勾选，"
+            "请确认后再勾。每项的「说明」列写明了这些文件是什么。<br>"
+            "右侧「文件年龄」决定多新的文件会被留下来 —— "
+            "默认只清 1 天前的临时文件、2 天前的转储，避免误删程序正在用的文件。", "info"))
+
+        # 扫描进度（带百分比）：扫描期间不列数据，扫完一次性列出
+        self.prog_row = QWidget()
+        pr = QHBoxLayout(self.prog_row)
+        pr.setContentsMargins(0, 0, 0, 0)
+        pr.setSpacing(10)
+        self.prog_lb = QLabel(""); self.prog_lb.setObjectName("Muted")
+        self.prog = QProgressBar()
+        self.prog.setRange(0, 100)
+        self.prog.setValue(0)
+        self.prog.setTextVisible(True)
+        self.prog.setFormat("%p%")
+        self.prog.setMinimumWidth(240)
+        pr.addWidget(self.prog_lb, 0)
+        pr.addWidget(self.prog, 1)
+        self.prog_row.setVisible(False)
+        root.addWidget(self.prog_row)
+
+        f, v = card("可清理项目")
+        # 分类：常规清理 / 浏览器缓存 / 系统缓存
+        self.table = make_table(["", "分类", "项目", "建议", "路径", "体积", "文件数", "说明"],
+                                sortable=True)
+        attach_reveal(self.table, lambda t, r: t.item(r, 4).text())   # 第 4 列就是路径
+        self.table.setColumnWidth(0, 34)
+        self.table.itemChanged.connect(lambda *_: self.update_sum())
+        # 空状态：没数据时告诉用户下一步该点什么（不是空白表格）
+        self.table.set_empty_text("还没有扫描结果 —— 点上方「开始扫描」按钮")
+        v.addWidget(self.table, 1)
+        root.addWidget(f, 1)
+
+        # ---- 着色器缓存清理（#14）：可再生缓存，直接删安全 ----
+        f_sh, v_sh = card("着色器缓存")
+        v_sh.addWidget(notice(
+            "显卡着色器缓存（NVIDIA / AMD / DirectX）是<b>可再生缓存</b>："
+            "删掉后首次进游戏 / 程序会重新编译、可能短暂卡顿。\n"
+            "清理只删目录里的文件与子目录，<b>不删目录本身</b>；"
+            "本机没有的目录会自动跳过并说明。", "info"))
+        self.lb_shader = QLabel("尚未扫描。")
+        self.lb_shader.setObjectName("Muted"); self.lb_shader.setWordWrap(True)
+        v_sh.addWidget(self.lb_shader)
+        r_sh = QHBoxLayout()
+        r_sh.addWidget(btn("扫描体积", on_click=self._shader_scan))
+        r_sh.addWidget(btn("清理着色器缓存", "Danger", on_click=self._shader_clean))
+        r_sh.addStretch(1)
+        v_sh.addLayout(r_sh)
+        root.addWidget(f_sh)
+
+        # 全选 / 全不选（挂在顶部工具条「清理所选」右侧）
+        self.btn_all = select_all_button(self.table, on_changed=self.update_sum)
+        bar.insertWidget(bar.indexOf(self.btn_clean) + 1, self.btn_all)
+
+    def first_show(self):
+        """首次进入**自动扫一遍最新的**：扫描期间显示「扫描中…」+ 进度条，
+        ⚠️ 三种做法都试过，这是用户最终要的那个：
+          ① 复用启动预扫快照 → 显示的是几小时前的数（用户：「不要上次的」）
+          ② 进来空着等用户点 → 用户：「不是点扫描才是新的，是自动扫出结果才更新」
+          ③ 自动扫（本实现）→ 进来就转「扫描中」，扫完直接是新的
+
+        """
+        if self.loaded:
+            return
+        self.loaded = True
+        self.scan()
+        self._shader_scan()
+
+    def refresh(self):
+        """重置为待扫描状态：不自动扫，由用户点「开始扫描」触发。"""
+        self._scan_token = getattr(self, "_scan_token", 0) + 1   # 作废进行中的扫描
+        self.items = []
+        self.table.setRowCount(0)
+        self.prog_row.setVisible(False)
+        self.sum.setText("未扫描")
+        self.sum.setObjectName("Pill")
+        self.sum.style().unpolish(self.sum)
+        self.sum.style().polish(self.sum)
+        if hasattr(self, "btn_all"):
+            self.btn_all._refresh()          # 无数据时全选按钮自动置灰
+
+    def _age_scale(self):
+        """当前「文件年龄」档位对应的缩放系数（1.0 = 推荐档）。"""
+        if hasattr(self, "combo_age"):
+            return S.junk_age_scale(self.combo_age.currentData())
+        return S.junk_age_scale(self.win.settings.get("junk_age_mode"))
+
+    def on_age_mode(self, _i):
+        """切换档位：持久化，并按新阈值重扫 —— 阈值会改变每一项的体积。"""
+        if not hasattr(self, "combo_age"):
+            return
+        mode = self.combo_age.currentData() or S.JUNK_AGE_DEFAULT
+        self.win.settings["junk_age_mode"] = mode
+        settings_save(self.win.settings)
+        if self.items:
+            self.scan()          # 已有结果 → 直接按新阈值重扫，避免数字对不上实际
+        else:
+            self.refresh()
+
+    _SCAN_MAX_PAR = 4        # 同时最多跑几个后台扫描（垃圾项彼此独立，4 路足够）
+
+    def scan(self):
+        """并行扫描所有垃圾目录（**限并发**）：起 N 个后台任务，完成一个补一个。"""
+        self._scan_token = getattr(self, "_scan_token", 0) + 1
+        token = self._scan_token
+        scale = self._age_scale()
+        self.table.setRowCount(0)
+        self.items = []
+        targets = [t["id"] for t in S.junk_targets(scale)] + ["recyclebin"]
+        total = len(targets)
+        self.prog_row.setVisible(True)
+        self.prog.setRange(0, total)
+        self.prog.setValue(0)
+        self.prog_lb.setText("正在扫描 0/%d…" % total)
+        self.sum.setText("扫描中…")
+        self.win.busy("正在扫描垃圾文件…")
+        self._res = {}
+        self._done_n = 0
+        # 限并发：早先是把 20 个目标一次性全丢出去 = 同时 20 个 QThread 一起跑、
+        # 一起收尾（线程抖动大、资源尖峰）。改成「起 N 个，完成一个补一个」。
+        self._pend = list(targets)
+        self._scan_total = total
+        for _ in range(min(self._SCAN_MAX_PAR, total)):
+            self._start_one(token)
+
+    def _start_one(self, token):
+        """从待扫队列取一个目标起任务（限并发：完成一个补一个）。"""
+        if token != getattr(self, "_scan_token", 0):
+            return
+        if not getattr(self, "_pend", None):
+            return
+        tid = self._pend.pop(0)
+        scale = self._age_scale()
+        total = getattr(self, "_scan_total", 0)
+        Tasks.run(self, lambda t=tid, sc=scale: S.junk_item_size(t, sc),
+                  lambda r, tk=token: self._one_done(tk, r, total),
+                  on_fail=lambda _m, tk=token: self._one_step(tk, total))
+
+    def _one_done(self, token, r, total):
+        if token != getattr(self, "_scan_token", 0):
+            return
+        if r:
+            self._res[r["id"]] = r
+        self._one_step(token, total)
+
+    def _one_step(self, token, total):
+        if token != getattr(self, "_scan_token", 0):
+            return
+        self._done_n += 1
+        self.prog.setValue(self._done_n)
+        self.prog_lb.setText("正在扫描 %d/%d…" % (self._done_n, total))
+        if self._done_n >= total:
+            self._finish(token)
+        else:
+            self._start_one(token)      # 补位，保持最多 _SCAN_MAX_PAR 个在跑
+
+    def _finish(self, token):
+        if token != getattr(self, "_scan_token", 0):
+            return
+        self._pend = []                  # 收尾：清掉未起的队列（重扫会重建）
+        if hasattr(self, "ctl_clean"):
+            self.ctl_clean.finish()      # 每项都是独立小任务，收尾时统一复位按钮
+        order = [t["id"] for t in S.junk_targets(self._age_scale())] + ["recyclebin"]
+        items = [self._res[i] for i in order if i in self._res]
+        self.items = items
+        # 扫完一次性填表（填表期间关排序，避免行错位）
+        self.table.setSortingEnabled(False)
+        self.table.setRowCount(0)
+        for x in items:
+            i = self.table.rowCount()
+            self.table.insertRow(i)
+            lv = x.get("level") or "ok"
+            grp = x.get("group") or "常规清理"
+            cb = QTableWidgetItem()
+            cb.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
+            # 默认只勾「建议清理 / 可以清理」，谨慎项留空由用户自己决定
+            cb.setCheckState(Qt.Unchecked if lv == "caution" else Qt.Checked)
+            cb.setData(Qt.UserRole, x["id"])     # 排序后仍能对上数据
+            self.table.setItem(i, 0, cb)
+
+            it_grp = SortItem(grp)
+            it_grp.setFlags(it_grp.flags() & ~Qt.ItemIsEditable)
+            it_grp.setData(Qt.UserRole + 1,
+                           {"常规清理": 0, "浏览器缓存": 1, "系统缓存": 2}.get(grp, 3))
+            self.table.setItem(i, 1, it_grp)
+
+            lv_txt, lv_color = {
+                "recommend": ("建议清理", T.get_color("OK", self.win.dark)),
+                "ok": ("可以清理", T.get_color("BLUE", self.win.dark)),
+                "caution": ("谨慎清理", T.get_color("WARN", self.win.dark)),
+            }.get(lv, ("可以清理", T.get_color("BLUE", self.win.dark)))
+            it_lv = SortItem(lv_txt)
+            it_lv.setFlags(it_lv.flags() & ~Qt.ItemIsEditable)
+            it_lv.setForeground(QBrush(QColor(lv_color)))
+            it_lv.setData(Qt.UserRole + 1, {"recommend": 0, "ok": 1, "caution": 2}[lv])
+            it_lv.setToolTip(x.get("what") or "")
+            self.table.setItem(i, 3, it_lv)
+
+            what = x.get("what") or ""
+            # 把该项目的实际年龄阈值写进说明列 —— 用户能直接看到"多新的会被保留"
+            if x.get("min_age_hours"):
+                what += "（只清理 %g 小时前的文件）" % x["min_age_hours"]
+            for col, val in ((2, x["name"]), (4, x["path"]), (5, fmt_bytes(x["size"])),
+                             (6, x["files"]), (7, what)):
+                it = SortItem(str(val))
+                it.setFlags(it.flags() & ~Qt.ItemIsEditable)
+                num = _sort_num(val)
+                if num is not None:
+                    it.setData(Qt.UserRole + 1, num)
+                it.setToolTip(str(val))
+                self.table.setItem(i, col, it)
+            self.table.setRowHeight(i, 40)
+        self.table.setSortingEnabled(True)
+        self.table.setColumnWidth(1, 86)
+        self.table.setColumnWidth(2, 190)
+        self.table.setColumnWidth(3, 82)
+        self.table.setColumnWidth(4, 240)
+        self.table.setColumnWidth(5, 88)
+        self.table.setColumnWidth(6, 64)
+        self.table.setColumnWidth(7, 300)
+        self.prog_lb.setText("扫描完成（%d 项）" % len(items))
+        # 侧栏角标 + 持久化（效果图的 .cnt）：待清理总量上脸，重启后仍在
+        try:
+            _tot = sum(int(x.get("size") or 0) for x in items)
+            # `cat` 是历史字段：junk_targets() 里根本没有这个键（只有 group），
+            # 所以 last_clean["cats"] 恒为 0 —— 已失效，仅作为存档字段保留，
+            # 没有任何读取方（概览页读的是 _junk_live 的 group 口径）。
+            _cats = len({x.get("cat") for x in items if x.get("cat")})
+            self.win.settings["last_clean"] = {"total": _tot, "n": len(items),
+                                               "cats": _cats,
+                                               "ts": time.strftime("%m-%d %H:%M")}
+            # 同时写「本次运行」的实时统计（`_junk_live`）。两项语义不同、都保留：
+            # last_clean = 历史记录（重启后仍在），_junk_live = 本次统计（重启清零）。
+            # 一个目标都没回来（全失败）→ 记「失败」而**不是**填 0：那是没读到，
+            # 不是「没垃圾」（`_done_n` > 0 说明确实扫过、只是全部失败）。
+            _all_failed = (not items) and bool(getattr(self, "_done_n", 0))
+            if _all_failed:
+                self.win._junk_live = {"failed": True, "ts": time.strftime("%H:%M")}
+            else:
+                self.win._junk_live = {
+                    "total": _tot, "n": len(items),
+                    "cats": len({x.get("group") for x in items if x.get("group")}),
+                    "ts": time.strftime("%H:%M"),
+                }
+            settings_save(self.win.settings)
+            # 失败时不动角标：清空角标等于告诉用户「没垃圾」，比留着旧值更误导
+            if not _all_failed:
+                if _tot > 0:
+                    _t = fmt_bytes(_tot).replace(" GB", "G").replace(" MB", "M") \
+                        .replace(" KB", "K")
+                    self.win.set_nav_badge("cleanup", _t)
+                else:
+                    self.win.set_nav_badge("cleanup", "")
+        except (AttributeError, RuntimeError):
+            pass
+        self.prog.setValue(self.prog.maximum())
+        self.prog_row.setVisible(False)
+        self.win.idle()
+        self.update_sum()
+
+    def update_sum(self):
+        total = 0
+        by_id = {x["id"]: x for x in self.items}
+        for r in range(self.table.rowCount()):
+            it = self.table.item(r, 0)
+            if it is not None and it.checkState() == Qt.Checked:
+                x = by_id.get(it.data(Qt.UserRole))
+                if x:
+                    total += x["size"]
+        self.sum.setText("可清理 " + fmt_bytes(total))
+        # 扫描透明度：告诉用户本次检查了多少位置、多少个没读到内容
+        # （空目录 / 无权限 / 被占用而跳过）—— 否则会觉得「怎么比别的软件扫得少」
+        try:
+            _n = len(self.items)
+            _empty = [x for x in self.items if not x.get("size") and not x.get("files")]
+            if _n:
+                _names = chr(10).join("· " + (x.get("name") or "") for x in _empty[:14])
+                self.sum.setToolTip(
+                    "本次检查了 %d 个位置；其中 %d 个没有可清理内容"
+                    "（目录为空，或读取权限不足 / 文件被占用而跳过）：" % (_n, len(_empty))
+                    + chr(10) + (_names or "（无）"))
+        except Exception:
+            pass
+        b = getattr(self, "btn_all", None)
+        if b is not None:
+            b._refresh()                 # 全选按钮文案与计数跟着勾选状态走
+
+    def clean(self):
+        if not self.win.admin_mode:
+            return self._need_admin()
+        ids, total = [], 0
+        by_id = {x["id"]: x for x in self.items}
+        for r in range(self.table.rowCount()):
+            it = self.table.item(r, 0)
+            if it and it.checkState() == Qt.Checked:
+                tid = it.data(Qt.UserRole)
+                if tid and by_id.get(tid, {}).get("size", 0) > 0:
+                    ids.append(tid)
+                    total += by_id[tid]["size"]
+        if not ids:
+            return info(self, "没有选择任何项。")
+        caution = [by_id[i]["name"] for i in ids
+                   if (by_id[i].get("level") == "caution")]
+        tip = ""
+        if caution:
+            tip = ("\n\n⚠️ 其中包含谨慎项：\n  · " + "\n  · ".join(caution) +
+                   "\n（回收站清空后不可恢复；Prefetch 删除后短期内程序启动会变慢）")
+        # 「是否备份」摆到确认框里让用户当场选 —— 以前是静默决定处置方式，
+        # 用户既看不到也选不了。回收站每个文件都要建记录，实测约 45 毫秒/个，
+        # 所以把预计耗时也写出来，由用户自己权衡。
+        _n_files = sum(int(x.get("files") or 0) for x in self.items
+                       if x["id"] in ids)
+        _est = max(1, int(_n_files * 0.045))
+        _est_txt = ("约 %d 分钟" % round(_est / 60)) if _est >= 90 else ("约 %d 秒" % _est)
+        _ok, _bak = confirm_ex(
+            self, "确认清理",
+            "将清理约 %s 的临时/缓存文件（%d 个文件）。\n\n"
+            "「文件年龄」当前为：%s\n"
+            "（比这个时间新的文件会原样保留，不参与清理）\n\n"
+            "不勾选备份时：直接删除，速度最快。\n"
+            "勾选备份时：先移入回收站（可还原），但预计慢 %s。%s"
+            % (fmt_bytes(total), _n_files,
+               S.JUNK_AGE_LABELS.get(self.combo_age.currentData(), ""),
+               _est_txt, tip),
+            backup_label="删除前移入回收站（可还原，但很慢）",
+            backup_default=False,
+            backup_note="提示：临时文件/缓存删了通常没有影响；"
+                        "只有拿不准时才需要勾选。")
+        if not _ok:
+            return
+        self.win.busy("正在清理…")
+        scale = self._age_scale()
+
+        def _on_cleaned(r):
+            self.win.idle()
+            freed = sum(x.get("freed", 0) for x in r)
+            kept = sum(x.get("skipped", 0) for x in r)
+            rec = sum(x.get("recycled", 0) for x in r)
+            self.scan()                      # 先启动扫描（异步），对话框期间后台已在跑
+            self.win.notify_changed("overview")   # 磁盘余量变了 → 概览页存储重读
+            msg = "清理完成，释放 %s" % fmt_bytes(freed)
+            if rec:
+                msg += "\n\n其中 %d 个文件已移入回收站，可从回收站还原。" % rec
+            if kept:
+                # 如实报出保留数量：这正是"时间阈值"在起作用，别让用户以为漏清了
+                msg += "\n\n另有 %d 个较新的文件按年龄阈值保留了下来。" % kept
+            info(self, msg)
+        Tasks.run(self, lambda: S.clean_junk(ids, scale, _bak), _on_cleaned,
+                  on_fail=lambda m: (self.win.idle(), warn(self, m))[1])
+
+    def _shader_scan(self):
+        """扫描着色器缓存目录体积（只读，逐目录 + 合计）。"""
+        def done(r):
+            r = r or {}
+            items = r.get("items") or []
+            parts = []
+            for it in items:
+                if it.get("exists"):
+                    parts.append("%s：%s（%d 个文件）"
+                                 % (it["label"], fmt_bytes(it["size"]), it["files"]))
+                else:
+                    parts.append("%s：本机未找到" % it["label"])
+            self.lb_shader.setText(
+                "合计 %s" % fmt_bytes(r.get("total_size") or 0)
+                + ("\n" + "\n".join(parts) if parts else ""))
+
+        Tasks.run(self, S.shader_cache_scan, done,
+                  on_fail=lambda m: self.load_fail(self.lb_shader, "着色器缓存", m))
+
+    def _shader_clean(self):
+        """清空本机存在的着色器缓存目录内容（不删目录本身）。"""
+        if not confirm(self, "清理着色器缓存",
+                       "将清空本机存在的显卡着色器缓存目录内容。\n\n"
+                       "着色器缓存是可再生缓存，删除安全；但首次进游戏 / 程序会"
+                       "重新编译、可能短暂卡顿。\n只删目录里的文件与子目录，"
+                       "不删目录本身。"):
+            return
+        self.win.busy("正在清理着色器缓存…")
+
+        def done(r):
+            self.win.idle()
+            r = r or {}
+            msg = "已清理 %s，删除 %d 个文件" % (
+                fmt_bytes(r.get("freed") or 0), r.get("removed_files") or 0)
+            errs = r.get("errors") or []
+            if errs:
+                msg += "\n\n失败 %d 项：\n· %s" % (len(errs), "\n· ".join(errs[:10]))
+            info(self, msg)
+            self._shader_scan()          # 清理后重扫，回读复核剩余体积
+
+        Tasks.run(self, lambda: S.shader_cache_clean(), done,
+                  on_fail=lambda m: (self.win.idle(), warn(self, m))[1])

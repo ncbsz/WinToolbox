@@ -10,7 +10,10 @@ import json
 import os
 import io
 import ast
+import ctypes
+import importlib
 import winreg
+import inspect
 import re
 import sys
 import tempfile
@@ -23,6 +26,23 @@ from PySide6.QtWidgets import (QApplication, QMessageBox, QLabel, QLineEdit)
 from PySide6.QtCore import QTimer, QEventLoop
 
 import app as A
+
+# ⚠️ 惰性加载断言（1.6 / R06）必须在"刚 import 完 app"这一刻取快照：
+#    之后任何一个 goto / A.XxxPage 访问都会把页面模块 import 进来，快照就污染了。
+_PAGES_AT_BOOT = set(m for m in sys.modules if (m or "").startswith("pages"))
+
+# 1.6：页面模块改成按需 import，但本审计的打桩机制（`_stub`）是"遍历 sys.modules
+# 里已导入的 pages.* 再逐个 setattr"。页面晚导入 = 打桩覆盖不到 → 审计会弹出
+# **真实**模态框 → 卡死（正是 `_stub` 注释里那个 15 分钟的坑，只是触发原因换了）。
+# 所以取完快照后主动 import 全部页面模块：只 import 模块（`pages/*.py` 顶层无副作用，
+# 已 AST 核对），**不创建任何控件**；产品启动路径完全不受影响，本文件的断言
+# 覆盖范围与 1.6 之前一致。
+for _k, _n, _spec in A.MainWindow.NAV:
+    try:
+        importlib.import_module(_spec.partition(":")[0])
+    except Exception as _e:
+        print("[warn] 页面模块导入失败：%s（%r）" % (_spec.partition(":")[0], _e))
+
 import theme as T
 import server as S
 
@@ -42,17 +62,46 @@ def need(cond, msg):
 
 
 # ---------------- 全局打桩：弹窗、写操作 ----------------
-A.info = lambda *a, **k: None
-A.warn = lambda *a, **k: None
-A.confirm = lambda *a, **k: False
+def _stub(name, value):
+    """打桩：同时打到 app 和所有已导入的 pages 模块。
+
+    ⚠️ 2026-10-25 拆分后，页面用的是**自己模块里**的名字
+    （`from ui_base import confirm`），只设 `A.confirm` 完全没用 ——
+    页面照样弹真对话框（实测审计卡死 15 分钟等用户点保存框）。
+    **所有对 A.<名字> 的打桩都必须走这里**。
+    """
+    setattr(A, name, value)
+    for _mn, _m in list(sys.modules.items()):
+        if not (_mn or "").startswith("pages."):
+            continue
+        if hasattr(_m, name):
+            setattr(_m, name, value)
+
+
+def _stub_srv(name, value):
+    """打桩数据层：同时打到 server 与所有 services 模块。
+
+    ⚠️ 拆分后 services/* 函数内部互调走的是**自己模块里**的名字
+    （如 `from services._win import _k32`），只设 S.<名字> 完全无效。
+    """
+    setattr(S, name, value)
+    for _mn, _m in list(sys.modules.items()):
+        if (_mn or "").startswith("services."):
+            if hasattr(_m, name):
+                setattr(_m, name, value)
+
+
+_stub("info", lambda *a, **k: None)
+_stub("warn", lambda *a, **k: None)
+_stub("confirm", lambda *a, **k: False)
 # confirm_ex 返回 (是否继续, 是否备份)；默认不继续，避免无人值守时弹出模态框
-A.confirm_ex = lambda *a, **k: (False, False)
+_stub("confirm_ex", lambda *a, **k: (False, False))
 A.QMessageBox.information = staticmethod(lambda *a, **k: None)
 A.QMessageBox.warning = staticmethod(lambda *a, **k: None)
 
 calls = {"settings_save": [], "set_startup": []}
-A.settings_save = lambda d: (calls["settings_save"].append(dict(d)), True)[1]
-A.set_startup = lambda v: (calls["set_startup"].append(v), True)[1]
+_stub("settings_save", lambda d: (calls["settings_save"].append(dict(d)), True)[1])
+_stub("set_startup", lambda v: (calls["set_startup"].append(v), True)[1])
 # DNS 延迟口径已改为 ICMP ping —— 测试里一律打桩，避免真实发包（慢且不确定）
 PING_CALLS = []
 
@@ -65,7 +114,7 @@ def _fake_ping(ip, *a, **k):
         return 10
 
 
-S.ping_ms = _fake_ping
+_stub_srv("ping_ms", _fake_ping)
 
 _orig = {"enter": None, "none": None}
 
@@ -103,10 +152,20 @@ chk(isinstance(win.settings, dict), "restore_now 后 settings 仍为 dict")
 
 tmp_dir = tempfile.mkdtemp(prefix="wtb_audit_")
 exp_path = os.path.join(tmp_dir, "cfg.json")
-A.QFileDialog = type("FD", (), {
+_FDSTUB = type("FD", (), {
     "getSaveFileName": staticmethod(lambda *a, **k: (exp_path, "")),
     "getOpenFileName": staticmethod(lambda *a, **k: (exp_path, "")),
+    "getExistingDirectory": staticmethod(lambda *a, **k: tmp_dir),
 })
+_stub("QFileDialog", _FDSTUB)
+# ⚠️ 2026-10-25 拆分：SettingsPage 搬到了 pages/settings.py，它用的是**那个模块自己的**
+#    QFileDialog。只打桩 A.QFileDialog 的话，页面会弹出真实模态保存框 → 审计卡死
+#    15 分钟（等不到用户点）。所有用到 QFileDialog 的 pages 模块都要一起打桩。
+try:
+    import pages.settings as _plg
+    _plg.QFileDialog = _FDSTUB
+except Exception:
+    pass
 se.export_cfg()
 chk(os.path.exists(exp_path), "export_cfg 真的写出了文件")
 data = json.load(open(exp_path, encoding="utf-8"))
@@ -128,7 +187,7 @@ def _fake_bk(*a, **k):
     return "（测试打桩，不落盘）"
 
 
-A.confirm = lambda *a, **k: True
+_stub("confirm", lambda *a, **k: True)
 S.profile_backup_current = _fake_bk
 try:
     se.import_cfg()
@@ -145,7 +204,21 @@ chk(not win.settings.get("_not_a_setting"),
 
 # --- 「导入设置」必须**真的应用到界面**（用户反馈：导入后没有任何改动效果）---
 #     原来只改 settings 字典，主题/色/各控件都不动 → 看着像没生效。
-_set_src = io.open(A.__file__, encoding="utf-8").read()
+def _pgs_src():
+    """app.py + 全部 pages/*.py 的拼接源码（拆分后所有按源码检查都用它）。"""
+    out = [io.open(A.__file__, encoding="utf-8").read()]
+    d = os.path.join(os.path.dirname(A.__file__), "pages")
+    if os.path.isdir(d):
+        for f in sorted(os.listdir(d)):
+            if f.endswith(".py") and f != "__init__.py":
+                out.append(io.open(os.path.join(d, f), encoding="utf-8").read())
+    ub = os.path.join(os.path.dirname(A.__file__), "ui_base.py")
+    if os.path.exists(ub):
+        out.append(io.open(ub, encoding="utf-8").read())
+    return "\n".join(out)
+
+
+_set_src = _pgs_src()
 
 
 def _method_src(_src, _sig):
@@ -192,11 +265,11 @@ se.import_cfg()
 chk(len(calls["settings_save"]) == 0, "非法 JSON 时不落盘（只提示）")
 
 # 开机自启：失败分支要回退复选框
-A.set_startup = lambda v: False
+_stub("set_startup", lambda v: False)
 se.cb_startup.setChecked(True)
 se.on_startup(True)
 chk(se.cb_startup.isChecked() is False, "开机自启失败时复选框回退")
-A.set_startup = lambda v: (calls["set_startup"].append(v), True)[1]
+_stub("set_startup", lambda v: (calls["set_startup"].append(v), True)[1])
 
 print()
 print("=" * 62)
@@ -410,7 +483,7 @@ def _counting_probe(ip, domain, timeout=1.5, measured=3, comm=False):
     return {"ok": True, "ms": 10.0, "answer": "1.2.3.4"}
 
 
-S._dns_probe = _counting_probe
+_stub_srv("_dns_probe", _counting_probe)
 try:
     _n = len(S.DNS_SERVERS["domestic"])
     _t0 = _time.time()
@@ -426,14 +499,14 @@ try:
     _ms = [x["ms"] for x in _rr if x["ok"]]
     chk(_ms == sorted(_ms), "可用项按毫秒升序")
 finally:
-    S._dns_probe = _real_probe2
+    _stub_srv("_dns_probe", _real_probe2)
 
 # 代码 bug 类异常必须上抛（不许被兜底 except 吞掉后静默变串行）
 def _buggy_probe(ip, domain, timeout=1.5, measured=3, comm=False):
     raise ValueError("simulated code bug (unpacking)")
 
 
-S._dns_probe = _buggy_probe
+_stub_srv("_dns_probe", _buggy_probe)
 try:
     _raised = False
     try:
@@ -442,7 +515,7 @@ try:
         _raised = True
     chk(_raised, "代码 bug（ValueError）会向上抛出，不被静默吞掉退化成串行")
 finally:
-    S._dns_probe = _real_probe2
+    _stub_srv("_dns_probe", _real_probe2)
 
 # 环境类异常仍应优雅退化（结果完整）
 import concurrent.futures as _cf2
@@ -456,7 +529,7 @@ class _BoomTpe:
 
 
 _cf2.ThreadPoolExecutor = _BoomTpe
-S._dns_probe = _counting_probe
+_stub_srv("_dns_probe", _counting_probe)
 try:
     _st2.update(live=0, peak=0, calls=0)
     _rr2 = S.dns_test("foreign", "www.baidu.com")
@@ -465,7 +538,7 @@ try:
     chk(_st2["calls"] == _n2, "兜底每台探测一次（%d 次）" % _st2["calls"])
 finally:
     _cf2.ThreadPoolExecutor = _real_tpe
-    S._dns_probe = _real_probe2
+    _stub_srv("_dns_probe", _real_probe2)
 
 print()
 print("=" * 62)
@@ -533,7 +606,7 @@ def _slow_probe(ip, domain, timeout=1.5, measured=3, comm=False):
     return {"ok": True, "ms": 20.0 + (_st3["n"] % 30), "answer": "1.2.3.4"}
 
 
-S._dns_probe = _slow_probe
+_stub_srv("_dns_probe", _slow_probe)
 try:
     dn.combo.setCurrentIndex(0)          # 国内
     dn.test()
@@ -543,7 +616,7 @@ try:
         pump(0.02)
         _samples.append((_time2.time() - _t0, dn.table.rowCount(), dn._dns_busy))
 finally:
-    S._dns_probe = _real_probe3
+    _stub_srv("_dns_probe", _real_probe3)
 
 _partial = [(t_, n_) for t_, n_, b_ in _samples if 0 < n_ < _N]
 _end = next((t_ for t_, n_, b_ in _samples if not b_), None)
@@ -586,7 +659,7 @@ try:
         "local_dns_servers() 元素结构正确（name/ip）")
     chk(len({s["ip"] for s in local}) == len(local), "本机 DNS 已去重")
 
-    S._dns_probe = _spy_probe
+    _stub_srv("_dns_probe", _spy_probe)
     # 本机模式：服务器集 = 本机在用 + 国内 + 国外；延迟口径 = ICMP ping
     _seen_comm.clear()
     PING_CALLS.clear()
@@ -613,7 +686,7 @@ try:
     chk(len(PING_CALLS) == len(S.DNS_SERVERS["foreign"]),
         "其它模式也走 ICMP ping（%d 台）" % len(PING_CALLS))
 finally:
-    S._dns_probe = _real_probe4
+    _stub_srv("_dns_probe", _real_probe4)
 
 # DNSPage 必须提供「本机 DNS」模式选项
 chk(any(k == "local" for _, k in A.DNSPage.MODES),
@@ -707,12 +780,14 @@ chk("PauseUpdatesExpiryTime" in S._PAUSE_ALL_KEYS
     and "PauseQualityUpdatesEndTime" in S._PAUSE_ALL_KEYS,
     "「开启更新」会清掉全部暂停标记（含 StartTime/EndTime）")
 # 防退回 reg.exe：它在很多机器（含本机）被安全策略拦，写入会静默失败
-_src = io.open(S.__file__, encoding="utf-8").read()
+# ⚠️ set_update/set_defender 已搬进 services/sysctl.py，这里改读该文件源码
+_sc_src = io.open(os.path.join(os.path.dirname(S.__file__), "services", "sysctl.py"),
+               encoding="utf-8").read()
 _bad = []
 for _fn in ("def set_update", "def set_defender"):
-    _i = _src.find(_fn)
-    _j = _src.find("\ndef ", _i + 10)
-    _seg = _src[_i:_j if _j > 0 else _i + 2600]
+    _i = _sc_src.find(_fn)
+    _j = _sc_src.find("\ndef ", _i + 10)
+    _seg = _sc_src[_i:_j if _j > 0 else _i + 2600]
     if '"reg", "add"' in _seg or '"reg",' in _seg:
         _bad.append(_fn)
 chk(not _bad, "set_update / set_defender 都不再调 reg.exe（%s）" % ("有：%s" % _bad
@@ -725,9 +800,9 @@ print()
 print("⑰b 「暂停更新」= 暂停到 2099，**不禁用服务**（2026-10-08 改）")
 # ⚠️ 断言切函数体时**先把 docstring 剥掉** —— docstring 里会提到 NoAutoUpdate
 #    （说明「恢复」会删它），那是注释不是调用，留着这条断言会假 FAIL。
-_i = _src.find("def set_update")
-_j = _src.find("\ndef ", _i + 10)
-_su = _src[_i:_j if _j > 0 else _i + 4000]
+_i = _sc_src.find("def set_update")
+_j = _sc_src.find("\ndef ", _i + 10)
+_su = _sc_src[_i:_j if _j > 0 else _i + 4000]
 _on = _su[_su.find("return results"):]
 # ⚠️ 用 AST 定位「暂停」那半个函数体，三个坑叠在一起（每条都让我假 FAIL 一次）：
 #   ① 顶层 body[0] 是 docstring，它会提到 NoAutoUpdate（「恢复」会删它）；
@@ -736,7 +811,7 @@ _on = _su[_su.find("return results"):]
 #      Return 已经是「恢复」分支的尾部了 —— 我按顶层切分，结果把恢复分支
 #      当成了暂停分支，断言直接假 FAIL。
 # 正确做法：找到 `if not enabled`，检查它的 body。
-_fn = next(n for n in ast.parse(_src).body
+_fn = next(n for n in ast.parse(_sc_src).body
            if isinstance(n, ast.FunctionDef) and n.name == "set_update")
 _pause_if = next((n for n in _fn.body
                   if isinstance(n, ast.If) and isinstance(n.test, ast.UnaryOp)
@@ -764,6 +839,8 @@ chk("update_status()" in _su,
 chk(set(("paused_long", "svc_disabled")) <= set(_upd),
     "update_status 增加 paused_long / svc_disabled（UI 要区分两种「关」）")
 # 语义：paused_long = 暂停到 2099 这一档
+# ⚠️ update_status 仍在 server.py，这里现读 server.py 源码
+_src = io.open(S.__file__, encoding="utf-8").read()
 chk("paused_long" in _src and "until.year >= 2099" in _src,
     "paused_long 的判据是「到期年份 >= 2099」")
 # UI 文案：不能让 pill 显示成「已开启（已暂停）」这种自相矛盾的说法
@@ -801,8 +878,13 @@ def _side_source(main_file, extra_files=(), subdirs=()):
 
 
 def _app_source():
-    """app 侧：app.py + ui_widgets.py + ui_kit.py + pages/*.py + widgets/*.py"""
-    return _side_source(A.__file__, ("ui_widgets.py", "ui_kit.py"),
+    """app 侧：app.py + ui_base.py + ui_widgets.py + ui_kit.py + pages/*.py + widgets/*.py
+
+    ⚠️ ui_base.py 必须列进来（2026-10-25 拆分）：Page / Tasks / confirm 等基础设施
+    都搬过去了，不拼进来的话「这段代码必须这么写」的断言会集体假红。
+    `str.find` 是全文搜索，与拼接顺序无关，所以放哪一位都行。
+    """
+    return _side_source(A.__file__, ("ui_base.py", "ui_widgets.py", "ui_kit.py"),
                         ("pages", "widgets"))
 
 
@@ -812,16 +894,24 @@ def _sv_source():
 
 
 _app_src = _app_source()
+_sv_agg = _sv_source()
 # ⚠️ 「**不该**在 app.py 里出现」这类**负向断言**必须用单文件源码：
 # `_app_src` 是聚合的（含 ui_widgets.py），拿它判"有没有重复定义"会把已经搬走的
 # 符号又数一遍 → 误报（2026-10-18 拆分铺路时踩到）。
-_app_only = io.open(A.__file__, encoding="utf-8").read()
-_pu = _app_src[_app_src.find("def _paint_toggles"):
-                _app_src.find("def _toggle_done")]
+# 2026-10-25 拆分：Page/Tasks/confirm 等基础设施搬到了 ui_base.py。断言里那些
+# 「这段代码必须这么写」的检查跟着搬是没意义的（它们检查的是行为契约，不是文件位置）
+# → 这里把 ui_base.py 也拼进来，让 `in _app_only` 的检查继续有效。
+# ⚠️ 这里全是「包含」式断言，没有「不包含」，所以拼接不会误伤。
+_ui_base_py = os.path.join(os.path.dirname(A.__file__), "ui_base.py")
+_app_only = _pgs_src()
+if os.path.exists(_ui_base_py):
+    _app_only += "\n\n" + io.open(_ui_base_py, encoding="utf-8").read()
+_iapp_src1 = _app_src.find("def _paint_toggles")
+_pu = _app_src[_iapp_src1:_app_src.find("def _toggle_done", _iapp_src1)]
 chk("已暂停到 %s" in _pu, "pill 在暂停态直说「已暂停到 …」")
 chk("暂停更新" in _pu and "恢复更新" in _pu, "按钮在两种状态间切换文案")
-_tu = _app_src[_app_src.find("def toggle_update"):
-               _app_src.find("def toggle_defender")]
+_iapp_src2 = _app_src.find("def toggle_update")
+_tu = _app_src[_iapp_src2:_app_src.find("def toggle_defender", _iapp_src2)]
 chk("2099" in _tu, "确认框写明 2099")
 chk("立即生效" in _tu or "不需要重启" in _tu,
     "确认框说明恢复不用重启（这是相对「禁服务」的核心优势）")
@@ -838,10 +928,10 @@ print("⑰c 暂停 → 恢复：按钮文字与动作必须同一判据（用户
 # 而按钮文字写「恢复更新」→ 用户点恢复毫无反应。
 chk("def _upd_suppressed" in _app_src, "有 _upd_suppressed 统一判据")
 chk(_app_src.count("def _upd_suppressed") == 1, "判据只定义一处")
-_pu2 = _app_src[_app_src.find("def _paint_toggles"):
-                _app_src.find("def _toggle_done")]
-_tu2 = _app_src[_app_src.find("def toggle_update"):
-                _app_src.find("def toggle_defender")]
+_iapp_src3 = _app_src.find("def _paint_toggles")
+_pu2 = _app_src[_iapp_src3:_app_src.find("def _toggle_done", _iapp_src3)]
+_iapp_src4 = _app_src.find("def toggle_update")
+_tu2 = _app_src[_iapp_src4:_app_src.find("def toggle_defender", _iapp_src4)]
 chk("_upd_suppressed()" in _pu2, "按钮文字读 _upd_suppressed")
 chk("_upd_suppressed()" in _tu2, "点击动作也读 _upd_suppressed（两者不会背离）")
 chk("not self._upd_enabled" not in _tu2,
@@ -850,8 +940,8 @@ chk("paused" in _app_src[_app_src.find("def _upd_suppressed"):
                          _app_src.find("def _upd_suppressed") + 500],
     "判据把「暂停」也算进「用不了」")
 # 四种状态逐一核对：按钮文字 == 点击后的动作
-_pg_seg = _app_src[_app_src.find("class OptimizePage"):
-                   _app_src.find("class CpuTunePage")]
+_iapp_src5 = _app_src.find("class OptimizePage")
+_pg_seg = _app_src[_iapp_src5:_app_src.find("class CpuTunePage", _iapp_src5)]
 
 
 def _btn_says(st):
@@ -887,36 +977,94 @@ import inspect as _insp
 chk("opacity" not in _insp.signature(T.build_qss).parameters,
     "build_qss 不再收 opacity 参数")
 chk(not hasattr(A.MainWindow, "set_opacity"), "MainWindow.set_opacity 已删除")
-_src_app2 = io.open(A.__file__, encoding="utf-8").read()
+_src_app2 = _pgs_src()
+_uw_src = io.open(os.path.join(os.path.dirname(A.__file__), "ui_widgets.py"), encoding="utf-8").read()
 chk("slider_op" not in _src_app2 and "spin_op" not in _src_app2,
     "app.py 里没有 slider_op / spin_op 残留")
 # 自绘氛围层（内容区真正的底色，QSS 里 ContentArea 是 transparent）
-_i2 = _src_app2.find("class AtmosphereArea")
-_j2 = _src_app2.find(chr(10) + "class ", _i2 + 10)
-_seg2 = _src_app2[_i2:_j2 if _j2 > 0 else _i2 + 4000]
+_i2 = _uw_src.find("class AtmosphereArea")
+_j2 = _uw_src.find(chr(10) + "class ", _i2 + 10)
+_seg2 = _uw_src[_i2:_j2 if _j2 > 0 else _i2 + 4000]
 chk('T.get_color("BG", dark)' in _seg2,
     "AtmosphereArea 基底色 = 实心主题色 BG")
 chk("opacity" not in _seg2, "AtmosphereArea 里没有 opacity 依赖")
 
 
 print()
-print("⑮ 概览页一屏：CardScroll 让超高卡片可压缩（防小屏溢出回归）")
-chk(hasattr(A, "CardScroll"), "有 CardScroll（卡片内滚动区）")
-_cs_src = _src_app2[_src_app2.find("class CardScroll"):
-                    _src_app2.find("class RadarChart")]
+print("⑮ 概览页 1.6 版式还原：hero 健康分 + 6 指标卡 + 快捷入口(4 卡含网络诊断) + 右栏(系统信息/安全状态/内存清理) + 隐藏桩")
+chk(hasattr(A, "CardScroll"), "有 CardScroll（卡片内滚动区，其他页仍用）")
+_isrc_app26 = _uw_src.find("class CardScroll")
+_cs_src = _uw_src[_isrc_app26:_uw_src.find("class RadarChart", _isrc_app26)]
 chk("def sizeHint" in _cs_src, "CardScroll 重写了 sizeHint")
 chk("_ratio" in _cs_src and "QSize(" in _cs_src,
     "CardScroll.sizeHint 按比例压低高度（让布局愿意压缩它）")
-# 概览页必须把「详细信息」放进 CardScroll
+# 1.6 版式还原（用户拍板）：hero 健康分大卡 + 6 指标卡（cpu/mem/gpu/diskc/ping/trash）
+# + 快捷入口（垃圾清理/电源管理/显卡伪装/网络诊断 四张）+ 右栏（系统信息/安全状态/
+# 内存清理）。原「详细信息 / 性能状态雷达 / 存储分析」移出可视区，保留为隐藏桩 _stub，
+# 喂值链照旧。下面先做源码存在性断言（防整段删除），再做运行时断言（offscreen getattr）。
 _ov_src = _src_app2[_src_app2.find("class OverviewPage"):
                     _src_app2.find("class ", _src_app2.find("class OverviewPage") + 20)]
-chk("CardScroll()" in _ov_src, "概览页「详细信息」卡使用 CardScroll")
-chk("setWidgetResizable(True)" in _ov_src, "CardScroll 开了 widgetResizable")
-# 雷达的可压缩下限：默认 200 会把卡片锁死在 244px（小屏第二个溢出源）
-chk("size=int(124" in _ov_src or "size=int(1" in _ov_src,
-    "雷达传入更小的可压缩下限（默认 200 会锁死卡片最小高度）")
-_rc_src = _src_app2[_src_app2.find("class RadarChart"):
-                    _src_app2.find("class ", _src_app2.find("class RadarChart") + 20)]
+chk("hero_score" in _ov_src and "hero_pills" in _ov_src
+    and "_hero_disk" in _ov_src,
+    "hero 健康分卡恢复（hero_score/hero_pills/_hero_disk）")
+chk('card("快捷入口")' in _ov_src and "_hub_card(" in _ov_src
+    and "hub_fts" in _ov_src,
+    "快捷入口大卡恢复（_hub_card/hub_fts）")
+chk('"netdiag", 3, "network"' in _ov_src
+    and '"网络诊断", "DNS / 网关 / 连通性"' in _ov_src
+    and '"netdiag": "network"' in _ov_src,
+    "快捷入口第 4 张「网络诊断」卡（goto network）")
+chk('card("系统信息")' in _ov_src and "si_rows" in _ov_src
+    and "_si_static" in _ov_src,
+    "右栏「系统信息」卡恢复（si_rows/_si_static）")
+chk('card("安全状态")' in _ov_src and "sec_pills" in _ov_src,
+    "右栏「安全状态」卡恢复（sec_pills）")
+chk('card("内存清理")' in _ov_src and "memc_lab" in _ov_src
+    and "free_mem_all" in _ov_src,
+    "右栏「内存清理」卡恢复（memc_lab/free_mem_all）")
+chk("_stub = QWidget()" in _ov_src and "_stub.hide()" in _ov_src,
+    "隐藏桩 _stub 恢复（详细信息/存储分析移出可视区但喂值链保留）")
+chk("def _hub_ft_refresh" in _ov_src,
+    "快捷入口脚注喂值链 _hub_ft_refresh 恢复")
+chk('_metric_order = ["cpu", "mem", "gpu", "diskc", "ping", "trash"]' in _ov_src,
+    "6 指标卡恢复（cpu/mem/gpu/diskc/ping/trash）")
+chk("from version import APP_VER" in io.open(
+        os.path.join(os.path.dirname(A.__file__), "pages", "overview.py"),
+        encoding="utf-8").read(),
+    "版本号单一真源：from version import APP_VER")
+chk("_card_goto" in _ov_src and "installEventFilter(self)" in _ov_src,
+    "指标卡/快捷入口点击直达恢复（_card_goto/eventFilter）")
+chk("_metric_order" in _ov_src and "_relayout_metrics" in _ov_src
+    and "_metric_cols" in _ov_src,
+    "响应式网格恢复（_metric_order/_relayout_metrics/_metric_cols）")
+
+# 运行时断言（offscreen getattr，优先于字符串 in）
+win.goto("overview")
+pump(0.4)
+ov = win.pages.get("overview")
+chk(ov is not None, "概览页可实例化（offscreen）")
+if ov is not None:
+    chk(hasattr(ov, "hero_score") and hasattr(ov, "hero_pills"),
+        "运行时 hero_score/hero_pills 存在")
+    chk(set(ov.metrics.keys()) == {"cpu", "mem", "gpu", "diskc", "ping", "trash"},
+        "运行时 6 指标卡齐全（实际 %s）" % sorted(ov.metrics.keys()))
+    chk(set(ov.hub_fts.keys()) == {"cleanup", "power", "gpuspoof", "netdiag"},
+        "运行时快捷入口 4 卡（含网络诊断，实际 %s）" % sorted(ov.hub_fts.keys()))
+    chk(hasattr(ov, "si_rows")
+        and set(ov.si_rows.keys()) == {"sys", "cpu", "mem", "gpu", "up"},
+        "运行时右栏系统信息 si_rows")
+    chk(hasattr(ov, "sec_pills")
+        and set(ov.sec_pills.keys()) == {"defender", "update", "firewall", "uac"},
+        "运行时安全状态 sec_pills")
+    chk(hasattr(ov, "memc_lab") and hasattr(ov, "free_mem_all"),
+        "运行时内存清理卡")
+    chk(hasattr(ov, "_stub") and ov._stub.isHidden(),
+        "运行时隐藏桩 _stub 存在且隐藏")
+    _netdiag_frame = ov.hub_fts["netdiag"].parent()
+    chk(ov._card_goto.get(id(_netdiag_frame)) == "network",
+        "运行时网络诊断卡 goto('network') 生效")
+_rc_src = _uw_src[_uw_src.find("class RadarChart"):
+                    _uw_src.find("class ", _uw_src.find("class RadarChart") + 20)]
 chk("setMinimumSize(int(size), int(size))" in _rc_src,
     "RadarChart 的最小尺寸仍由 size 参数决定（可被调用方调小）")
 # QSS 必须让卡内滚动区透明，否则出现白底/边框
@@ -924,6 +1072,11 @@ chk("QScrollArea#CardScroll" in T.build_qss(dark=True),
     "QSS 有 #CardScroll 透明底规则（否则卡内出现白底/边框）")
 chk("QWidget#CardScrollInner" in T.build_qss(dark=False),
     "QSS 有 #CardScrollInner 透明底规则")
+
+# 「最近操作」已按用户要求删除（2026-10-26："最近操作没用"）
+chk('card("最近操作"' not in _ov_src, "「最近操作」卡片已删除（不留构造代码）")
+chk("_got_ops" not in _ov_src and "_ops_all" not in _ov_src,
+    "配套的 _got_ops / _ops_all 与 refresh 调用一并清理（不留死代码）")
 
 
 print()
@@ -992,7 +1145,7 @@ try:
 finally:
     _sh.rmtree(_td, ignore_errors=True)
 # UI 侧：档位下拉 + 阈值写进说明列
-_src_j = io.open(A.__file__, encoding="utf-8").read()
+_src_j = _pgs_src()
 _cp = _src_j[_src_j.find("class CleanupPage"):
              _src_j.find("class ", _src_j.find("class CleanupPage") + 20)]
 chk("combo_age" in _cp and "on_age_mode" in _cp, "清理页有档位下拉与切换处理")
@@ -1007,7 +1160,7 @@ chk("min_age_hours" in _cp, "说明列会写出该项目的实际阈值")
 print()
 print("⑰ 卸载必须调用「自带卸载程序」+ 空文件夹扫描不得提前跳过")
 # 1) 卸载：UninstallString 优先于 QuietUninstallString
-_src_u = io.open(A.__file__, encoding="utf-8").read()
+_src_u = _pgs_src()
 _du = _src_u[_src_u.find("def _do_uninstall"):
              _src_u.find("def ", _src_u.find("def _do_uninstall") + 20)]
 chk('it.get("uninstall")' in _du and '_cu or _cq' in _du,
@@ -1031,7 +1184,7 @@ if _with_both:
     chk(_u or _q, "优先取 uninstall：%r" % _u[:46])
 
 # 2) 空文件夹扫描：父目录含文件 **不能** 跳过整棵子树
-_src_e = io.open(S.__file__, encoding="utf-8").read()
+_src_e = _sv_agg
 _ef = _src_e[_src_e.find("def empty_dirs_scan"):
              _src_e.find("\ndef ", _src_e.find("def empty_dirs_scan") + 20)]
 chk("continue                   # 有文件 → 整棵子树都不用看" not in _ef,
@@ -1058,7 +1211,7 @@ chk(sorted(S._KNOWN_FOLDERS) == ["desktop", "documents", "downloads",
     "六个已知文件夹都已映射（旧实现只有 3 个，缺 pictures/videos/music）")
 
 # 4) 还原点：读不到时不能显示成「0 个」
-_src_r = io.open(A.__file__, encoding="utf-8").read()
+_src_r = _pgs_src()
 _gr = _src_r[_src_r.find("def _got_rp"):
              _src_r.find("def ", _src_r.find("def _got_rp") + 20)]
 chk("需要管理员权限才能读取" in _gr,
@@ -1078,9 +1231,9 @@ _pp = _insp.signature(S._uninst_procs_alive).parameters
 chk(set(("exe", "install_dirs", "extra_names", "proc", "match_name")) <= set(_pp),
     "关闭检测支持 proc 句柄 + 名称 + 安装目录 + match_name")
 # 早退分支都必须带 mode，UI 不能拿到 None
-_u_src = io.open(S.__file__, encoding="utf-8").read()
-_u_seg = _u_src[_u_src.find("def uninstall_software"):
-                _u_src.find("def snapshot_before")]
+_u_src = _sv_agg
+_iu_src7 = _u_src.find("def uninstall_software")
+_u_seg = _u_src[_iu_src7:_u_src.find("\ndef ", _iu_src7 + 20)]
 import re as _re
 _rets = _re.findall(r"return \{[^\n]*\}", _u_seg)
 chk(_rets and all('"mode"' in r for r in _rets),
@@ -1090,8 +1243,11 @@ chk('"completed"' in _u_seg and '"cancelled"' in _u_seg and '"timeout"' in _u_se
 # UI：只有 completed 才自动进残留扫描；cancelled / timeout 要如实说明
 # 注意切片边界：`_do_uninstall` 内部有嵌套的 `def done(r)`，用 `find("def ")`
 # 会在第一个嵌套 def 处截断 → 断言必然落空。用下一个**顶层**方法做边界。
-_su = io.open(A.__file__, encoding="utf-8").read()
-_du2 = _su[_su.find("def _do_uninstall"):_su.find("def _do_force_remove")]
+# ResidualDialog 搬到了 pages/dialogs.py（2026-10-25 拆分）→ 拼上 pages 两个文件
+_pgs_dir = os.path.join(os.path.dirname(A.__file__), "pages")
+_su = _pgs_src()
+_isu8 = _su.find("def _do_uninstall")
+_du2 = _su[_isu8:_su.find("def _do_force_remove", _isu8)]
 chk('mode == "completed"' in _du2, "UI 只在 mode==completed 时进入残留扫描")
 chk('mode == "cancelled"' in _du2, "UI 单独处理 cancelled（不自动扫，避免扫到正常文件）")
 chk("似乎取消了卸载" in _du2, "cancelled 时明确告诉用户是取消了卸载")
@@ -1265,11 +1421,12 @@ finally:
 chk(S.install_monitor_cancel().get("ok") is False, "未监视时 cancel 如实返回 False")
 chk(S.install_monitor_stop().get("ok") is False, "未监视时 stop 如实返回 False")
 # UI 契约
-_sa = io.open(A.__file__, encoding="utf-8").read()
+_sa = _pgs_src()
 chk("class InstallMonitorPanel" in _sa, "有 InstallMonitorPanel 面板")
 chk('addTab(self.imon, "安装监视")' in _sa, "已挂进「软件管理」页的页签")
 chk("elif ix == 2" in _sa, "第三个页签首次点开才加载（不拖慢软件管理页）")
-_im_src = _sa[_sa.find("class InstallMonitorPanel"):_sa.find("class StartupPage")]
+_im_i = _sa.find("class InstallMonitorPanel")
+_im_src = _sa[_im_i:_sa.find("class StartupPage", _im_i)]
 chk("S.residual_clean" in _im_src,
     "清理复用现成的 residual_clean（含回收站退路与 .reg 备份）")
 chk("S.install_monitor_start" in _im_src and "S.install_monitor_stop" in _im_src,
@@ -1359,7 +1516,8 @@ finally:
     S.install_dir_candidates = _real_idc2
     _sh.rmtree(_td2, ignore_errors=True)
 # UI 契约
-_du3 = _su[_su.find("def _do_uninstall"):_su.find("def _do_force_remove")]
+_isu9 = _su.find("def _do_uninstall")
+_du3 = _su[_isu9:_su.find("def _do_force_remove", _isu9)]
 chk("install_files" in _du3 and "install_dirs" in _du3,
     "卸载完成提示里会告知「已记录安装目录里 N 个文件」（让用户知道有精确层）")
 chk("已记录它安装目录里的" in _du3, "文案说明了精确列出而非靠名字猜")
@@ -1369,7 +1527,7 @@ print()
 print("㉑ 「静默卸载」勾选（切换「卸载字符串」）")
 chk("quiet" in _insp.signature(S.uninstall_software).parameters,
     "uninstall_software 收 quiet 参数")
-_uq_src = io.open(S.__file__, encoding="utf-8").read()
+_uq_src = _sv_agg
 _uq_seg = _uq_src[_uq_src.find("def uninstall_software"):
                   _uq_src.find("def ", _uq_src.find("def uninstall_software") + 20)]
 chk("/qn" in _uq_seg and "/qb" in _uq_seg,
@@ -1421,6 +1579,22 @@ chk(bool(_st.get("priority_name")), "process_sched_state 给出优先级名：%s
     % _st.get("priority_name"))
 _rw = S.release_working_set(None)
 chk(_rw.get("ok") is True, "release_working_set(None) 可释放自身工作集")
+
+# 批量释放的**四重保护**（用户 2026-10-26：清理可以用，但必须保证当前工作正常运行）
+# 对应 server.py release_working_set_all(protect=True)：跳过自身 / 前台窗口进程 /
+# 系统关键进程 / <8MB 小进程，跳过的计入 protected 而不是报错。
+_svc_now = _sv_agg
+chk("def _foreground_pid" in _svc_now, "有 _foreground_pid（取前台窗口所属进程）")
+chk("GetForegroundWindow" in _svc_now and "GetWindowThreadProcessId" in _svc_now,
+    "前台 PID 走 GetForegroundWindow + GetWindowThreadProcessId")
+chk("def release_working_set_all(limit=4000, protect=True)" in _svc_now,
+    "release_working_set_all 默认开启保护（protect=True）")
+chk("pid == me" in _svc_now and "pid == fg" in _svc_now,
+    "跳过本程序自身与前台窗口进程（手上的操作不受影响）")
+chk("_RM_CRITICAL" in _svc_now and '8 * 1024 * 1024' in _svc_now,
+    "跳过系统关键进程与 <8MB 小进程（省不出内存的不动）")
+chk('"protected": protected' in _svc_now,
+    "保护跳过数与「无权限跳过」分开计数（不能混成一个数字）")
 _gpus = S.gpu_adapters()
 chk(isinstance(_gpus, list), "gpu_adapters 返回 list（本机 %d 个适配器）" % len(_gpus))
 chk(all(("index" in a and "name" in a and "vendor" in a and "backup" in a)
@@ -1446,7 +1620,7 @@ chk(_calls == [("apply", "0002", "NVIDIA GeForce RTX 4090"), ("restore", "0002")
 # --- 2026-10-10 修复：原来只写 Control\Class 一个地方，设备管理器/任务管理器
 #     读的是 Enum\设备实例\DeviceDesc，所以「改完完全没生效」。以下逐条守住。 ---
 _gpu_src = _src[_src.find("_GPU_CLASS ="):_src.find("def _gpu_ps(")]
-chk("_GPU_ENUM" in _gpu_src and "_GPU_VIDEO" in _gpu_src,
+chk("_GPU_ENUM" in _sv_agg and "_GPU_VIDEO" in _sv_agg,
     "定义了 Enum / Video 两个额外的名字来源（不再只写 Class 一个地方）")
 _tg, _inst = S._gpu_targets("0002")
 _tg_names = [n for _l, _p, n, _m in _tg]
@@ -1454,19 +1628,19 @@ chk("DeviceDesc" in _tg_names,
     "要写的目标里含 Enum 的 DeviceDesc（**设备管理器真正读的就是它**）")
 chk("FriendlyName" in _tg_names,
     "含 FriendlyName（存在时优先于 DeviceDesc，没有就新建）")
-_apply_src = _src[_src.find("def gpu_alias_apply("):
-                    _src.find("def gpu_alias_restore(")]
+_apply_src = _sv_agg[_sv_agg.find("def gpu_alias_apply("):
+                    _sv_agg.find("def gpu_alias_restore(")]
 chk("_gpu_write_name(" in _apply_src, "apply 走统一的写入函数（内部含回读复核）")
-_rd_src = _src[_src.find("def _gpu_read_str("):
-                 _src.find("def _gpu_encode(")]
-_wr_src = _src[_src.find("def _gpu_write_name("):
-                 _src.find("def _gpu_open(")]
+_rd_src = _sv_agg[_sv_agg.find("def _gpu_read_str("):
+                 _sv_agg.find("def _gpu_encode(")]
+_wr_src = _sv_agg[_sv_agg.find("def _gpu_write_name("):
+                 _sv_agg.find("def _gpu_open(")]
 chk("_gpu_read_str(sk, name)" in _wr_src and "== new_name" in _wr_src,
     "每次写入都**回读复核**，不一致会如实报「回读不一致」")
 # ⚠️ 别只看 _gpu_src（它到 def _gpu_ps 就断了）—— 编码函数在**它后面**，
 #    用各自的函数段切片，否则会假 FAIL。
-_enc_src = _src[_src.find("def _gpu_encode("):
-                 _src.find("def _gpu_write_name(")]
+_enc_src = _sv_agg[_sv_agg.find("def _gpu_encode("):
+                 _sv_agg.find("def _gpu_write_name(")]
 chk("REG_BINARY" in _enc_src and "utf-16le" in _enc_src,
     "REG_BINARY 的名字按 UTF-16LE 读写（Intel 核显就是这种，老实现会跳过）")
 chk("winreg.REG_BINARY" in _rd_src and "utf-16le" in _rd_src,
@@ -1475,14 +1649,14 @@ chk("_gpu_backup_save(bk_before)" in _apply_src,
     "一处都没写成时**回退备份**（不留下「已备份可还原」的假记录）")
 chk("res.setdefault" in _apply_src or "res[label]" in _apply_src,
     "结果按位置分组记录，不会再被 [:4] 截断而漏掉关键项")
-chk("_GPU_NEVER_TOUCH" in _gpu_src and "BiosString" in _gpu_src,
+chk("_GPU_NEVER_TOUCH" in _sv_agg and "BiosString" in _sv_agg,
     "BiosString / MemorySize 这类「不是名字」的值被列入禁碰清单")
 # --- 显示名清洗：预览用了加粗标记，用户可能把它原样粘回输入框 ---
 #     尖括号会被**写进注册表**，设备管理器就会显示带符号的字面。
 chk("def plain_name(" in _app_src,
     "有 plain_name()：把可能粘进来的 HTML 标记/实体洗成纯文本")
-_pl_fn = _app_src[_app_src.find("def plain_name("):
-                  _app_src.find("def notice_html(")]
+_pi_pn = _app_src.find("def plain_name(")
+_pl_fn = _app_src[_pi_pn:] if _pi_pn >= 0 else ""
 chk("_GPU_TAG_RE" in _pl_fn or "re.sub" in _pl_fn,
     "清洗靠正则（不是逐个 if 判断）")
 chk("&amp;" in _pl_fn and "&lt;" in _pl_fn,
@@ -1565,29 +1739,365 @@ _pw = win.pages.get("power")
 chk(_pw is not None and _pw.title == "电源管理", "存在「电源管理」独立大类页面")
 chk(hasattr(_pw, "plan_table") and hasattr(_pw, "pow_table") and hasattr(_pw, "plan_combo"),
     "电源管理页含计划列表 / .pow 导入 / 处理器参数控件")
+# ⚠️ 游离控件回归守护：tabs 建好后必须 addWidget 进布局，否则页签+两张表格全不显示
+# （左侧只剩说明行和状态条，左栏一片空白 —— 2026-10-20 真实踩过）
+chk(_pw.tabs.parent() is not None and _pw.tabs.parent().layout() is not None,
+    "电源页页签已入布局（parent 有 layout，不是游离控件）")
+chk(hasattr(_pw, "page_scroll") and _pw.page_scroll.widget() is not None,
+    "电源页整页滚动区（内容最小需求 929px > 小窗口可视高度，防底部内容不可达）")
 chk(hasattr(_pw, "_plan_menu") and hasattr(_pw, "delete_plan") and hasattr(_pw, "modify_plan"),
     "电源计划右键菜单（删除 / 修改）已就位")
 chk(not hasattr(ct, "gpu_combo") and not hasattr(ct, "gpu_name"),
     "CPU 调试页不再承载显卡控件（已拆为独立大类）")
 _gp = win.pages.get("gpu")
 chk(_gp is not None and _gp.title == "显卡伪装", "存在「显卡伪装」独立大类页面")
-chk(len(win.NAV) == 17 and [k for k, _, _ in win.NAV][4] == "gpu",
-    "NAV 共 17 项（16 + 新增的「清理与诊断」大类）")
-# 「清理与诊断」：4 个页收进大类，不再单独占侧栏
+chk(len(win.NAV) == 29 and [k for k, _, _ in win.NAV][4] == "gpu",
+    "NAV 共 29 项（26 + 1.6「撤销中心」「一键验机」+ 1.7「剪贴板历史」；[4] 仍是 gpu —— "
+    "新页都插在 oem 与 settings 之间，前面 25 项下标一个没动）")
+chk([k for k, _, _ in win.NAV][24:29] == ["oem", "inspect", "undocenter", "clipboard", "settings"],
+    "NAV 尾部顺序 oem → inspect → undocenter → clipboard → settings（下标 24/25/26/27/28）")
+# 「清理与诊断」：5 个页收进大类，不再单独占侧栏
 _keys = [k for k, _, _ in win.NAV]
 chk("hub" in _keys, "NAV 里有 hub")
-chk(all(k in _keys for k in ("cleanup", "regtool", "systool", "policies")),
-    "4 个子页仍留在 NAV 里（stack 下标要对齐，goto 也靠它找页）")
+chk(all(k in _keys for k in ("cleanup", "regtool", "systool", "policies", "unlock")),
+    "5 个子页仍留在 NAV 里（stack 下标要对齐，goto 也靠它找页）")
 chk(len(win.group.buttons()) == len(win.NAV) - len(win.HIDDEN_NAV),
     "侧栏按钮数 = NAV - 隐藏项（%d = %d - %d）"
     % (len(win.group.buttons()), len(win.NAV), len(win.HIDDEN_NAV)))
 chk(win.stack.count() == len(win.NAV), "stack 页数 == NAV 项数")
+
+# ---- 1.6 / R06 惰性加载：NAV 第三项是 spec 字符串，且每一页都能解析出来 ----
+# 三条语义不变式（改了会连带弄坏 goto 的下标对齐）：
+#   ① NAV 仍是 3 元组；② stack 下标 ↔ NAV 下标一一对应；③ `_page_cls` 属性名保留。
+_nav_specs = [(k, spec) for k, _n, spec in win.NAV]
+chk(all(isinstance(spec, str) and re.match(r"^pages\.[a-z_]+:[A-Za-z0-9_]+$", spec)
+        for _k, spec in _nav_specs),
+    "NAV 第三项全是 'pages.模块:类名' 字符串（惰性加载的 spec）")
+chk(len(set(k for k, _s in _nav_specs)) == len(win.NAV),
+    "NAV 的 key 唯一（%d 个）" % len(win.NAV))
+# 惰性加载真的生效：`import app` 那一刻只有概览页（首屏）+ dialogs（模态框公共件）
+# 被急切 import；其余 25 页要等到真正进页（或预热）才 import。
+_must_not = sorted(m for m in _PAGES_AT_BOOT
+                   if m not in ("pages", "pages.overview", "pages.dialogs",
+                                "pages.hub_tools"))
+chk(not _must_not,
+    "import app 时没有别的页面模块被拉进来（多余：%s）" % (_must_not or "无"))
+chk("pages.overview" in _PAGES_AT_BOOT,
+    "首屏概览页仍在 import app 时加载（惰性化不能把首屏也延后）")
+chk("pages.ports" not in _PAGES_AT_BOOT and "pages.settings" not in _PAGES_AT_BOOT,
+    "惰性加载生效：pages.ports / pages.settings 不在 import 时的 sys.modules")
+chk(all(isinstance(win._page_cls.get(k), str) for k, _s in _nav_specs),
+    "_page_cls 存的是 spec 字符串（属性名保留、只换值类型）")
+_bad_resolve = []
+for _k, _spec in _nav_specs:
+    try:
+        _c = win._resolve_page_cls(_k)
+        if not (isinstance(_c, type) and issubclass(_c, A.Page)):
+            _bad_resolve.append((_k, "不是 Page 子类"))
+    except Exception as _e:
+        _bad_resolve.append((_k, "%s: %s" % (type(_e).__name__, _e)))
+chk(not _bad_resolve,
+    "%d 个 NAV spec 全部能解析成 Page 子类（失败：%s）"
+    % (len(_nav_specs), _bad_resolve or "无"))
+chk(len(win._page_cache) == len(win.NAV),
+    "_page_cache 缓存了全部 %d 个页面类（解析有缓存，不是每次重新 import）" % len(win.NAV))
+chk(win._resolve_page_cls("gpu") is win._resolve_page_cls("gpu"),
+    "_resolve_page_cls 命中缓存（同一页两次拿到同一个类对象）")
+# spec 纪律：只许 pages.*，写错了要**抛**不能静默返回 None（否则页面永远空白）
+try:
+    win._page_cls["_audit_probe"] = "os:system"
+    _rail_ok = False
+    try:
+        win._resolve_page_cls("_audit_probe")
+    except ValueError:
+        _rail_ok = True
+    win._page_cls.pop("_audit_probe", None)
+    chk(_rail_ok, "_resolve_page_cls 拒绝 pages/ 之外的模块（护栏在位）")
+finally:
+    win._page_cls.pop("_audit_probe", None)
+    win._page_cache.pop("_audit_probe", None)
+# 骨架屏：还没进过的页，滚动区里应当放着占位骨架（不是空的 QScrollArea）
+chk(hasattr(A, "page_skeleton"),
+    "有 page_skeleton（首开前的占位骨架，防一整块白）")
+_spec_src = io.open(os.path.join(os.path.dirname(A.__file__), "startup_probe.py"),
+                    encoding="utf-8").read()
+chk("GetProcessTimes" in _spec_src and "process_age_ms" in _spec_src,
+    "startup_probe 用 GetProcessTimes 量进程年龄（能量到 onefile 解包成本）")
+# ⚠️ 用 AST 判依赖，不能用字符串包含：startup_probe 的**文档字符串里**就写着
+#    "不许 import Qt / server"，子串匹配会把自己判红（第一次跑就踩了）。
+#    规则：顶层只允许 os / sys / time；ctypes 只许出现在函数体内。
+_sp_tree = ast.parse(_spec_src)
+_sp_top = set()
+for _n in _sp_tree.body:
+    if isinstance(_n, ast.Import):
+        _sp_top.update(al.name.split(".")[0] for al in _n.names)
+    elif isinstance(_n, ast.ImportFrom):
+        _sp_top.add((_n.module or "").split(".")[0])
+chk(_sp_top <= {"os", "sys", "time"},
+    "startup_probe 顶层只 import os/sys/time（实际：%s）" % sorted(_sp_top))
+_sp_all = set()
+for _n in ast.walk(_sp_tree):
+    if isinstance(_n, ast.Import):
+        _sp_all.update(al.name.split(".")[0] for al in _n.names)
+    elif isinstance(_n, ast.ImportFrom):
+        _sp_all.add((_n.module or "").split(".")[0])
+chk(not (_sp_all & {"PySide6", "server", "theme", "ui_base", "ui_kit", "ui_widgets"}),
+    "startup_probe 全文件不 import Qt / server / ui_*（否则自己就成了启动负担）")
+_hub_tools_py = os.path.join(os.path.dirname(A.__file__), "pages", "hub_tools.py")
+_ht_tree = ast.parse(io.open(_hub_tools_py, encoding="utf-8").read())
+chk(not [n for n in ast.walk(_ht_tree) if isinstance(n, (ast.Import, ast.ImportFrom))],
+    "pages/hub_tools.py 顶层零 import（纯数据，启动期只读它）")
+chk(getattr(A, "HUB_TOOLS", None) is not None and len(A.HUB_TOOLS) == 7,
+    "app 从 hub_tools 取 TOOLS 建搜索索引（不再为了 7 行字面量 import pages.hub）")
+# QSS 缓存：键里必须含 accent，否则换主题色后会复用"指向已删 PNG"的旧 QSS
+_qss_k = T.build_qss(dark=True, scale=1.0, font_base=13, accent="#123456")
+_qss_k2 = T.build_qss(dark=True, scale=1.0, font_base=13, accent="#654321")
+chk(_qss_k != _qss_k2,
+    "QSS 缓存键含 accent（不同主题色得到不同 QSS，勾选框图标不会指向已删 PNG）")
+T.clear_qss_cache()          # 别把审计用的组合留在缓存里影响后续断言
+
+# ---- 1.6 / R05 撤销中心：批次模型 / 适配器表 / 旧 journal 投影 / 不抛保证 ----
+# 全部打桩到临时目录 + 不存在的注册表路径，**不写任何真实系统位置**。
+print()
+print("⓪ 撤销中心（R05）批次模型")
+import services.history as _H
+_tmp_h = tempfile.mkdtemp(prefix="wtb_hist_")
+_old_h, _old_u = _H.HISTORY, _H.UNDONE
+_H.HISTORY = os.path.join(_tmp_h, "history.json")
+_H.UNDONE = os.path.join(_tmp_h, "undone.json")
+try:
+    _miss = _H.history_probe()
+    chk(_miss["state"] == "empty", "没有记录时 probe 返回 empty（不是 bad）")
+    with open(_H.HISTORY, "w", encoding="utf-8") as _f:
+        _f.write("{ 这不是 JSON")
+    _bad = _H.history_probe()
+    chk(_bad["state"] == "bad", "文件损坏时 probe 返回 bad（读不到 ≠ 没有记录）")
+    os.remove(_H.HISTORY)
+
+    chk(all(callable(getattr(S, n, None)) for n in
+            ("batch_begin", "batch_add", "batch_commit", "history_list",
+             "history_probe", "batch_undo", "undo_all", "history_record")),
+        "server 门面导出撤销中心 8 个函数")
+    _ads = _H.adapter_types()
+    chk(set(_ads) >= {"reg_snapshot", "reg_file", "gpu_alias", "contextmenu",
+                      "startup_flag", "service_start", "oem_fields", "driver_db"},
+        "适配器表覆盖 8 类还原（实际 %d 类：%s）" % (len(_ads), ",".join(_ads)))
+    chk(_H._ADAPTERS["driver_db"]["bulk_ok"] is False,
+        "driver_db 标了 bulk_ok=False（重且慢，不进「全部还原」）")
+    chk(all(_H._ADAPTERS[k]["bulk_ok"] is True for k in _ads if k != "driver_db"),
+        "其余适配器都可参与「全部还原」")
+
+    # ① 批次 CRUD：能开、能加、能收
+    _bid = S.batch_begin("registry", "审计批次", "审计", "")
+    chk(bool(_bid), "batch_begin 返回 batch_id")
+    chk(S.batch_add(_bid, {"label": "有 undo", "undo": {"type": "reg_snapshot",
+                                                        "key": "HKCU\\SOFTWARE\\WinToolboxAuditProbe\\X",
+                                                        "value": "A", "existed": False,
+                                                        "reg_type": "REG_DWORD", "data": 0}}) is True,
+        "batch_add 收下带 undo.type 的条目")
+    chk(S.batch_add(_bid, {"label": "没 undo", "undo": {}}) is False,
+        "batch_add 拒收没有 undo.type 的条目（不然撤销中心会骗人）")
+    chk(S.batch_add(_bid, {"label": "备份缺失",
+                           "undo": {"type": "reg_file",
+                                    "path": os.path.join(_tmp_h, "没有这个.reg")}}) is True,
+        "备份缺失的条目仍记下（但会被判 bad）")
+    _b = S.batch_commit(_bid, ok=1, failed=0, note="审计")
+    chk(bool(_b) and _b["impact"] == 2, "batch_commit 返回批次（impact=条目数 2）")
+    chk(_b["undoable"] is True and _b["bad"] == 1,
+        "部分备份缺失：undoable 仍为 True，bad 计数 = 1（还原时跳过）")
+    _lst = S.history_list()
+    chk(any(x["id"] == _bid for x in _lst), "history_list 能查到这个批次")
+    chk(_lst == sorted(_lst, key=lambda x: str(x.get("ts") or ""), reverse=True),
+        "history_list 按 ts 倒序（新的在前）")
+
+    # ② 单批次还原：existed=False → 删除不存在的值（幂等，不写系统任何位置）
+    _r = S.batch_undo(_bid)
+    chk(_r["ok"] == 1 and _r["failed"] == 0,
+        "batch_undo 还原了 1 项（缺备份那项按 skipped 跳过）")
+    chk(len(_r["skipped"]) == 1, "缺备份的项进 skipped，不冒充成功")
+    chk(any(x["id"] == _bid and x.get("undone") for x in S.history_list()),
+        "还原后批次被标记 undone（不会重复算进批量）")
+
+    # ③ 全部还原：undoable=False 的批次**不得**参与
+    _bid2 = S.batch_begin("registry", "不可还原批次", "审计", "")
+    S.batch_add(_bid2, {"label": "只有缺失备份",
+                        "undo": {"type": "reg_file",
+                                 "path": os.path.join(_tmp_h, "不存在2.reg")}})
+    _b2 = S.batch_commit(_bid2, ok=0, failed=0)
+    chk(_b2["undoable"] is False and "备份不完整" in _b2["why"],
+        "全部条目都没有备份 → undoable=False 且写明原因（置灰不撒谎）")
+    _ua = S.undo_all()
+    chk(_ua["batches"] == 0, "undo_all 不碰 undoable=False 的批次")
+    chk(any("备份" in s for s in _ua["skipped"]),
+        "undo_all 把跳过的批次与原因如实列出")
+
+    # ④ 旧 journal 只读投影（零迁移）
+    import services.journal as _J
+    _old_jl = _J.journal_load
+    _J.journal_load = lambda: [{"time": "2025-01-02 03:04:05", "items": [
+        {"key": "HKCU\\SOFTWARE\\WinToolboxAuditProbe\\Legacy", "value": "L",
+         "existed": True, "type": "REG_DWORD", "data": 1}]}]
+    try:
+        _lg = [x for x in S.history_list() if str(x["id"]).startswith("legacy:")]
+        chk(len(_lg) == 1 and _lg[0]["id"] == "legacy:2025-01-02 03:04:05",
+            "旧 journal 条目投影成 legacy:<time> 批次（1.5 的撤销量不丢）")
+        chk(_lg[0]["undoable"] is True and _lg[0]["items"][0]["undo"]["type"] == "reg_snapshot",
+            "投影出来的条目是可直接还原的 reg_snapshot（不是只读摆设）")
+    finally:
+        _J.journal_load = _old_jl
+
+    # ⑤ 记账失败**不许**抛（也不能拦住业务）
+    _old_w = _H._write_list
+    _H._write_list = lambda *a, **k: (_ for _ in ()).throw(OSError("磁盘满了"))
+    try:
+        _bb = S.batch_begin("misc", "写入必失败", "", "")
+        _ok_add = S.batch_add(_bb, {"label": "x", "undo": {"type": "oem_fields"}})
+        _cc = S.batch_commit(_bb, ok=1, failed=0) if _bb else None
+        chk(_bb != "" and _ok_add is True and (_cc == {} or _cc is None),
+            "磁盘写失败时 batch_* 不抛：begin/add 正常，commit 返回空 dict")
+    except Exception as _e:
+        chk(False, "磁盘写失败时 batch_* 不抛（实际抛了 %r）" % (_e,))
+    finally:
+        _H._write_list = _old_w
+finally:
+    _H.HISTORY, _H.UNDONE = _old_h, _old_u
+    import shutil as _sh2
+    _sh2.rmtree(_tmp_h, ignore_errors=True)
+
+# 撤销中心页：必须能实例化，且 safety_confirm 在**模块顶层**（回归才能打桩）
+_uc_mod = sys.modules.get("pages.undocenter")
+chk(_uc_mod is not None, "pages.undocenter 已被导入（打桩覆盖面覆盖到它）")
+chk(_uc_mod is not None and hasattr(_uc_mod, "safety_confirm"),
+    "撤销中心的 safety_confirm 在模块顶层 import（藏在函数里就打不到桩 → 回归卡死）")
+chk(_uc_mod is not None and hasattr(_uc_mod, "UndoCenterPage"),
+    "UndoCenterPage 存在")
+chk(_uc_mod is not None and issubclass(_uc_mod.UndoCenterPage, A.Page),
+    "UndoCenterPage 继承 Page")
+win.goto("undocenter")
+pump(0.5)
+chk("undocenter" in win.pages, "goto('undocenter') 能实例化并切页")
+# 「全部还原」必须过二次确认（源码级：undo_all_click 里必须调 safety_confirm）
+_uc_src = io.open(os.path.join(os.path.dirname(A.__file__), "pages", "undocenter.py"),
+                  encoding="utf-8").read()
+chk("safety_confirm(" in _uc_src.split("def undo_all_click")[1].split("def _all_done")[0],
+    "「全部还原」有二次确认（safety_confirm 列出批次 + 项数）")
+chk("undoable" in _uc_src and "bulk_ok" in _uc_src,
+    "页面按 undoable / bulk_ok 置灰（备份不完整的、驱动重装的都不进批量）")
+chk("reload()" in _uc_src and "notify_all_changed" in _uc_src,
+    "还原后真重读（reload + notify_all_changed），不是只改界面数字")
+win.goto("overview")
+
+# ---- 1.6 / R04 游戏体验优化：规则 + optimize 页渲染 ----
+print()
+print("① 游戏体验优化（R04）规则")
+try:
+    _rd = json.load(io.open(os.path.join(os.path.dirname(A.__file__), "rules.json"),
+                            encoding="utf-8"))
+    _g = [r for r in _rd["rules"] if r.get("category") == "gaming"]
+    import version as _VER_CHK
+    chk(_rd["version"] == _VER_CHK.APP_VER,
+        "rules.json version 与 version.APP_VER 一致（%r vs %r）"
+        % (_rd["version"], _VER_CHK.APP_VER))
+    chk(len(_g) == 14, "gaming 分类 14 条（5 旧 + 9 新）")
+    _ro = [r for r in _g if r.get("readonly")]
+    _wr = [r for r in _g if not r.get("readonly")]
+    chk(len(_ro) == 5 and len(_wr) == 9,
+        "gaming 下 9 可写 + 5 只读提示（实际 %d+%d）" % (len(_wr), len(_ro)))
+    chk(all(not r.get("optimize") for r in _ro),
+        "readonly 规则 optimize 为空（勾了 apply 会报『成功 0 项』，必须不出现复选框）")
+    chk(not any(r.get("default") is True for r in _g),
+        "gaming 下 0 条默认勾选（每次启动全部不勾）")
+    _wr_bad = [r["id"] for r in _wr
+               if not (r.get("checkKey") and (r.get("optimize") or r.get("restore")))]
+    chk(not _wr_bad, "可写规则都带 checkKey 与 optimize/restore（缺：%s）" % (_wr_bad or "无"))
+    # 同 category 写同一个 (key,value) 的规则，restore 语义必须一致（都 reg_del）——
+    # 尾 2 修掉 gamedvr/pv、priv_lockscreen/pv、upd_notify/pv 的「reg_del vs reg_set 1」
+    # 与「缺 AUOptions 还原」冲突后，剩余的都是「重复写但还原一致」。这里守的是
+    # **能落到实处的安全性质**：同值规则还原语义一致，任意顺序还原都回初始态。
+    _byid = {r["id"]: r for r in _rd["rules"]}
+    _seen = {}
+    _pairs = []
+    for r in _rd["rules"]:
+        for op in (r.get("optimize") or []):
+            if op.get("op") not in ("reg_set", "reg_del"):
+                continue
+            k = (op.get("key", "").lower(), op.get("value", "").lower(),
+                 r.get("category"))
+            if k in _seen and _seen[k] != r["id"]:
+                _pairs.append((_seen[k], r["id"], k))
+            _seen.setdefault(k, r["id"])
+    _bad = []
+
+    def _restore_op(rid, key, val):
+        rr = _byid.get(rid) or {}
+        for o in (rr.get("restore") or []):
+            if (o.get("key", "").lower() == key and o.get("value", "").lower() == val):
+                return o.get("op")
+        return None
+
+    for _a, _b, (_k, _v, _c) in _pairs:
+        _ra, _rb = _restore_op(_a, _k, _v), _restore_op(_b, _k, _v)
+        if _ra != _rb:
+            _bad.append((_a, _ra, _b, _rb))
+    chk(not _bad, "同 category 重复 (key,value) 的 restore 语义一致（冲突：%s）"
+        % (_bad or "无"))
+    # optimize.py：readonly 不出复选框 + reboot 徽标 + per-exe 全屏优化卡片
+    _opt_src = io.open(os.path.join(os.path.dirname(A.__file__), "pages", "optimize.py"),
+                       encoding="utf-8").read()
+    chk('r.get("readonly")' in _opt_src and 'setVisible(False)' in _opt_src,
+        "readonly 规则不出复选框（禁用态 + tooltip 写明原因）")
+    chk('r.get("reboot")' in _opt_src and '需重启' in _opt_src,
+        "reboot 规则行尾带「需重启」徽标")
+    chk("AppCompatFlags" in _opt_src and "DISABLEDXMAXIMIZEDWINDOWEDMODE" in _opt_src
+        and "Image File Execution Options" not in _opt_src,
+        "全屏优化走 AppCompatFlags\\Layers（per-exe 值级写入，不用 IFEO、不做全局）")
+    chk("history_record" in _opt_src.split("def _fsx_add")[1][:1200],
+        "全屏优化写入进了撤销中心（history_record）")
+except Exception as _e:
+    chk(False, "游戏规则审计异常：%r" % (_e,))
+
+# ---- 1.6 / R03 一键验机：judge 纯函数 + 只读边界 ----
+print()
+print("② 一键验机（R03）判定引擎")
+_jud_cases = [({}, "正常"),
+              ({"battery_wear_pct": 32, "battery_design": 51.0, "battery_full": 34.5}, "建议退换"),
+              ({"battery_wear_pct": 25, "battery_design": 51.0, "battery_full": 38.0}, "注意"),
+              ({"smart_health": "警告"}, "建议退换"),
+              ({"pending_sectors": 3}, "建议退换"),
+              ({"power_on_hours": 5000, "claimed_hours": 2000}, "注意"),
+              ({"capacity_mismatch": "标称 8G 实为 4G"}, "建议退换")]
+_bad_jud = [(i, S.inspect_judge(i)["level"], w)
+            for i, w in _jud_cases if S.inspect_judge(i)["level"] != w]
+chk(not _bad_jud, "judge() 7 个构造用例档位正确（错：%s）" % (_bad_jud or "无"))
+_chk_jud = S.inspect_judge({"smart_health": "警告"})
+chk(_chk_jud["reasons"] and "磁盘健康" in _chk_jud["reasons"][0],
+    "结论必带依据（不给只有颜色的仪表盘）")
+_isp_src = io.open(os.path.join(os.path.dirname(A.__file__), "services", "inspect.py"),
+                   encoding="utf-8").read()
+chk("powercfg" in _isp_src and "/xml" in _isp_src,
+    "电池走 powercfg /batteryreport /xml（结构化字段，不解析 HTML）")
+chk("Image File Execution" not in _isp_src and "IFEO" not in _isp_src,
+    "inspect 不碰 IFEO（不改调试器语义）")
+chk("_CSS" in _isp_src and "def judge" in _isp_src and "def battery_info" in _isp_src,
+    "inspect 复用 report._CSS + 有 judge/battery_info")
+_ipg_src = io.open(os.path.join(os.path.dirname(A.__file__), "pages", "inspect.py"),
+                   encoding="utf-8").read()
+chk("本次不做的三项" in _ipg_src and "建议退换" in _ipg_src,
+    "验机页写明「不做烤机/显存诊断/矿卡」+ 三档结论")
+chk("Tasks.run" in _ipg_src and "inspect_collect" in _ipg_src,
+    "采集走后台任务（不卡 UI）")
+win.goto("inspect")
+pump(0.5)
+chk("inspect" in win.pages, "goto('inspect') 能实例化并切页")
+win.goto("overview")
+
 chk(getattr(win.pages["hub"], "TOOLS", None) is not None and
-    len(win.pages["hub"].TOOLS) == 4, "hub 有 4 个格子")
+    len(win.pages["hub"].TOOLS) == 7, "hub 有 7 个格子")
 chk([t[0] for t in win.pages["hub"].TOOLS] ==
-    ["cleanup", "regtool", "systool", "policies"], "格子顺序固定且完整")
+    ["cleanup", "regtool", "systool", "policies", "bsod", "evtlog", "unlock"],
+    "格子顺序固定且完整（蓝屏 / 事件日志是弹窗，文件解锁是第 7 格）")
 # 隐藏页进去后侧栏高亮停在大类上（不出现「整列没高亮」）
-for _hk in ("cleanup", "regtool", "systool", "policies"):
+for _hk in ("cleanup", "regtool", "systool", "policies", "unlock"):
     win.goto(_hk)
     _hub_i = _keys.index("hub")
     chk(win.group.button(_hub_i).isChecked(),
@@ -1685,6 +2195,309 @@ chk("plan_at_start" in _app_src[_app_src.find("class MainWindow"):
                                 _app_src.find("class ", _app_src.find("class MainWindow") + 10)],
     "快照在 MainWindow 里发起（一次注册表读，刻意静默）")
 # --- 常量与纯逻辑 ---
+# --- NVMe SMART 字节偏移（⚠️ 出过真实 bug：把「控制器忙时」当通电小时、
+#     把「不安全关机」当介质错误，导致健康度被误降级。偏移按 NVMe Base Spec
+#     2.0 的 struct nvme_smart_log；这几个断言就是把偏移钉死，别再漂）---
+_nv = bytearray(512)
+_nv[1], _nv[2] = 313 & 0xFF, 313 >> 8      # 313K ≈ 39.9 °C
+_nv[3], _nv[4], _nv[5] = 100, 10, 13       # 备件/阈值/已用寿命
+_nv[96:112] = (99999).to_bytes(16, "little")   # 控制器忙时（分钟）—— 不是通电小时
+_nv[128:144] = (1234).to_bytes(16, "little")   # 通电小时
+_nv[144:160] = (57).to_bytes(16, "little")     # 不安全关机 —— 不是介质错误
+_nv[160:176] = (0).to_bytes(16, "little")      # 介质错误
+_nd = S._parse_nvme_smart(bytes(_nv))
+chk(_nd and _nd["wear"] == 13, "NVMe 解析：已用寿命取 byte 5")
+chk(_nd and _nd["hours"] == 1234,
+    "NVMe 解析：通电小时取 128-143（旧实现误取 96 的控制器忙时）")
+chk(_nd and _nd["media_err"] == 0,
+    "NVMe 解析：介质错误取 160-175（旧实现误取 144 的不安全关机）")
+chk(_nd and _nd["spare"] == 100, "NVMe 解析：可用备件取 byte 3")
+chk(_nd and abs((_nd["temp"] or 0) - 39.9) < 0.3, "NVMe 解析：温度按 Kelvin 换算")
+chk(S._parse_nvme_smart(b"\x00" * 100) is None, "NVMe 解析：长度不足返回 None（不编数据）")
+# 全零包：ioctl 报成功但驱动没真回填 → raw[5]=0 会被读成「磨损 0%」，
+# 也就是界面上的「健康 100%」把有磨损的盘说成全新（用户实际踩到过）。
+chk(S._parse_nvme_smart(bytes(512)) is None,
+    "NVMe 解析：全零包必须返回 None（否则显示假的「健康 100%」）")
+# 驱动给的 Wear=0 不可信（多数 NVMe 驱动恒填 0）—— 只有直读来源的 0 才算真。
+_dsm_src = _sv_agg[_sv_agg.find("def disk_smart("):]
+_dsm_src = _dsm_src[:_dsm_src.find("\ndef ")]
+chk('wear_src' in _dsm_src and '"wmi"' in _dsm_src
+    and 'r.get("wear") == 0 and r.get("wear_src") == "wmi"' in _dsm_src.replace("'", '"'),
+    "disk_smart：驱动来源的 wear=0 必须作废（否则「健康 100%」是假的）")
+# --- ATA SMART 属性表偏移（SATA 机械盘 / SATA SSD / USB 桥接盘的唯一入口）---
+# 属性表从 byte 2 开始，每条 12 字节：+0 id / +1..2 flags / +3 value / +4 worst /
+# +5..10 raw(6B, 小端)。这里把每个用到的属性号与偏移钉死，别再漂。
+# ⚠️ worst 必须能独立于 value 填：两者恒等时「value 误读 worst」这种错位篡改
+#    会被 fixture 掩盖（读哪个都一样），断言就成了假把式。
+def _ata_fill(buf, slot, aid, value=100, raw=b"\x00" * 6, flags=0x0032,
+              worst=None):
+    """往 512 字节的 SMART READ DATA 缓冲区里写一条属性（slot = 第几条，0 起）。
+
+    worst=None 表示沿用 value（老调用不受影响）；显式给值才能钉住 +3/+4 的偏移。
+    """
+    off = 2 + int(slot) * 12
+    buf[off] = aid & 0xFF
+    buf[off + 1] = flags & 0xFF
+    buf[off + 2] = (flags >> 8) & 0xFF
+    buf[off + 3] = value & 0xFF
+    buf[off + 4] = (value if worst is None else worst) & 0xFF
+    buf[off + 5:off + 11] = raw
+
+
+_ata = bytearray(512)
+_ata[0], _ata[1] = 0x10, 0x00                          # 版本号（不参与解析）
+_ata_fill(_ata, 0, 0x09, 99, (1234).to_bytes(6, "little"))   # 通电小时
+_ata_fill(_ata, 1, 0x05, 100, (8).to_bytes(6, "little"))     # 重映射扇区
+_ata_fill(_ata, 2, 0xC2, 65, bytes([41, 200, 0, 0, 0, 0]))  # 温度 raw[0]=41，raw[1]=200
+# ↑ raw[1] 故意填 200：若实现误取「raw 低 4 字节整数」会得 51241，被 0<t<=110 过滤
+#   成 None → 断言立刻变红；只填 bytes([41,0,0,0,0,0]) 时两种读法都得 41，测不出来。
+_ata_fill(_ata, 3, 0xC5, 100, (2).to_bytes(6, "little"))     # 待映射扇区
+_ata_fill(_ata, 4, 0xC6, 100, (0).to_bytes(6, "little"))     # 不可校正
+_ata_fill(_ata, 5, 0xE7, 93, (0).to_bytes(6, "little"), worst=90)  # 剩余寿命 93%（worst 90）
+# ↑ worst 与 value 故意不同：误读 +4（worst）会得 100-90=10，被 "wear == 7" 抓住。
+_ad = S._parse_ata_smart(bytes(_ata))
+chk(_ad and _ad["ata"] is True, "ATA 解析：返回 ata 标记（区分 NVMe 路径）")
+chk(_ad and _ad["media_err"] == 8, "ATA 解析：重映射扇区取 0x05 的 raw 低 4 字节")
+chk(_ad and _ad["pending"] == 2, "ATA 解析：待映射扇区取 0xC5")
+chk(_ad and _ad["uncorr"] == 0, "ATA 解析：不可校正扇区取 0xC6")
+chk(_ad and _ad["hours"] == 1234, "ATA 解析：通电小时取 0x09 的 raw 低 4 字节（LE）")
+chk(_ad and _ad["temp"] == 41, "ATA 解析：温度取 0xC2 的 raw[0]（不是 raw 整数）")
+chk(_ad and _ad["wear"] == 7, "ATA 解析：0xE7 剩余寿命 93% → 磨损 7%")
+chk(_ad and _ad["spare"] is None, "ATA 解析：ATA 无备件概念 → spare 为 None（不造数）")
+chk(_ad and _ad["health_ok"] is False,
+    "ATA 解析：出现重映射/待映射扇区 → health_ok False")
+# uncorr 单独出现也必须判不健康（只算 media_err/pending 会漏掉这一类）
+_atau = bytearray(512)
+_ata_fill(_atau, 0, 0xC6, 100, (1).to_bytes(6, "little"))
+chk((S._parse_ata_smart(bytes(_atau)) or {}).get("health_ok") is False,
+    "ATA 解析：只有不可校正扇区（media_err/pending 都为 0）也判 health_ok False")
+_ata9 = bytearray(512)
+_ata_fill(_ata9, 0, 0xE9, 80, (0).to_bytes(6, "little"))
+chk((S._parse_ata_smart(bytes(_ata9)) or {}).get("wear") == 20,
+    "ATA 解析：无 0xE7 时回退 0xE9（Media Wearout）")
+chk(S._parse_ata_smart(b"\x00" * 100) is None, "ATA 解析：长度不足返回 None")
+# 非零短包：必须靠 **362 这个长度门槛** 挡住，而不是靠「全零 → None」兜住
+# （后者会把门槛错误地「掩盖」掉）。实现若把门槛改成 100，这里会抛 IndexError
+# → 断言显式转 FAIL，而不是让整份审计崩掉。
+try:
+    _short = S._parse_ata_smart(b"\x01" * 100)
+except Exception:
+    _short = "EXC"
+chk(_short is None, "ATA 解析：长度不足（非零短包）返回 None（不越界、不抛异常）")
+chk(S._parse_ata_smart(bytes(512)) is None,
+    "ATA 解析：全零缓冲区返回 None（ioctl 假成功也不编数据）")
+# --- ioctl 结构体布局（本机永远拿不到真盘，这是唯一能抓住"手滑加 _pack_"的手段）---
+# ATA 结构体 20 字节头（Length/AtaFlags/PathId/TargetId/Lun/ReservedAsUchar +
+# DataTransferLength/TimeOutValue/ReservedAsUlong）后要 4 字节对齐填充，
+# DataBuffer 才落在 24；加 _pack_=1 会变成 20 且 sizeof 40 → ioctl 直接报参数错误。
+chk(ctypes.sizeof(S._ATA_PASS_THROUGH_DIRECT) == 48,
+    "ATA_PASS_THROUGH_DIRECT 结构体必须是 48 字节（x64 默认对齐；加 _pack_ 会变 40）")
+chk(S._ATA_PASS_THROUGH_DIRECT.DataBuffer.offset == 24,
+    "ATA_PASS_THROUGH_DIRECT.DataBuffer 偏移必须是 24（20 字节头 + 4 字节对齐填充）")
+# ⚠️ 这条不能省：sizeof==48 + DataBuffer@24 只能证明"总大小对"，抓不住
+# 「命令填进 PreviousTaskFile 而不是 CurrentTaskFile」——两者都是 c_ubyte*8，
+# 类型相同、大小不变、不报错，只是 CurrentTaskFile 全 0 → 盘收不到命令直接拒，
+# 而且非管理员环境永远复现不出来。正是这类静默错误必须被偏移断言钉死。
+chk(S._ATA_PASS_THROUGH_DIRECT.CurrentTaskFile.offset == 40,
+    "ATA_PASS_THROUGH_DIRECT.CurrentTaskFile 偏移必须是 40（写在 PreviousTaskFile@32 上不会报错，但盘收不到命令）")
+chk(ctypes.sizeof(S._SCSI_PASS_THROUGH_DIRECT) == 56,
+    "SCSI_PASS_THROUGH_DIRECT 结构体必须是 56 字节")
+chk(S._SCSI_PASS_THROUGH_DIRECT.Cdb.offset == 36,
+    "SCSI_PASS_THROUGH_DIRECT.Cdb 偏移必须是 36（9 字节头 + 3 填充 + 3×ULONG + 指针）")
+# --- 寄存器 / CDB 填法（抽成纯函数后才能断言；真机上填错只会"永远读不到数据"）---
+_tf = S._ata_taskfile()
+chk(_tf == (0xD0, 0x01, 0xC2, 0x4F, 0xC2, 0x00, 0xB0, 0x00),
+    "ATA 任务文件：SMART READ DATA 寄存器签名（features=D0 count=01 lba=C2/4F/C2 dev=00 cmd=B0）")
+_cdb = S._ata_scsi_cdb()
+chk(len(_cdb) == 16, "SCSI ATA PASS-THROUGH(16) CDB 长度 16")
+chk((_cdb[0], _cdb[1], _cdb[2]) == (0x85, 0x08, 0x2E),
+    "CDB 头：0x85 opcode / 0x08 PROTOCOL=4(PIO Data-In) 左移1 / 0x2E CK_COND|T_DIR|BYT_BLOK|T_LENGTH=2")
+chk({_i: _v for _i, _v in enumerate(_cdb) if _v} ==
+    {0: 0x85, 1: 0x08, 2: 0x2E, 3: 0xD0, 5: 0x01, 7: 0xC2, 9: 0x4F, 11: 0xC2, 14: 0xB0},
+    "CDB 非零项集合（EXTEND=0 时寄存器低字节放奇数位，高字节位必须全 0）")
+# 超时：两层 ioctl（ATA 直发 + SCSI 转发）共用一个常量。若各写 10s，一块盘
+# 无响应时最坏 10+10+10 = 30s 才轮到下一块盘，3 块盘 90s 越过 disk_smart 的
+# 60s 缓存窗口 —— 而盘掉线/卡死恰恰是最该立刻刷新的时刻。
+chk(S._ATA_SMART_TIMEOUT == 5,
+    "ATA/SMART ioctl 超时必须 5 秒（10s×3 层 = 单盘 30s，会拖垮刷新）")
+
+# --- DRDY 两档回退（⚠️ 本机永远走不到：非管理员 + 全 NVMe）------------------
+# 这条分支的失效方式是**静默的**：把两档改回单档、或把 continue 写成 return None，
+# Intel RST 类驱动用户从此读不到 SMART —— 而真机、审计、回归全都不会报红。
+# 唯一能钉住它的办法是把模块级 _k32 换成假对象，让两层回退**真的跑一遍**。
+#
+# ⚠️ 替换 _k32 有污染风险（后面 disk_smart / probe 都要用真的），所以整段包在
+#    try/finally 里无条件恢复，之后再用 need() 兜一层"恢复干净"的自检。
+def _req_of(ptr, cls):
+    """从 ctypes.byref() 传进来的参数里取回**原结构体对象**（同一份内存）。
+
+    ctypes.byref(x) 返回的 CArgObject 把原对象挂在 `_obj` 上；必须拿回原对象
+    原地读写，才能模拟真实驱动"失败前已把 CurrentTaskFile/DataTransferLength
+    回填成脏值"的行为（这正是本轮第 5 条要抓的东西）。
+    """
+    obj = getattr(ptr, "_obj", None)
+    if isinstance(obj, cls):
+        return obj
+    return ctypes.cast(ptr, ctypes.POINTER(cls)).contents
+
+
+def _ata_snap(req):
+    """把 ATA 请求结构体拍成快照（快照必须在假驱动改动它**之前**取）。"""
+    return {
+        "Length": int(req.Length),
+        "AtaFlags": int(req.AtaFlags),
+        "DataTransferLength": int(req.DataTransferLength),
+        "TimeOutValue": int(req.TimeOutValue),
+        "TaskFile": tuple(int(b) for b in req.CurrentTaskFile),
+        "Buffer": req.DataBuffer,
+    }
+
+
+class _FakeK32(object):
+    """只实现 _ata_smart* 用到的三个 Win32 入口的假 kernel32。
+
+    ata  / scsi：每次对应通道 ioctl 的返回值队列（True=成功）；队列空了算失败。
+    raw：成功时往 DataBuffer 里回填的 512 字节（必须是能被 _parse_ata_smart
+         解析出属性表的真数据，否则"成功"也会返回 None，断言就失去意义）。
+    """
+
+    def __init__(self, ata=None, scsi=None, raw=b""):
+        self.ata_ret = list(ata or [])
+        self.scsi_ret = list(scsi or [])
+        self.raw = raw
+        self.ata_reqs = []
+        self.scsi_reqs = []
+        self.created = []
+        self.closed = 0
+        # 第一档失败前"驱动回填的脏值"，用来证明测试场景真的脏过（不是空转）
+        self.dirtied = None
+        # 非 0 且 != _INVALID_HANDLE(0xFFFFFFFFFFFFFFFF) → 被当成功句柄
+        self.handle = 0x1000
+
+    def CreateFileW(self, path, access, share, sa, disposition, flags, tmpl):
+        self.created.append(path)
+        return self.handle
+
+    def CloseHandle(self, h):
+        self.closed += 1
+        return 1
+
+    def DeviceIoControl(self, h, code, in_ptr, in_sz, out_ptr, out_sz,
+                        ret_ptr, overlapped):
+        if code == S._IOCTL_ATA_PASS_THROUGH_DIRECT:
+            req = _req_of(in_ptr, S._ATA_PASS_THROUGH_DIRECT)
+            self.ata_reqs.append(_ata_snap(req))
+            ok = self.ata_ret.pop(0) if self.ata_ret else False
+            if not ok:
+                if self.dirtied is None and len(self.ata_reqs) == 1:
+                    # 模拟部分驱动/固件：失败返回前结构体已被回填成脏值
+                    for _i in range(8):
+                        req.CurrentTaskFile[_i] = 0xFF
+                    req.DataTransferLength = 7
+                    self.dirtied = (tuple(req.CurrentTaskFile),
+                                    int(req.DataTransferLength))
+                return 0
+            # 成功：回填 512 字节数据 + 状态寄存器（0x50 = DRDY|DSC，ERR 位为 0）
+            if self.raw:
+                ctypes.memmove(req.DataBuffer, self.raw[:512], 512)
+            req.DataTransferLength = 512
+            req.CurrentTaskFile[6] = 0x50
+            return 1
+        req = _req_of(in_ptr, S._SCSI_PASS_THROUGH_DIRECT)
+        self.scsi_reqs.append({
+            "Length": int(req.Length),
+            "CdbLength": int(req.CdbLength),
+            "DataIn": int(req.DataIn),
+            "DataTransferLength": int(req.DataTransferLength),
+            "TimeOutValue": int(req.TimeOutValue),
+            "Cdb": tuple(int(b) for b in req.Cdb),
+        })
+        ok = self.scsi_ret.pop(0) if self.scsi_ret else False
+        if not ok:
+            return 0
+        if self.raw:
+            ctypes.memmove(req.DataBuffer, self.raw[:512], 512)
+        req.DataTransferLength = 512
+        req.ScsiStatus = 0x00            # GOOD
+        return 1
+
+
+_orig_k32 = S._k32
+try:
+    # ① DRDY 位本身：0x01 与 DATA_IN 的 0x02 不同位；写成 0x02 两档就撞成一档
+    chk(S._ATA_FLAGS_DRDY_REQUIRED == 0x01,
+        "ATA_FLAGS_DRDY_REQUIRED 必须是 0x01（与 DATA_IN 的 0x02 不同位；写成 0x02 两档会撞成一档）")
+
+    # ② 两档顺序：第一档失败 → 第二档补 DRDY 后成功。
+    #    顺带证明"第二档真的重发了一次请求"，而不是失败就放弃。
+    _fk2 = _FakeK32(ata=[False, True], raw=bytes(_ata))
+    _stub_srv("_k32", _fk2)
+    _r2 = S._ata_smart_via_ata(_fk2.handle)
+    chk([_q["AtaFlags"] for _q in _fk2.ata_reqs] == [0x02, 0x03] and _r2 is not None,
+        "via_ata：DRDY 两档顺序必须是 [0x02 仅DATA_IN, 0x03 补DRDY_REQUIRED]，"
+        "且第二档要重发并读回属性表（本机走不到这条路，只能靠假 _k32 跑）")
+
+    # ③ 第一档就成功时只打 1 次 ATA ioctl —— 防止 continue 被改成"无脑双打"
+    #    （多打一次在真机上意味着每块盘多一个 5s 超时窗口，卡顿时翻倍）
+    _fk3 = _FakeK32(ata=[True], raw=bytes(_ata))
+    _stub_srv("_k32", _fk3)
+    _r3 = S._ata_smart_via_ata(_fk3.handle)
+    chk(len(_fk3.ata_reqs) == 1 and _fk3.ata_reqs[0]["AtaFlags"] == 0x02
+        and _r3 is not None,
+        "via_ata：第一档(AtaFlags=0x02)成功时只打 1 次 ATA ioctl、不再补 DRDY 档"
+        "（防 continue 被改成「无脑双打」）")
+
+    # ④ 两档都失败 → 返回 None（不是 0 / 不是空 dict / 不抛异常），
+    #    且整链走完：SCSI 兜底恰好 1 次、句柄必被 finally 关掉。
+    _fk4 = _FakeK32(ata=[False, False], scsi=[False], raw=bytes(_ata))
+    _stub_srv("_k32", _fk4)
+    _r4 = S._ata_smart(0)
+    chk(_r4 is None
+        and [_q["AtaFlags"] for _q in _fk4.ata_reqs] == [0x02, 0x03]
+        and len(_fk4.scsi_reqs) == 1 and _fk4.closed == 1
+        and _fk4.created and _fk4.created[0].endswith("PhysicalDrive0"),
+        "整链：两档 ATA 都失败 → 返回 None（不是 0/空 dict/异常），"
+        "SCSI 兜底恰好 1 次、句柄必关、只开一次 PhysicalDrive0")
+
+    # ⑤ 第二档的请求体必须是**干净的**（本轮最有价值的一条）。
+    #    真实驱动拒绝请求时经常已经把 req 回填脏（这里是 TaskFile 全 0xFF、
+    #    DataTransferLength=7）。若实现漏了 memset(req)，第二档会带着脏寄存器
+    #    发出去 → 被盘当垃圾命令丢弃，Intel RST 用户静默读不到 SMART。
+    _q2 = _fk2.ata_reqs[1] if len(_fk2.ata_reqs) > 1 else {}
+    chk(_fk2.dirtied is not None
+        and _fk2.dirtied[0] == (0xFF,) * 8 and _fk2.dirtied[1] == 7
+        and _q2.get("Length") == ctypes.sizeof(S._ATA_PASS_THROUGH_DIRECT)
+        and _q2.get("DataTransferLength") == 512
+        and _q2.get("TimeOutValue") == 5
+        and _q2.get("TaskFile") == (0xD0, 0x01, 0xC2, 0x4F, 0xC2, 0x00, 0xB0, 0x00),
+        "via_ata：第一档失败前驱动已回填脏值（TaskFile 全 0xFF / 传输长度 7）时，"
+        "第二档必须收到干净请求体（Length=48、DataTransferLength=512、TimeOut=5s、寄存器签名完整）")
+finally:
+    _stub_srv("_k32", _orig_k32)      # ⚠️ 无论成败必须恢复，否则后面所有真机调用都被污染
+# 恢复自检：真 _k32 必须原样回来（用 need 而不是 chk —— 污染属于"审计环境坏了"，
+# 该立刻中止，而不是混在业务断言里当一条 FAIL 悄悄往下跑）。
+need(S._k32 is _orig_k32 and hasattr(S._k32, "DeviceIoControl")
+     and hasattr(S._k32, "CreateFileW") and hasattr(S._k32, "CloseHandle"),
+     "假 _k32 未恢复干净：后续真机 SMART 调用会被污染")
+
+# 健康度档位（DiskInfo 口径：寿命百分比只做粗档，<20% 才注意、<10% 才不良）
+chk(S._disk_health_verdict({"wear": 13, "spare": 100}) == (87, "良好"),
+    "健康度：已用 13% → 87% 良好")
+chk(S._disk_health_verdict({"wear": 85, "spare": 100})[1] == "注意",
+    "健康度：已用 85% → 注意（85% 不该报不良）")
+chk(S._disk_health_verdict({"wear": 95, "spare": 100})[1] == "不良",
+    "健康度：已用 95% → 不良")
+chk(S._disk_health_verdict({"wear": 13, "spare": 100, "media_err": 1})[1] == "注意",
+    "健康度：出过介质错误 → 至少注意")
+chk(S._disk_health_verdict({"wear": 13, "spare": 4})[1] == "不良",
+    "健康度：可用备件 4% → 不良")
+chk(S._disk_health_verdict({"wear": 13, "spare": 100, "pending": 2})[1] == "注意",
+    "健康度：待映射扇区 2 → 注意（ATA 0xC5 计入 errs）")
+chk(S._disk_health_verdict({"wear": 13, "spare": 100, "uncorr": 1})[1] == "注意",
+    "健康度：不可校正扇区 1 → 注意（ATA 0xC6 计入 errs）")
+chk(S._disk_health_verdict({"wear": None, "health": "Healthy"}) == (None, "良好"),
+    "健康度：读不到磨损 → 退回 WMI 档位且中文化")
+
 chk({"high", "ultimate"} <= set(S.POWER_TEMPLATES), "内置模板含 高性能 / 卓越性能")
 chk(all(len(v) == 2 and S._GUID_RE.fullmatch(v[1])
         for v in S.POWER_TEMPLATES.values()), "模板 GUID 格式正确")
@@ -1723,28 +2536,28 @@ _G = "ABCDEF01-2345-6789-ABCD-EF0123456789"
 _pow = os.path.join(_td, "Unit Test Plan.pow")
 try:
     _seq = []
-    S.run = lambda cmd, timeout=25, shell=False: (
-        _seq.append(cmd), (0, "已成功导入电源方案 GUID: %s  (Unit Test)" % _G))[1]
-    S.cpu_plans = lambda: [{"guid": _G, "name": "Unit Test", "active": False},
-                           {"guid": "b" * 36, "name": "平衡", "active": True}]
-    S.cpu_set_plan = lambda g: (_seq.append(("setactive", g)), {"ok": True, "err": ""})[1]
+    _stub_srv("run", lambda cmd, timeout=25, shell=False: (
+        _seq.append(cmd), (0, "已成功导入电源方案 GUID: %s  (Unit Test)" % _G))[1])
+    _stub_srv("cpu_plans", lambda: [{"guid": _G, "name": "Unit Test", "active": False},
+                           {"guid": "b" * 36, "name": "平衡", "active": True}])
+    _stub_srv("cpu_set_plan", lambda g: (_seq.append(("setactive", g)), {"ok": True, "err": ""})[1])
     _r = S.power_plan_import_pow(_pow, activate=True)
     chk(_r.get("ok") and _r.get("active") and _r.get("guid") == _G,
         "导入成功：解析 GUID + 回读验证 + 已启用")
     chk(any(isinstance(c, tuple) and c[0] == "setactive" for c in _seq),
         "导入后调用了 cpu_set_plan 启用")
-    S.cpu_plans = lambda: [{"guid": "b" * 36, "name": "平衡", "active": True}]
+    _stub_srv("cpu_plans", lambda: [{"guid": "b" * 36, "name": "平衡", "active": True}])
     _r = S.power_plan_import_pow(_pow)
     chk(_r.get("ok") is False and "回读验证失败" in _r.get("msg", ""),
         "powercfg 返回 0 但计划未列出 → 回读验证拦下")
-    S.run = lambda cmd, timeout=25, shell=False: (1, "无效的电源计划文件")
+    _stub_srv("run", lambda cmd, timeout=25, shell=False: (1, "无效的电源计划文件"))
     _r = S.power_plan_import_pow(_pow)
     chk(_r.get("ok") is False and "导入失败" in _r.get("msg", ""), "导入报错原样返回")
     # 模板：已有同名 → 直接启用；隐藏模板 → 复制后启用
-    S.cpu_plans = lambda: [{"guid": "c" * 36, "name": "高性能", "active": False}]
+    _stub_srv("cpu_plans", lambda: [{"guid": "c" * 36, "name": "高性能", "active": False}])
     _r = S.power_plan_activate_template("high")
     chk(_r.get("ok") and _r.get("guid") == "c" * 36, "已有同名「高性能」→ 直接启用")
-    S.cpu_plans = lambda: [{"guid": "b" * 36, "name": "平衡", "active": True}]
+    _stub_srv("cpu_plans", lambda: [{"guid": "b" * 36, "name": "平衡", "active": True}])
 
     def _run_tpl(cmd, timeout=25, shell=False):
         if "-duplicatescheme" in cmd:
@@ -1752,15 +2565,15 @@ try:
                        "99999999-8888-7777-6666-555555555555  (卓越性能)")
         return 1, "无法找到指定的电源方案"
 
-    S.run = _run_tpl
+    _stub_srv("run", _run_tpl)
     _r = S.power_plan_activate_template("ultimate")
     chk(_r.get("ok") and _r.get("guid", "").startswith("99999999"),
         "隐藏模板「卓越性能」→ 复制后再启用")
     # 当前生效的计划不能删
-    S.cpu_plans = lambda: [{"guid": _G, "name": "Unit Test", "active": True}]
+    _stub_srv("cpu_plans", lambda: [{"guid": _G, "name": "Unit Test", "active": True}])
     chk(S.power_plan_delete(_G).get("ok") is False, "当前生效的计划不可删除")
 finally:
-    S.run, S.cpu_plans, S.cpu_set_plan = _real_run, _real_plans, _real_set
+    _stub_srv("run", _real_run); _stub_srv("cpu_plans", _real_plans); _stub_srv("cpu_set_plan", _real_set)
 # --- 候选清单合并 ---
 _real_cand = S.power_plan_candidates
 _FAKE = {"items": [{"kind": "pow", "name": "Unit Test Plan", "source": "本机文件",
@@ -1801,8 +2614,8 @@ try:
     _old_admin, _old_confirm = win.admin_mode, A.confirm
     try:
         win.admin_mode = True
-        A.confirm = lambda *a, **k: True
-        A.confirm_ex = lambda *a, **k: (True, False)
+        _stub("confirm", lambda *a, **k: True)
+        _stub("confirm_ex", lambda *a, **k: (True, False))
         pw.pow_table.selectRow(0); pump(0.2)
         pw.import_pow(); pump(0.4)
         chk(_c3 and _c3[0][0] == _pow and _c3[0][1] is True,
@@ -1813,20 +2626,38 @@ try:
         chk(not _c3, "非管理员：导入被拦下（仅只读提示）")
         _c3.clear()
         win.admin_mode = True
-        pw.use_template("high"); pump(0.4)
-        chk(True, "高性能模板（管理员 + 确认）路径可走通")
+        # ⚠️ 这里原来只有一句 `chk(True, "…路径可走通")` —— 恒真，等于什么都没验；
+        # 更糟的是它真的去调 server 侧 **切换本机电源计划**（写操作）。现在桩掉
+        # server 入口再断言「确实调用了写操作」，UI 链路验到了，也不碰真实系统。
+        #
+        # ⚠️ 判据为什么不是上面那个 `_c3`：`_c3` 收的是 `power_plan_import_pow`
+        # （导入 .pow）的调用，而 `use_template` 走的是**另一个** server 入口
+        # `power_plan_activate_template` —— 模板路径下 `_c3` 必然为空，
+        # 拿它断言就成了一条恒假断言（比恒真更糟：看着红了还以为功能坏了）。
+        _real_tpl = S.power_plan_activate_template
+        _c4 = []
+        S.power_plan_activate_template = lambda k: (
+            _c4.append(k), {"ok": True, "msg": "stub"})[1]
+        try:
+            pw.use_template("high"); pump(0.6)
+            chk(bool(_c4) and _c4 == ["high"],
+                "高性能模板（管理员 + 确认）真的调用了写操作 "
+                "power_plan_activate_template('high')（实际 %r）" % (_c4,))
+        finally:
+            S.power_plan_activate_template = _real_tpl
     finally:
         win.admin_mode, A.confirm = _old_admin, _old_confirm
         S.power_plan_import_pow = _real_imp
 finally:
     S.power_plan_candidates = _real_cand
-A.confirm = lambda *a, **k: False
+_stub("confirm", lambda *a, **k: False)
 
 print()
 print("㉒ 清理前给「是否备份」提示（不再静默决定处置方式）")
 chk(hasattr(A, "confirm_ex"), "有 confirm_ex（带勾选的确认框）")
 _cx_src = _app_source()
-_cx = _cx_src[_cx_src.find("def confirm_ex"):_cx_src.find("def _center_dialog")]
+_icx_src10 = _cx_src.find("def confirm_ex")
+_cx = _cx_src[_icx_src10:_cx_src.find("def _center_dialog", _icx_src10)]
 chk("backup_label" in _cx and "setCheckBox" in _cx, "confirm_ex 用 QMessageBox 的勾选框")
 chk("return bool(confirm(parent, title, text, danger=danger)), False" in _cx,
     "不传 backup_label 时退回 confirm（测试套件对 confirm 的打桩依然生效）")
@@ -1836,15 +2667,18 @@ chk("recycle" in _insp.signature(S.clean_junk).parameters,
     "clean_junk 收 recycle 参数（选择是否先移入回收站）")
 chk(hasattr(S, "_recycle_many"), "有 _recycle_many（批量送回收站）")
 _rm_src = io.open(S.__file__, encoding="utf-8").read()
-_rm = _rm_src[_rm_src.find("def _recycle_many"):_rm_src.find("def _utf16z")]
+_irm_src11 = _rm_src.find("def _recycle_many")
+_rm = _rm_src[_irm_src11:_rm_src.find("def _utf16z", _irm_src11)]
 chk('"\\0".join(chunk) + "\\0\\0"' in _rm or "\\0".join(chunk) in _rm,
     "批量送回收站用「路径用 \\0 分隔 + 末尾双 \\0」的 SHFileOperation 格式")
 chk("splitdrive" in _rm, "按盘符分组（SHFileOperation 要求同一次调用同卷）")
 chk("os.path.exists(p)" in _rm, "判定以「文件是否还在」为准（不信返回码）")
-_pr = _rm_src[_rm_src.find("def _prune_dir"):_rm_src.find("def _glob_dirs")]
+_irm_src12 = _rm_src.find("def _prune_dir")
+_pr = _rm_src[_irm_src12:_rm_src.find("def _glob_dirs", _irm_src12)]
 chk("collect" in _pr, "_prune_dir 支持 collect（只收集不删，供回收站模式用）")
 # UI 接入
-_cl = _cx_src[_cx_src.find("class CleanupPage"):_cx_src.find("class DiskToolsPage")]
+_icx_src13 = _cx_src.find("class CleanupPage")
+_cl = _cx_src[_icx_src13:_cx_src.find("class DiskToolsPage", _icx_src13)]
 chk("confirm_ex(" in _cl, "垃圾清理用 confirm_ex 弹确认框")
 chk("clean_junk(ids, scale, _bak)" in _cl, "把用户的选择传给 clean_junk")
 chk("移入回收站（可还原，但很慢）" in _cl, "勾选文案写明了代价（很慢）")
@@ -1899,10 +2733,20 @@ _BADRE = _re3.compile(r"HiBit|Geek|BCUninstaller|PrivateZilla|wpfui|CCleaner"
                       + "|VirusTotal", _re3.I)
 _EXT = (".py", ".md", ".json", ".bat", ".spec", ".js", ".html", ".css")
 _SKIP = ("build", "dist", "__pycache__", ".git", "_preview", "node_modules")
+# ⚠️ `docs/` 必须排除（1.6）：这条规则守的是**产品卫生** —— 代码、发布物
+#    （exe / README / rules.json / 界面文案）里不许出现竞品与"来源标签"，
+#    因为用户看得见它们。而 `docs/` 是研发内部的竞品调研与架构设计，
+#    **必须**能点名竞品（设计文档里写"某清理软件"就没法做取舍论证了）。
+#    2026-11 实测：1.6 的 PRD 写了 CCleaner → 规则把研发文档判红，属误报。
+#    排除的是"分析文档"，不是"产品文案"：README / 使用说明.txt / pages/*.py
+#    仍然在扫描范围内。
+_SKIP_DOCS = "docs"
 _root = os.path.dirname(os.path.abspath(A.__file__))   # 仓库根 = app.py 所在目录
 _hits = []
 for _dp, _dn, _fn in os.walk(_root):
-    _dn[:] = [x for x in _dn if x.lower() not in _SKIP]
+    _dn[:] = [x for x in _dn if x.lower() not in _SKIP
+              and not (os.path.abspath(_dp) == os.path.abspath(_root)
+                       and x.lower() == _SKIP_DOCS)]
     for _f in _fn:
         if not _f.lower().endswith(_EXT):
             continue
@@ -1925,7 +2769,21 @@ chk(all("PrivateZilla" not in str(_r.get("src", "")) for _r in _rd["rules"]),
     "规则库 src 字段无第三方名")
 chk(not any(str(_r.get("id", "")).startswith("pz_") for _r in _rd["rules"]),
     "规则 id 前缀无第三方缩写")
-chk(len(_rd["rules"]) == 131, "规则数仍是 131（改名前缀没丢规则）")
+chk(len(_rd["rules"]) == 146,
+    "规则数 146（原 140 条：T06 合并 inp_micep+mouse_accel 减 1；"
+    "2026-11-26~27 对照 winutil 补 7 条：per_taskend、sec_wpbt、perf_hibernate_menu、"
+    "sec_devmetadata、sec_coinstaller、sys_notepad_ai、exp_home_gallery）")
+# 服务级规则改的是 Start 注册表值、**不会停服务** → 不重启等于没生效。
+# 必须标 reboot，让 UI 显示「需重启」且应用后把需重启项列出来（否则"应用完没效果"）。
+_svc_rb = [r.get("id") for r in _rd["rules"]
+           if any(o.get("op") == "svc" for o in (r.get("optimize") or []))
+           and not r.get("reboot")]
+chk(not _svc_rb, "服务级规则全部标了 reboot（缺：%s）" % (_svc_rb or "无"))
+# disks() 必须用 GetLogicalDrives 位掩码：逐个 os.path.exists 会卡在
+# 断开的网络映射盘 / 空光驱上（实测 8.2s → 0ms）。
+_hw_src = io.open(os.path.join(_root, "services", "hw.py"), encoding="utf-8").read()
+chk("GetLogicalDrives" in _hw_src and 'for letter in "CDEF' not in _hw_src,
+    "disks() 用 GetLogicalDrives 位掩码（不逐个探测盘符，避免卡网络盘/光驱）")
 _about = _cx_src[_cx_src.find(chr(34) + "功能来源" + chr(34)):
                  _cx_src.find(chr(34) + "功能来源" + chr(34)) + 260]
 chk("同类工具" in _about and "ZyperWin" not in _about,
@@ -1992,6 +2850,59 @@ _sc_src = _src[_src.find("def registry_issues_scan("):
                _src.find("\ndef ", _src.find("def registry_issues_scan(") + 10)]
 chk("stats is not None" in _sc_src, "registry_issues_scan 有 stats 出参")
 chk("_note_enum_trunc" in _src, "枚举截断有统一的旁记出口")
+
+# ---- 59 「只读默认值」通道 + 如实交代未勾选分类 --------------------------
+# 用户报告：「注册表清理扫出来只有 90 项，感觉好少」，顶部还有 200 条
+# 「枚举被读取上限卡住」的橙色警告。根因有两处：
+#   ① 那 200 条全是 `cap=4` 的 InprocServer32，而调用点只认默认值 ——
+#      默认值早就读到了，却被当成「读不全」记进 _SCAN_TRUNC（假警告）；
+#   ② 那 90 项只是 12 个推荐类之和，另外 9 类（firewall 等）默认不勾，
+#      界面却一个字都没说 —— 用户只能怀疑扫描器漏扫。
+#      ⚠️ 后续（同日二次反馈）：默认已改成**扫全部 18 类** —— 「扫不扫」与
+#      「勾不勾」是两件事，低置信只影响单项是否默认打勾，不影响扫不扫
+#      （931 项压根不出现在列表里，用户必然觉得「扫描不全」）。
+#      `stats.skipped_cats` 的断言保留：**手动**取消勾选时仍要如实报。
+# 所以这里钉住两件事：`only_default` 通道真的存在且不谈截断；stats 真的
+# 回填了「没勾选的分类」。
+print()
+print("59 注册表扫描：只读默认值的通道 + 如实报告未勾选分类")
+_rd_ok = S._reg_values("HKCR", ".txt", only_default=True)
+# ⚠️ 不假设 `.txt` 的默认值一定存在（不同机器可能被改空）—— 只在**有**的时候
+# 校验「只有 1 条且值名为空」，避免环境差异导致假红。
+chk(isinstance(_rd_ok, list) and len(_rd_ok) <= 1
+    and all(r[0] == "" for r in _rd_ok),
+    "only_default=True 只返回默认值（最多 1 条、值名为空）：%r" % (_rd_ok,))
+_rd_miss = S._reg_values(
+    "HKCR", r"CLSID\{00000000-0000-0000-0000-000000000000}\NoSuchSubKey",
+    only_default=True)
+chk(_rd_miss == [],
+    "不存在的键 + only_default=True → 返回 []（不抛异常）")
+S._SCAN_TRUNC.clear()
+S._reg_values("HKCR",
+              r"CLSID\{00000000-0000-0000-0000-000000000000}\InprocServer32",
+              only_default=True)
+# 正向对照：同一个「值很多」的键走全量枚举 + 小 cap，必须**照旧**记截断。
+# 否则「没记截断」可能只是因为记录器坏了，而不是 only_default 生效。
+S._reg_values("HKLM", r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", 2)
+_tr_after_full = len(S._SCAN_TRUNC)
+S._SCAN_TRUNC.clear()
+S._reg_values("HKLM", r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", 2,
+              only_default=True)
+chk(_tr_after_full >= 1 and len(S._SCAN_TRUNC) == 0,
+    "only_default=True 不产生截断记录（对照：全量枚举小 cap 会记 %d 条）"
+    % _tr_after_full)
+_st_skip = {}
+S.registry_issues_scan(kinds=["startup"], per_cat=10, cap=10, stats=_st_skip)
+_sk_part = _st_skip.get("skipped_cats")
+_st_all = {}
+S.registry_issues_scan(kinds=list(S.REG_CAT_NAMES), per_cat=1, cap=1, stats=_st_all)
+chk(isinstance(_sk_part, list) and "com_server" in _sk_part
+    and "startup" not in _sk_part
+    and isinstance(_st_all.get("skipped_cats"), list)
+    and _st_all.get("skipped_cats") == [],
+    "stats 回填未勾选分类（只扫 startup → 含 com_server；全扫 → 空）：%r"
+    % (_sk_part,))
+
 # UI：下拉有「不限」、只勾一类自动放宽、结果区有提示位
 # ⚠️ 这里必须**自己切段**：`_rt_seg` 在本行之后才定义（用了会 NameError）。
 _rt_scan = _app_src[_app_src.find("class RegistryToolsPage"):]
@@ -2034,11 +2945,12 @@ chk("msi = " in _ins_seg and "windowsinstaller" in _ins_seg,
 # --- UI 侧 ---
 # ⚠️ 用「到下一个 class 为止」切片，**不要用固定 +N 字符** —— 页面代码一改，
 #    固定长度就会把断言切到别的类里去（症状是断言莫名其妙地通过或失败）。
-_rt_seg = _cx_src[_cx_src.find("class RegistryToolsPage"):
-                  _cx_src.find("class SysToolsPage")]
-_st_seg = _cx_src[_cx_src.find("class SysToolsPage"):
-                  _cx_src.find("class PoliciesPage")]
-_se_seg = _cx_src[_cx_src.find("class SettingsPage"):]
+_icx_src14 = _cx_src.find("class RegistryToolsPage")
+_rt_seg = _cx_src[_icx_src14:_cx_src.find("\nclass ", _icx_src14 + 20)]
+_icx_src15 = _cx_src.find("class SysToolsPage")
+_st_seg = _cx_src[_icx_src15:_cx_src.find("class PoliciesPage", _icx_src15)]
+_sp_i = _cx_src.find("class SettingsPage")
+_se_seg = _cx_src[_sp_i:_cx_src.find("\nclass ", _sp_i + 20)]
 for _frag, _why in (("issue_cats", "有分类勾选框"),
                     ("issue_cat_preset", "有「只勾推荐 / 全选 / 全不选 / 反选」"),
                     ("mp_issue_cat", "有分类过滤下拉（多选）"),
@@ -2169,8 +3081,8 @@ chk("self.load_backups()" in _sef, "设置页 refresh 会重载备份列表")
 # --- .reg 还原：必须回读复核、按「值」计数 ---
 #     旧版按键计数 → 只有删除标记、一个值都没有的键也算「已还原 1 个键」= 谎报；
 #     类型不认识的值还会被静默 continue 掉。
-_rrs = _src[_src.find("def reg_backup_restore("):
-            _src.find("\ndef ", _src.find("def reg_backup_restore(") + 10)]
+_rrs = _sv_agg[_sv_agg.find("def reg_backup_restore("):
+            _sv_agg.find("\ndef ", _sv_agg.find("def reg_backup_restore(") + 10)]
 chk("QueryValueEx" in _rrs, "还原后逐值**回读复核**（不信「没抛异常就是写成功」）")
 chk("n_val" in _rrs, "按「值」计数而不是按「键」")
 chk("n_val > 0" in _rrs, "只有真写进去至少一个值才算成功（空键不谎报）")
@@ -2266,8 +3178,8 @@ finally:
     # ⚠️ 必须**递归**删：`winreg.DeleteKey` 只能删空键，父键下有子键时
     # 那句「删父键」其实什么都没删 —— 测试残留就是这么污染的（踩过）。
     S.reg_delete_tree("HKCU", _own_root)
-_ois = _src[_src.find("def own_state_import("):
-            _src.find("\ndef ", _src.find("def own_state_import(") + 10)]
+_ois = _sv_agg[_sv_agg.find("def own_state_import("):
+            _sv_agg.find("\ndef ", _sv_agg.find("def own_state_import(") + 10)]
 chk("QueryValueEx" in _ois, "自有状态写回也**逐值回读复核**")
 chk("n_val > 0" in _ois or "n_key > 0" in _ois, "按值/键计数并据此判成功")
 chk("hex:" in _ois or "hex:" in _src, "REG_BINARY 用 hex 编码（JSON 存不了 bytes）")
@@ -2312,18 +3224,18 @@ chk(not any(S.disabled_records().values()), "删完记录为空")
 chk(not S.own_state_export(),
     "记录删空后 own_state_export 仍为空（空壳键**不导出**）")
 # 三个 setter 都要记一笔；导入端要按本机实况算差集
-_su_src = _src[_src.find("def set_startup_enabled("):
-               _src.find("\ndef ", _src.find("def set_startup_enabled(") + 10)]
+_su_src = _sv_agg[_sv_agg.find("def set_startup_enabled("):
+               _sv_agg.find("\ndef ", _sv_agg.find("def set_startup_enabled(") + 10)]
 chk('disabled_record_add("startup"' in _su_src
     and 'disabled_record_del("startup"' in _su_src,
     "set_startup_enabled 禁用时记一笔 / 启用时删掉")
-_sv_src2 = _src[_src.find("def set_service("):
-                _src.find("\ndef ", _src.find("def set_service(") + 10)]
+_sv_src2 = _sv_agg[_sv_agg.find("def set_service("):
+                _sv_agg.find("\ndef ", _sv_agg.find("def set_service(") + 10)]
 chk('disabled_record_add("service"' in _sv_src2
     and "action == \"disable\"" in _sv_src2,
     "set_service 只对 disable 记一笔（stop/start 是临时动作）")
-_st_src2 = _src[_src.find("def set_task("):
-                _src.find("\ndef ", _src.find("def set_task(") + 10)]
+_st_src2 = _sv_agg[_sv_agg.find("def set_task("):
+                _sv_agg.find("\ndef ", _sv_agg.find("def set_task(") + 10)]
 chk('disabled_record_add("task"' in _st_src2 and "_REC_SKIP_TASKS" in _st_src2,
     "set_task 记一笔，且跳过 Defender 自己的任务")
 chk("disabled_records_pending" in _imp2 and "disabled_records_apply" in _imp2,
@@ -2393,7 +3305,9 @@ chk("Traceback" not in str(_r.get("msg")) and "命令" not in str(_r.get("msg"))
 print()
 print("㉘ 「刷新」按钮必须真重读，不能只回放会话缓存")
 _bad = [ln.strip() for ln in _cx_src.splitlines()
-        if "刷新" in ln and "on_click=self.refresh" in ln]
+        # ⚠️ 用 `\b` 卡词边界：朴素子串会把 `on_click=self.refresh_conns`
+        #    （刷新端口列表，与缓存无关）也判成绑了 self.refresh。
+        if "刷新" in ln and re.search(r"on_click=self\.refresh\b", ln)]
 chk(not _bad, "没有任何「刷新」按钮绑到 self.refresh（%s）" % (_bad or "无"))
 _n_reload = len([ln for ln in _cx_src.splitlines()
                  if "刷新" in ln and "on_click=self.reload" in ln])
@@ -2450,11 +3364,15 @@ chk("Unregister-ScheduledTask" in _sv_src,
 # ⚠️ 数「真正在执行的字符串字面量」，别用 `count()` 也不要用行首字符过滤 ——
 #    这行代码是嵌在 Python 字符串里的、以引号开头，而注释里也有同一个词，
 #    两种朴素做法都会数错。走 AST 的常量节点最准。
-_unreg_consts = [n.value for n in ast.walk(ast.parse(_sv_src))
+#    只统计 `residual_clean` 内部（驱动卸载页另有 task_delete，那是另一个功能）。
+_rc_start = _sv_src.find("def residual_clean")
+_rc_end = _sv_src.find("\ndef ", _rc_start + 10)
+_rc_src = _sv_src[_rc_start:_rc_end if _rc_end > 0 else len(_sv_src)]
+_unreg_consts = [n.value for n in ast.walk(ast.parse(_rc_src))
                  if isinstance(n, ast.Constant) and isinstance(n.value, str)
                  and "Unregister-ScheduledTask" in n.value]
 chk(len(_unreg_consts) == 1,
-    "删任务的实现只1 处，没重复实现（%d 处）" % len(_unreg_consts))
+    "残留清理里删任务的实现只 1 处，没重复实现（%d 处）" % len(_unreg_consts))
 # 实跑：_task_exists 的假阴性必须修好了（本机有 209 个任务可查）
 _ts = S._task_list_raw()
 chk(len(_ts) > 50, "实跑 _task_list_raw 读到 %d 条任务" % len(_ts))
@@ -2481,8 +3399,8 @@ chk(all(not h["path"].lower().startswith("\\microsoft\\") for h in _hits),
 
 print()
 print("㉚ 分类多选下拉 + 反选预设（18 类下单选不可用）")
-_mp_seg = _cx_src[_cx_src.find("class MultiPick"):
-                  _cx_src.find("class FramelessWindow")]
+_mi_mp = _cx_src.find("class MultiPick")
+_mp_seg = _cx_src[_mi_mp:_cx_src.find("class FramelessWindow", _mi_mp)]
 chk("class MultiPick" in _cx_src, "有 MultiPick 多选下拉控件")
 for _frag, _why in (("set_items", "能重建选项"),
                     ("def picked", "能读出选中的集合"),
@@ -2510,8 +3428,8 @@ chk("一个都没勾" in _rt_seg and "已勾选 全部" in _rt_seg,
     "0 勾与全选都有明确文案，不再只是干巴巴的数字")
 # 四个预设：recommend 走else 分支（默认值），所以**别断言字符串出现**——
 # 那会逼着代码写重复分支。断言「四种模式都有明确归宿」即可。
-_ip = _rt_seg[_rt_seg.find("def issue_cat_preset"):
-              _rt_seg.find("def _issue_cats_sync")]
+_irt_seg16 = _rt_seg.find("def issue_cat_preset")
+_ip = _rt_seg[_irt_seg16:_rt_seg.find("def _issue_cats_sync", _irt_seg16)]
 chk("elif mode ==" in _ip or ("mode ==" in _ip and _ip.count("mode ==") >= 3),
     "预设是显式分支而非层层 else（%d 处mode ==）" % _ip.count("mode =="))
 chk("else:" in _ip and "recommend" in _rt_seg,
@@ -2551,8 +3469,8 @@ chk("4" in _def_src, "写的是 Start=4（禁用）")
 # 快照：已禁用的值不能当原值
 chk("def _def_snapshot_save" in _sv_src, "有关闭前的原值快照")
 chk("def _def_snapshot_restore_values" in _sv_src, "恢复时读快照")
-_snap = _sv_src[_sv_src.find("def _def_snapshot_save"):
-                _sv_src.find("def _def_snapshot_restore_values")]
+_isv_src17 = _sv_src.find("def _def_snapshot_save")
+_snap = _sv_src[_isv_src17:_sv_src.find("def _def_snapshot_restore_values", _isv_src17)]
 chk("== 4" in _snap or "== 4" in _sv_src,
     "快照**跳过 4（已禁用）**，不当成原值（否则恢复会静默写回禁用）")
 chk("Windows 默认值" in _sv_src or "默认值表" in _sv_src,
@@ -2572,8 +3490,8 @@ chk("安全模式" in _prq and "重启" in _prq, "前置清单说明了重启 / 
 # 语义修正：DisableAntiSpyware 在新系统已被忽略，不再是唯一手段
 # ⚠️ 这条注释在**常量区**（_DEF_RT_VALUE 上面），不在 set_defender 里面 ——
 #    用 _def_src 去查会假 FAIL。取「Defender 常量块」来查。
-_def_consts = _sv_src[_sv_src.find("_DEF_POL ="):
-                      _sv_src.find("def defender_status")]
+_isv_src18 = _sv_src.find("_DEF_POL =")
+_def_consts = _sv_src[_isv_src18:_sv_src.find("def defender_status", _isv_src18)]
 chk("已忽略" in _def_consts or "客户端 SKU" in _def_consts,
     "注释点明 DisableAntiSpyware 被忽略（不再当主手段）")
 chk("篡改防护" in _def_src and "tamper" in _def_src,
@@ -2609,18 +3527,28 @@ chk(_sv_src.count("\ndef defender_status(") == 1,
 # 只写一句「正在关闭…」用户会以为卡住了。
 chk("progress=None" in _def_src, "set_defender 支持 progress 回调")
 chk(_def_src.count("_pg(") >= 5, "各阶段都上报进度（%d 处）" % _def_src.count("_pg("))
-_dp = (S._def_snapshot_save, S._svc_set_start, S.reg_write, S._reg_dword,
-       S.set_task, S.defender_status)
-S._def_snapshot_save = lambda: (False, 0)
-S._svc_set_start = lambda n, v: (True, "stub")
-S.reg_write = lambda *a, **k: True
-S._reg_dword = lambda k, v: 1
-S.set_task = lambda t, e: (True, "stub")
-S.defender_status = lambda: {"remaining": [], "tamper": False,
-                             "realtime": False, "self_heal": [],
-                             "sticky_remaining": [], "n_disabled": 8,
-                             "n_total": 8}
+_dp = None
 try:
+    import services.sysctl as _SYSCTL
+    # 幂等修复（2026-11-04）：set_defender 在 services/sysctl.py 里，内部对
+    # _def_snapshot_save / _svc_set_start / reg_write / set_task 的调用走的是
+    # **sysctl 模块自己的全局名**，不是 server 的再导出名 —— 之前只 stub `S.*`
+    # 等于没 stub：第一次跑会真的写快照文件（第二次起不写、结果少一条「原值快照」，
+    # 两条 len 就偶发不等而红），而且会真的去禁用服务/写注册表（审计绝不能碰系统）。
+    # 现在改 stub services.sysctl 模块属性；只有 _reg_dword / defender_status
+    # 是经 `_srv()`（= server）取的，仍 stub `S.*`。
+    _dp = (_SYSCTL._def_snapshot_save, _SYSCTL._svc_set_start,
+           _SYSCTL.reg_write, _SYSCTL.set_task,
+           S._reg_dword, S.defender_status)
+    _SYSCTL._def_snapshot_save = lambda: (False, 0)
+    _SYSCTL._svc_set_start = lambda n, v: (True, "stub")
+    _SYSCTL.reg_write = lambda *a, **k: True
+    _SYSCTL.set_task = lambda t, e: (True, "stub")
+    S._reg_dword = lambda k, v: 1
+    S.defender_status = lambda: {"remaining": [], "tamper": False,
+                                 "realtime": False, "self_heal": [],
+                                 "sticky_remaining": [], "n_disabled": 8,
+                                 "n_total": 8}
     _msgs = []
     _r5 = S.set_defender(False, progress=_msgs.append)
     chk(len(_msgs) >= 15, "逐条上报进度（%d 条）" % len(_msgs))
@@ -2635,8 +3563,10 @@ try:
     _r7 = S.set_defender(False)          # 不传 progress 也必须能跑
     chk(len(_r7) == len(_r5), "不传 progress 时行为不变（向后兼容）")
 finally:
-    (S._def_snapshot_save, S._svc_set_start, S.reg_write, S._reg_dword,
-     S.set_task, S.defender_status) = _dp
+    if _dp is not None:
+        (_SYSCTL._def_snapshot_save, _SYSCTL._svc_set_start,
+         _SYSCTL.reg_write, _SYSCTL.set_task,
+         S._reg_dword, S.defender_status) = _dp
 _ps_src = _cx_src[_cx_src.find("class ProgressSpin"):]
 _ps_src = _ps_src[:_ps_src.find(chr(10) + "class ")] if _ps_src else ""
 chk("class ProgressSpin" in _cx_src, "有 ProgressSpin（后台进度 → spinner）")
@@ -2652,9 +3582,10 @@ chk("ProgressSpin(" in _td_src and "progress=" in _td_src,
     "toggle_defender 把 server 的进度接到 ProgressSpin")
 chk("spin.stop()" in _td_src, "成功/失败两条路径都会停表")
 # UI
-_app2 = io.open(A.__file__, encoding="utf-8").read()
+_app2 = _pgs_src()
 chk("def _def_suppressed" in _app2, "有 _def_suppressed 统一判据")
-_pu3 = _app2[_app2.find("def _paint_toggles"):_app2.find("def _toggle_done")]
+_iapp219 = _app2.find("def _paint_toggles")
+_pu3 = _app2[_iapp219:_app2.find("def _toggle_done", _iapp219)]
 _ti = _app2.find("def toggle_defender")
 _tj = _app2.find("\n    def ", _ti + 10)
 _tu3 = _app2[_ti:_tj if _tj > 0 else _ti + 3200]
@@ -2779,13 +3710,35 @@ chk(len(_sil) <= 8,
 # ⚠️ 别用行号钉死（往 app.py 加几行就漂移 → 假 FAIL）。改成
 #    「代码里显式标注」：刻意静默的那几处必须带 `# 轮询：刻意静默`，
 #    这样意图写在代码里、测试只校验意图，两边都不会骗人。
-chk(len(_marked) >= 8,
+# 2026-10-20 检查更新功能整体停用，删掉一处静默点（7 处，全部带标记）
+chk(len(_marked) >= 6,
     "刻意静默都有 `# 刻意静默：<理由>` 标记（%d 处）" % len(_marked))
 # 收紧到最强：**不允许存在未标记的静默点** —— 新增一个静默点就必须写明理由
 chk(_marked == _sil,
     "**没有未标记的静默点**（未标记：%s）"
     % (sorted(set(_sil) - set(_marked)) or "无"))
-chk("def load_fail" in _app2,
+# ⚠️ 上面的检查只覆盖 app.py 且只匹配 `lambda *_: None`。pages/ 里的
+# `on_fail=lambda m: None` 完全逃过检查（2026-11-24 发现 2 处未标记）。
+# 这里把 pages/*.py 也纳入，且两种形式都匹配 —— 新增静默点必须注明理由。
+_pg_dir = os.path.join(_root, "pages")
+_pg_sil, _pg_unmarked = [], []
+for _pfn in sorted(os.listdir(_pg_dir)):
+    if not _pfn.endswith(".py"):
+        continue
+    _pfp = os.path.join(_pg_dir, _pfn)
+    for _pi, _pln in enumerate(io.open(_pfp, encoding="utf-8"), 1):
+        if re.search(r"on_fail\s*=\s*lambda[^:]*:\s*None\b", _pln):
+            _tag = "pages/%s:%d" % (_pfn, _pi)
+            _pg_sil.append(_tag)
+            if "# 刻意静默" not in _pln:
+                _pg_unmarked.append(_tag)
+chk(not _pg_unmarked,
+    "pages 里没有未标记的静默点（共 %d 处，未标记：%s）"
+    % (len(_pg_sil), _pg_unmarked or "无"))
+# ⚠️ 用 `_app_only`（已拼 ui_base.py）而不是 `_app2`（纯 app.py）：
+# `load_fail` 是 Page 基类的方法，2026-10-25 拆分后随 Page 搬到了 ui_base.py。
+# 这里只是检查"有这样的失败出口"，与它在哪个文件无关。
+chk("def load_fail" in _app_only,
     "有 Page.load_fail（读取失败的可见出口）")
 chk(len(_marked) < len(_sil) or len(_sil) == len(_marked),
     "非刻意的静默点不会被误标（标了 %d / 共 %d）" % (len(_marked), len(_sil)))
@@ -2821,8 +3774,8 @@ chk("TEXT" in _gc,
 
 print()
 print("㉟ 磁盘占用：实时大小 + 搜索 + 只记大文件")
-_src_dk = _sv_src[_sv_src.find("def disk_usage_scan"):
-                  _sv_src.find("def shred_files")]
+_isv_src20 = _sv_src.find("def disk_usage_scan")
+_src_dk = _sv_src[_isv_src20:_sv_src.find("def shred_files", _isv_src20)]
 chk("on_live" in _src_dk, "disk_usage_scan 有 on_live 回调（扫描期间回报实时大小）")
 chk("_flush" in _src_dk, "沿着祖先链累加实时大小（不是只在子树扫完时跳一下）")
 chk("'big': big" in _src_dk or '"big": big' in _src_dk,
@@ -2834,19 +3787,20 @@ chk(isinstance(getattr(S, "_LIVE_TICK_SECS", None), (int, float)),
 chk(isinstance(getattr(S, "_LIVE_FLUSH_FILES", None), int),
     "_LIVE_FLUSH_FILES 批量累加阈值存在")
 # UI 侧
-_dk = _app_src[_app_src.find("def _build_diskscan"):
-               _app_src.find("def _dk_cap_update")]
+_iapp_src21 = _app_src.find("def _build_diskscan")
+_dk = _app_src[_iapp_src21:_app_src.find("def _dk_cap_update", _iapp_src21)]
 # ⚠️ on_live= 的接线在 scan_disk 里，而 scan_disk **在** _dk_cap_update 之后 ——
 #    用上面那个切片查会假 FAIL（切片只到 _dk_cap_update 为止）。
-_sd = _app_src[_app_src.find("    def scan_disk"):
-               _app_src.find("    def _dk_got_tick")]
+_iapp_src22 = _app_src.find("    def scan_disk")
+_sd = _app_src[_iapp_src22:_app_src.find("    def _dk_got_tick", _iapp_src22)]
 chk("on_live=" in _sd, "扫描时把 on_live 接上")
 chk("ed_dk" in _dk and "dk_search" in _dk, "有搜索框与搜索按钮")
 chk("attach_row_menu(self.tb_dk" in _dk and "standalone=True" in _dk,
     "磁盘表的右键菜单整份由页面自己给（不再追加通用项）")
 chk("_dk_stat" in _dk or "lb_dk_stat" in _dk,
     "扫描进度单独一行（塞药丸里会被挤断）")
-_drain = _app_src[_app_src.find("def _dk_drain"):_app_src.find("def _dk_stat")]
+_iapp_src23 = _app_src.find("def _dk_drain")
+_drain = _app_src[_iapp_src23:_app_src.find("def _dk_stat", _iapp_src23)]
 chk("_dk_tree.setdefault(par, {})[path] = " in _drain,
     "**实时/最终值用赋值覆盖**（列表 append 会出现两行同名目录）")
 chk("_dk_flat" in _drain, "平表索引同步维护（搜索要用）")
@@ -2856,14 +3810,14 @@ chk("_dk_colw_apply" in _app_src,
 print()
 print("㊱ 右键菜单只给系统原生项 + 「高级启动」入口")
 chk(callable(A.native_file_menu), "有 native_file_menu（自建菜单，不用 IContextMenu）")
-_nm = _app_src[_app_src.find("def native_file_menu"):
-               _app_src.find("def _row_reveal_path")]
+_iapp_src24 = _app_src.find("def native_file_menu")
+_nm = _app_src[_iapp_src24:_app_src.find("def _row_reveal_path", _iapp_src24)]
 for _must in ("打开", "在资源管理器中定位", "复制完整路径", "复制名称",
               "剪切", "创建快捷方式到桌面", "重命名…", "属性"):
     chk(_must in _nm, "原生项「%s」在菜单里" % _must)
 # 删除谓词在 _delete_ui 里，不在 native_file_menu（菜单只负责调它）
-_del = _app_src[_app_src.find("def _delete_ui"):
-                _app_src.find("def native_file_menu")]
+_iapp_src25 = _app_src.find("def _delete_ui")
+_del = _app_src[_iapp_src25:_app_src.find("def native_file_menu", _iapp_src25)]
 chk('shell_verb(path, "delete")' in _del,
     "删除走系统的 delete 谓词（进回收站，由系统自己确认）")
 chk("confirm(" in _del, "删除前有我们自己的二次确认（不可逆操作）")
@@ -2899,14 +3853,16 @@ chk("不能带 CREATE_NO_WINDOW" in _app_src or
 # 重启进恢复环境
 chk(callable(S.reboot_to) and callable(S.cancel_reboot),
     "有 reboot_to / cancel_reboot")
-_rb = _sv_src[_sv_src.find("def reboot_to"):_sv_src.find("def cancel_reboot")]
+_isv_src26 = _sv_src.find("def reboot_to")
+_rb = _sv_src[_isv_src26:_sv_src.find("def cancel_reboot", _isv_src26)]
 chk('"/o"' in _sv_src, "高级启动用 shutdown /r /o")
 chk('"/fw"' not in _sv_src, "已无 /fw（固件设置那条路按用户要求删了）")
 chk("REBOOT_DELAY_SECS" in _rb, "重启留了倒计时常量")
 chk('"/f"' not in _rb, "不带 /f（不硬关有未保存文档的程序）")
 chk("rc == 0 and not txt" in _rb,
     "**不能只看返回码**：有输出也判失败（shutdown 失败时会把原因写在输出里）")
-_ec = _app_src[_app_src.find("def _reboot_ui"):_app_src.find("def _reboot_done")]
+_iapp_src27 = _app_src.find("def _reboot_ui")
+_ec = _app_src[_iapp_src27:_app_src.find("def _reboot_done", _iapp_src27)]
 chk("admin_mode" in _ec, "非管理员不允许安排重启（会直接改系统状态）")
 chk("confirm(" in _ec, "安排前二次确认")
 # 开关类代码已删（见 ㉜）；这里只留「高级启动」这条路的断言
@@ -2946,7 +3902,8 @@ print("=" * 62)
 #    退出；Python 包装被回收时会销毁 C++ QThread 对象 —— 若那一瞬间线程还在跑就是
 #    Qt 点名的 UB（"Destroyed while thread is still running"）。收尾必须
 #    「先 wait() 钉死线程已结束，再 deleteLater()」。
-_tk = _app_src[_app_src.find("class Tasks:"):_app_src.find("def run_cached")]
+_iapp_src28 = _app_src.find("class Tasks:")
+_tk = _app_src[_iapp_src28:_app_src.find("def run_cached", _iapp_src28)]
 chk("def _retire(" in _tk, "Tasks 有 _retire（统一收尾出口）")
 chk(_tk.count("Tasks._retire(t)") >= 2,
     "done 与 fail 两条路都走 _retire（%d 处）" % _tk.count("Tasks._retire(t)"))
@@ -2962,7 +3919,8 @@ chk("def _start_one(" in _cp and "_start_one(token)" in _cp,
     "扫完一个补一个（限并发波次，不再一次丢 20 个线程）")
 chk("S.junk_item_size(t, sc)" in _cp, "仍按档位传参（预览与实删同一口径）")
 # ⑦ 字体校正：两轮都要走单次定时器（stop/start 合并突发调用）
-_aq = _app_src[_app_src.find("def _apply_qss"):_app_src.find("def _refit_fonts")]
+_iapp_src29 = _app_src.find("def _apply_qss")
+_aq = _app_src[_iapp_src29:_app_src.find("def _refit_fonts", _iapp_src29)]
 chk("_arm_refit" in _aq, "_apply_qss 走 _arm_refit")
 chk("setSingleShot(True)" in _aq and "stop()" in _aq,
     "两轮都用单次定时器 stop/start（突发调用合并成一组）")
@@ -2973,7 +3931,8 @@ print()
 print("=" * 62)
 print("㊴ 重复文件查找：范围可选「常用位置 / 指定文件夹 / 整个磁盘」（2026-10-13）")
 print("=" * 62)
-_dp = _app_src[_app_src.find("def _build_dup"):_app_src.find("def scan_dup")]
+_iapp_src30 = _app_src.find("def _build_dup")
+_dp = _app_src[_iapp_src30:_app_src.find("def scan_dup", _iapp_src30)]
 chk('addItem("常用位置（桌面 / 下载 / 文档…）", "default")' in _dp,
     "范围档「常用位置」在（保持原有默认行为）")
 chk('addItem("指定文件夹…", "folder")' in _dp and 'addItem("整个磁盘", "drive")' in _dp,
@@ -2982,7 +3941,8 @@ chk("_dup_pick_dir" in _dp and "QFileDialog.getExistingDirectory" in _dp,
     "文件夹档用 QFileDialog 选目录")
 chk("refresh_dup_drives" in _app_src and "S.list_drives()" in _app_src,
     "磁盘档复用 list_drives() 列盘")
-_sd = _app_src[_app_src.find("def scan_dup"):_app_src.find("def _dup_sel")]
+_iapp_src31 = _app_src.find("def scan_dup")
+_sd = _app_src[_iapp_src31:_app_src.find("def _dup_sel", _iapp_src31)]
 chk('mode == "folder"' in _sd and "roots = [self._dup_dir]" in _sd,
     "文件夹档：所选目录当扫描根")
 chk('mode == "drive"' in _sd and "roots = [drive]" in _sd,
@@ -3029,7 +3989,8 @@ chk("def wait_until(pred" in _ra_src and "wait_until(lambda: cl.table.rowCount()
 # 非提权进程里白跑）；② 必须带哨兵，否则「runas 谎报成功但未真正提权」时无限重启。
 print()
 print("㊶ 启动提权链")
-_mn = _app_src[_app_src.find("def main():"):_app_src.find("if __name__")]
+_iapp_src32 = _app_src.find("def main():")
+_mn = _app_src[_iapp_src32:_app_src.find("if __name__", _iapp_src32)]
 _ral = _app_src[_app_src.find("def relaunch_as_admin"):]
 _ral = _ral[:_ral.find("\ndef ", 10)]
 chk('_ELEVATED_FLAG = "--wtb-elevated"' in _app_src, "有提权哨兵常量 _ELEVATED_FLAG")
@@ -3090,6 +4051,11 @@ try:
             for _t in _n.targets:
                 if isinstance(_t, ast.Name):
                     _wdef.add(_t.id)
+    # 类内方法 + 嵌套函数也算本模块定义（Property 的 getter/setter、自绘代码里的
+    # 嵌套辅助函数如 `pt`），否则会被误判成「悬空引用」。
+    for _n in ast.walk(_wt):
+        if isinstance(_n, ast.FunctionDef):
+            _wdef.add(_n.name)
     for _n in ast.walk(_wt):
         if isinstance(_n, ast.Import):
             for _a in _n.names:
@@ -3112,13 +4078,84 @@ try:
 except Exception as _e:
     chk(False, "导入/解析 ui_widgets 失败：%r" % _e)
 
+# ---- ㊷-b 版本号单一真源：版本字面量只允许存在 version.py 一处 -------------
+# 2026-11-04 真踩过：升 1.6 只改了 ui_base.APP_VER，漏改 ui_widgets._APP_VER，
+# 结果**启动闪屏**渲染出「WinToolbox — 系统工具箱 v1.5」，而主界面标题栏是 v1.6，
+# 用户一眼看出矛盾。根因是各模块各自硬编码一份版本字面量 —— 靠「改的时候记得同步」
+# 永远会漏。所以现在版本号收敛成零依赖的 version.py，三个消费方统一
+# `from version import APP_VER`，这里从**结构上**守住「version.py 是唯一字面量源」。
+print()
+print("㊷-b 版本号单一真源")
+try:
+    import re as _re
+    import version as _VER
+    import ui_base as _UBV
+    import services.inspect as _INSPV
+    _vp = os.path.join(_root, "version.py")
+    chk(os.path.exists(_vp), "存在 version.py")
+    _vsrc = io.open(_vp, encoding="utf-8").read()
+    # version.py 里的 APP_VER 字面量唯一且非空（它就是真源）
+    _v_lits = _re.findall(r'^APP_VER\s*=\s*["\']([^"\']+)["\']', _vsrc, _re.M)
+    chk(_v_lits == ["1.6"], "version.py 是唯一字面量源 APP_VER = %r" % (_v_lits,))
+    # 三个消费方都必须 `from version import APP_VER`，且不再各自硬编码版本字面量
+    _ver_consumers = (
+        ("ui_base", "ui_base.py"),
+        ("ui_widgets", "ui_widgets.py"),
+        ("services/inspect", os.path.join("services", "inspect.py")),
+    )
+    for _mn, _mp in _ver_consumers:
+        _cvs = io.open(os.path.join(_root, _mp), encoding="utf-8").read()
+        chk("from version import APP_VER" in _cvs,
+            "%s 从 version import APP_VER" % _mn)
+        chk(not _re.search(r'^(?:APP_VER|_APP_VER)\s*=\s*["\']', _cvs, _re.M),
+            "%s 不再硬编码版本字面量（唯一真源在 version.py）" % _mn)
+    # 运行时取值一致（ui_widgets 保留 _APP_VER 别名，闪屏文案用它）
+    _wver = getattr(globals().get("W"), "_APP_VER", None)
+    chk(_wver == _VER.APP_VER,
+        "ui_widgets._APP_VER == version.APP_VER（%r vs %r）" % (_wver, _VER.APP_VER))
+    chk(_UBV.APP_VER == _VER.APP_VER and _INSPV.APP_VER == _VER.APP_VER,
+        "ui_base / services.inspect 的 APP_VER 都来自 version.py（%r / %r vs %r）"
+        % (_UBV.APP_VER, _INSPV.APP_VER, _VER.APP_VER))
+    # 闪屏两处文案必须走 _APP_VER，不能写死字面量
+    _wsrc_v = io.open(os.path.join(_root, "ui_widgets.py"),
+                      encoding="utf-8").read()
+    chk('"v%s" % _APP_VER' in _wsrc_v
+        and '"%s v%s" % (_APP_NAME, _APP_VER)' in _wsrc_v,
+        "闪屏文案引用 _APP_VER（没有写死版本字面量）")
+    # 全项目 .py 里除 version.py 外不允许再有 APP_VER / _APP_VER 版本字面量散落
+    # （防将来哪个新模块又硬编码一份，重蹈 1.5→1.6 漏改的覆辙）
+    _stray = []
+    for _dp, _dn, _fn in os.walk(_root):
+        _dn[:] = [d for d in _dn
+                  if d not in (".git", "build", "dist", "__pycache__", ".workbuddy")]
+        for _f in _fn:
+            if not _f.endswith(".py"):
+                continue
+            _p = os.path.join(_dp, _f)
+            if os.path.abspath(_p) == os.path.abspath(_vp):
+                continue
+            _txt = io.open(_p, encoding="utf-8", errors="replace").read()
+            for _m in _re.finditer(r'^(?:APP_VER|_APP_VER)\s*=\s*["\']([^"\']+)["\']',
+                                   _txt, _re.M):
+                _stray.append((os.path.relpath(_p, _root), _m.group(1)))
+    chk(not _stray, "除 version.py 外无 APP_VER/_APP_VER 硬编码（%s）"
+        % (_stray or "无"))
+    # rules.json 的 version 是给规则库用的另一份，也必须跟上（漏了它更新检查会错乱）
+    _rjv = json.load(io.open(os.path.join(_root, "rules.json"),
+                             encoding="utf-8")).get("version")
+    chk(_rjv == _VER.APP_VER,
+        "rules.json version 与 version.APP_VER 一致（%r vs %r）"
+        % (_rjv, _VER.APP_VER))
+except Exception as _e:
+    chk(False, "版本号一致性检查失败：%r" % _e)
+
 # ---- ㊸ README 的**当前/上一版本**段必须 ≤300 字（用户要求：保持精简） -----
 # 只守最近两个版本：v1.3 及更早是历史存档，不再回溯压缩。
 print()
 print("㊸ README 版本段篇幅")
 try:
     _rd = io.open(os.path.join(_root, "README.md"), encoding="utf-8").read()
-    for _v in ("v1.5", "v1.4"):
+    for _v in ("v1.6", "v1.5"):
         _i = _rd.index("## " + _v)
         _j = _rd.index("## ", _i + 5)          # 下一个版本标题
         _n = len(re.sub(r"\s", "", _rd[_i:_j].replace("## " + _v, "", 1)))
@@ -3176,8 +4213,8 @@ chk('os.path.join(S.CFG_DIR, "settings.json")' in _app_src,
     "SETTINGS_FILE 指向 config\\")
 chk("LEGACY_SETTINGS_FILE" in _app_src,
     "settings_load 兼容旧位置（搬失败也不丢配置）")
-_ls_seg = _app_src[_app_src.find("def settings_load"):
-                   _app_src.find("def settings_save")]
+_iapp_src33 = _app_src.find("def settings_load")
+_ls_seg = _app_src[_iapp_src33:_app_src.find("def settings_save", _iapp_src33)]
 chk("LEGACY_SETTINGS_FILE" in _ls_seg,
     "settings_load 真的会退到旧路径读")
 _gi = ""
@@ -3249,9 +4286,14 @@ try:
                       encoding="utf-8").read()
     _mp_body = _mp_src[_mp_src.index("PAGES = ("):_mp_src.index("OUT_DIR = ")]
     _mp_pages = re.findall(r'\("(\w+)", "([^"]+)", \d+\)', _mp_body)
-    _nav_keys = set(re.findall(r'\("(\w+)", "[^"]+", \w+Page\)', _app_src))
+    # ⚠️ 1.6 起 NAV 第三项是 spec 字符串（"pages.x:XxxPage"），不再是裸类名 ——
+    #    这里原来按 `("key", "名", XxxPage)` 提取，惰性化后一条都匹配不到，
+    #    于是下面"预览图清单与 NAV 同步"会假红（全部越界）。断言的**意图不变**：
+    #    tools/make_previews.py 里列出的每个 key 都必须在 NAV 里。
+    _nav_keys = set(re.findall(r'\("(\w+)", "[^"]+", "pages\.[a-z_]+:\w+"\)',
+                               _app_src))
     _mp_keys = [k for k, _nm in _mp_pages]
-    chk(len(_mp_pages) >= 17, "预览清单条目数正常（%d）" % len(_mp_pages))
+    chk(len(_mp_pages) >= 19, "预览清单条目数正常（%d）" % len(_mp_pages))
     _bad = sorted(set(_mp_keys) - _nav_keys)
     chk(not _bad, "PAGES 里的页面都存在（越界=%s）" % _bad)
     _want = {"gpu", "performance", "network", "dns", "policies"}
@@ -3429,7 +4471,14 @@ chk('_win.get("w")' in _app_only and 'self.settings["window"]' in _app_only,
     "窗口尺寸与位置会记住（启动读回 + 退出写回）")
 chk("not self.isMaximized()" in _app_only,
     "最大化时不全量覆盖记录（否则下次打开「看着像最大化」）")
-chk("_rect.intersects(s.availableGeometry())" in _app_only,
+# ⚠️ 2026-10-22（QA）：实现换了写法 —— 现在先按「旧坐标落在哪个屏幕」挑出目标屏
+#    （`s.availableGeometry().contains(QRect(_x, _y, 1, 1))`），再把**尺寸和位置**
+#    一起夹进该屏可用区（`_scr.x() + max(0, _scr.width() - _w)`）。
+#    旧断言只认 `_rect.intersects(s.availableGeometry())` 这个字面，属于**断言过时**，
+#    不是功能回归（功能已由 QA 探针实测：2400×1600@-900,2000 → 1904×1016@0,16）。
+chk(("_rect.intersects(s.availableGeometry())" in _app_only)
+    or ("availableGeometry().contains(QRect(_x, _y, 1, 1))" in _app_only
+        and "_scr.x() + max(0, _scr.width() - _w)" in _app_only),
     "恢复位置前校验落在某个屏幕内（换外接屏不会跑出画面）")
 chk("def _table_tsv" in _app_only and "复制整表（含表头）" in _app_only,
     "表格右键有「复制选中行 / 复制整表」（TSV，可直接粘 Excel）")
@@ -3497,9 +4546,11 @@ chk("import tempfile" in _sv_src and "import uuid" in _sv_src,
     "server 已导入 tempfile / uuid")
 
 # ---- 57 隐藏计划生效时必须明说 -------------------------------------------
+# 2026-10-20 _paint_plans 拆成守卫壳 + _paint_plans_rows（点行联动需要 selectionChanged
+# 守卫），实际渲染逻辑搬到 _paint_plans_rows，切片锚点跟着改。
 print()
 print("57 隐藏电源计划提示")
-_pp = _method_src(_app_src, "    def _paint_plans(self):")
+_pp = _method_src(_app_src, "    def _paint_plans_rows(self):")
 chk("S._active_scheme()" in _pp and "_act not in _vis" in _pp,
     "当前生效的 GUID 不在可见列表时 → 显示「系统隐藏计划」提示")
 chk("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c" in _pp,
@@ -3510,8 +4561,1378 @@ _ut = _method_src(_app_src, "    def use_template(self, kind):")
 chk("厂商控制中心管理的计划" in _ut,
     "启用模板前会提醒「厂商计划会被切走」")
 
+# ---- 58 SMART 关键属性显示口径（已随概览页 1.6 → 1.5 回退调整）------------
+# 原「体检报告 + 磁盘卡 tooltip 两处都显示」的断言依赖 overview._report_html /
+# _refresh_card_tips（均已随 1.6 版式删除）。SMART 关键属性（05 重映射 / C5 待映射 /
+# C6 不可校正）仍在 tools.py 的磁盘健康表里显示，口径由该页维护。
+print()
+print("58 SMART 关键属性显示口径（tools 页磁盘健康表）")
+
+# ---- 60 三处「遍历被写死小上限」造成的真漏扫 ------------------------------
+# 这三处和上一节的「假截断」不是一回事：假截断是**读到了却报警**，这里
+# 是**真没读到**，而且用户没有任何提示 —— 表现分别是「无效的组件类别只有
+# 12 项」「右键菜单少一项」「COM 组件显示无名」，根本查不出来。
+# ① `_reg_scan_com_cat` 的 HKCR\CLSID 遍历硬编码 400（本机 11799 个 →
+#    只看了 3.4%），而同一遍历在 `_reg_scan_com` 里走 `clsid_cap`。
+# ② installer 读 ARP 键值 cap=40，第三方安装器常塞上百个值（VLC 147 个）。
+# ③ 两处只看默认值的 `cap=4`：默认值排在第 5 位之后就读不到。
+print()
+print("60 遍历上限写死导致的真漏扫（com_cat / ARP 值 / 右键菜单默认值）")
+_cat_src = _src[_src.find("def _reg_scan_com_cat("):]
+_cat_src = _cat_src[:_cat_src.find("\ndef ")]
+chk("clsid_cap" in _cat_src and '("HKCR", "CLSID", 400)' not in _cat_src
+    and '("HKCR", "CLSID", clsid_cap)' in _cat_src,
+    "com_cat 的 CLSID 遍历走 clsid_cap（不再硬编码 400）")
+# 行为验证，不依赖本机到底有没有无效项：`_subkeys` 在 n > cap 时会记一笔截断，
+# 所以「clsid_cap=50 记 cap=50」+「clsid_cap=20000 一条都不记」就证明它真的
+# 认参数（改回硬编码 400 的话，两种传参都只会记 cap=400）。
+S._SCAN_TRUNC.clear()
+S._reg_scan_com_cat(10 ** 9, clsid_cap=50)
+_tr_small = [x for x in S._SCAN_TRUNC if x["cap"] == 50]
+S._SCAN_TRUNC.clear()
+S._reg_scan_com_cat(10 ** 9, clsid_cap=20000)
+_tr_big = list(S._SCAN_TRUNC)
+chk(bool(_tr_small) and not _tr_big,
+    "clsid_cap 真的生效（cap=50 记 %d 条截断，cap=20000 记 %d 条）"
+    % (len(_tr_small), len(_tr_big)))
+_ins_src = _src[_src.find("def _reg_scan_installer("):]
+_ins_src = _ins_src[:_ins_src.find("\ndef ")]
+chk(', 200):' in _ins_src and ', 40):' not in _ins_src,
+    "installer 读 ARP 键值 cap 40 → 200（VLC 那条有 147 个值）")
+chk("_REG_SCANNERS" in _src
+    and '"com_cat": _reg_scan_com_cat' not in _src
+    and '_reg_scan_com_cat(eff, clsid_cap=clsid_cap)' in _src,
+    "com_cat 只走一条路径（分支里传 clsid_cap），不在 _REG_SCANNERS 留第二口径")
+_cm_src = _src[_src.find("def context_menu_disabled_list("):]
+_cm_src = _cm_src[:_cm_src.find("\ndef ")]
+chk("CM_STORE" in _cm_src and _cm_src.count("only_default=True") == 1,
+    "已禁用菜单项读默认值用 only_default（cap=4 会漏读第 5 位之后的默认值）")
+chk(_src.count('_reg_values("HKCR", base + "\\\\" + sub, 4, only_default=True)') == 1,
+    "COM 组件列表的 Inproc/LocalServer32 默认值也走 only_default")
+
+# ---- 61 HKCR 根 / 服务 的枚举上限必须覆盖全量 ----------------------------
+# 这处比 60 组更隐蔽：`_hkcr_root_names` 自己 OpenKey 枚举、不走 `_subkeys`，
+# 所以 probe_reg_caps 那种包装器拦不到它。本机 HKCR 根 7347 个，而 `ext_cap`
+# 默认 4000 时 → 文件关联/协议处理器只看了 54% 的根键（排后面的扩展名/协议
+# 永远扫不到，且没有任何提示）。服务 1009 个对 cap=1200 余量也只有 19%。
+print()
+print("61 HKCR 根 / 服务 的枚举上限必须覆盖全量")
+_SIG = inspect.signature(S.registry_issues_scan).parameters
+chk(_SIG["ext_cap"].default >= 20000,
+    "registry_issues_scan 的 ext_cap 默认 >= 20000（本机 HKCR 根 7347；4000 只扫 54%）")
+chk(_SIG["clsid_cap"].default >= 20000,
+    "registry_issues_scan 的 clsid_cap 默认 >= 20000（本机 CLSID 11799）")
+# 单靠下面那条「本机覆盖全」抓不住「cap 从 20000 改回 8000」——
+# 本机根只有 7347，改小到 8000 照样全覆盖，换台装了 Office/大软件的机器才漏。
+# 所以必须单独钉默认值本身。
+chk(inspect.signature(S._hkcr_root_names).parameters["cap"].default >= 20000,
+    "_hkcr_root_names 默认 cap >= 20000（本机 7347 已逼近旧值 8000，装点软件就破）")
+# 行为断言：默认调用必须枚举到全部根子键。不钉具体数字（随机器变），
+# 而是“返回数 == min(实际数, 20000)” —— cap 被改小时立刻红。
+with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, "", 0, winreg.KEY_READ) as _k:
+    _n_root = winreg.QueryInfoKey(_k)[0]
+_roots = S._hkcr_root_names()
+chk(len(_roots) == min(_n_root, 20000),
+    "_hkcr_root_names() 覆盖全部 HKCR 根子键（实际 %d，返回 %d）"
+    % (_n_root, len(_roots)))
+_srv_src = _src[_src.find("def _reg_scan_service("):]
+_srv_src = _srv_src[:_srv_src.find("\ndef ")]
+_m_cap = re.search(r'_subkeys\("HKLM", base, (\d+)\)', _srv_src)
+chk(_m_cap is not None and int(_m_cap.group(1)) >= 2000,
+    "服务枚举 cap >= 2000（本机 1009 个服务；1200 余量仅 19%）")
+
+# ---- 62 表格列宽必须可拖（用户反馈「框格不能拖动调整大小」）-----------------
+# 两个坑都属于"代码看着正常、用起来不正常"，源码搜关键字搜不出来：
+# ① 末列开了 stretchLastSection → Qt 接管它的宽度，用户永远拖不动它
+#    （而「说明 / 路径」这类长文本列恰恰最想拖宽）；
+# ② 拖宽一列 → 总和溢出视口 → 横向滚动条出现 → viewport 发 Resize →
+#    _ColFit 按旧基准压回去 → 表现就是「拖了立刻弹回、根本拖不动」。
+print()
+print("62 表格列宽可拖（末列不被 stretch 接管 / 拖动不被压回）")
+try:
+    import ui_kit as _K
+    from PySide6.QtWidgets import QHeaderView as _QHV
+    from PySide6.QtCore import Qt as _Qt2
+    _tb = _K.make_table(["a", "b", "c", "d"])
+    _tb.setAttribute(_Qt2.WA_DontShowOnScreen, True)
+    _tb.resize(600, 200)
+    _tb.setRowCount(1)
+    _tb.show()
+    app.processEvents()
+    _hh = _tb.horizontalHeader()
+    chk(not _hh.stretchLastSection(),
+        "make_table 不能开 stretchLastSection（末列会被 Qt 接管、永远拖不动）")
+    chk(all(_hh.sectionResizeMode(i) == _QHV.Interactive for i in range(4)),
+        "表格每列都必须是 Interactive（允许拖动分栏线）")
+    _cf2 = getattr(_tb, "_colfit", None)
+    chk(_cf2 is not None, "make_table 必须挂 _ColFit（负责末列补余量 / 溢出压缩）")
+    # ⚠️ 「用户拖动」的判据已改成 `QApplication.mouseButtons()`（表头拖分隔线
+    #    的 press 事件有时被 Qt 内部消费，靠 `_pressed` 会漏判 —— 那正是用户
+    #    反复报「拖了回弹」的根因）。这里直接构造**接管后的状态**来验两条：
+    #    ① fit 不得把用户宽度压回；② **页面渲染的 setColumnWidth 必须被撤销**
+    #    （后者才是「回弹」的真正来源：filter()/paint_apps()/渲染函数里几十处
+    #    每次都在重设列宽）。
+    _cf2._user = True
+    for _i, _wd in enumerate([120, 110, 130, 140]):
+        _cf2._set_widths([120, 110, 130, 140])
+    _cf2._remember()
+    _w_user = [_tb.columnWidth(i) for i in range(4)]
+    _cf2.fit()
+    _cf2.fit()
+    chk([_tb.columnWidth(i) for i in range(4)] == _w_user,
+        "拖宽后 fit 不能把列宽压回（否则用户看到「拖了立刻弹回、根本拖不动」）")
+    # 模拟页面渲染里的列宽重设（无鼠标按下 → 必须被恢复成用户的）
+    _tb.setColumnWidth(0, 300)
+    _tb.setColumnWidth(3, 60)
+    app.processEvents()
+    chk([_tb.columnWidth(i) for i in range(4)] == _w_user,
+        "页面渲染重设列宽后必须恢复成用户设的（实际 %r vs 期望 %r）—— "
+        "这是「拖完一排序/一刷新就回弹」的根治点"
+        % ([_tb.columnWidth(i) for i in range(4)], _w_user))
+    chk(_cf2._user is True, "用户拖动后必须进入接管态（_user=True）")
+    _cf2.reset_user()
+    chk(_cf2._user is False, "reset_user 恢复自适应（表头右键「重置为自动列宽」）")
+    _tb.deleteLater()
+    app.processEvents()
+except Exception as _e62:
+    chk(False, "62 组异常：%r" % (_e62,))
+
+# ---- 63 网络质量检测 + 蓝屏分析 -------------------------------------------
+# 这两个功能的"结论"都是按阈值分支出来的，阈值写错不会抛异常、只会给出
+# 相反的判断（比如把 1% 丢包说成"优秀"）—— 所以必须钉住分支行为。
+print()
+print("63 网络质量检测 / 蓝屏分析")
+_qs = S._quality_stat([])
+chk(_qs["sent"] == 0 and _qs["loss"] is None and _qs["grade"] == "无数据",
+    "网络质量：空采样 → 无数据（不除零、不编 0% 丢包）")
+_qs = S._quality_stat([10.0, None, 20.0, 30.0])
+chk(_qs["sent"] == 4 and _qs["recv"] == 3 and _qs["loss"] == 25.0,
+    "网络质量：4 发 3 收 → 丢包 25%%（sent=%r recv=%r loss=%r）"
+    % (_qs["sent"], _qs["recv"], _qs["loss"]))
+chk(_qs["min"] == 10.0 and _qs["max"] == 30.0 and _qs["avg"] == 20.0,
+    "网络质量：min/avg/max 只统计收到的包（min=%r avg=%r max=%r）"
+    % (_qs["min"], _qs["avg"], _qs["max"]))
+_qs = S._quality_stat([10.0, 12.0, 11.0, 13.0])
+chk(_qs["jitter"] == 1.7,
+    "网络质量：抖动 = 相邻被→被差值的平均（应 1.7，实际 %r）" % (_qs["jitter"],))
+chk(S._quality_stat([None] * 5)["grade"] == "差",
+    "网络质量：全丢包 → 评级「差」")
+chk(S._quality_stat([5.0, 6.0, 5.5, 6.5])["grade"] == "优秀",
+    "网络质量：不丢包 + 低延迟 + 低抖动 → 评级「优秀」")
+chk(S._quality_stat([5.0] * 9 + [None])["grade"] == "一般",
+    "网络质量：丢包 10%%（10 发 9 收）→ 「一般」；丢包率是硬指标，压过延迟")
+_gw = S.net_gateway()
+chk(isinstance(_gw, str) and (_gw == "" or _gw.count(".") == 3),
+    "net_gateway 返回 IPv4 字符串或空串（不抛异常；实际 %r）" % (_gw,))
+_bd = S.bsod_analyze()
+chk(isinstance(_bd, dict) and "events" in _bd and "verdict" in _bd
+    and isinstance(_bd.get("advice"), list),
+    "bsod_analyze 返回 {events, verdict, advice, dump_count} 结构")
+chk(_bd["dump_count"] is None or isinstance(_bd["dump_count"], int),
+    "bsod_analyze：读不到 Minidump 目录时 dump_count=None（不是 0）")
+chk(0x0000007E in S.BSOD_CODES and 0x00000124 in S.BSOD_CODES
+    and S.BSOD_CODES[0x00000124][1].find("硬件") >= 0,
+    "蓝屏停止码表收录了常见码（0x7E / 0x124 硬件）")
+
+# ---- 64 驱动恢复 / SMART 直读（只跑安全路径：空目录、目录不存在） --------
+# ⚠️ 这里**绝不**对着含 .inf 的真实目录调 driver_restore —— 那是写操作
+#    （pnputil /add-driver /install 会真的往系统装驱动）。
+print()
+print("64 驱动恢复 / 磁盘 SMART 直读")
+_tmpd = tempfile.mkdtemp(prefix="wtb_audit_drv_")
+os.makedirs(os.path.join(_tmpd, "sub"), exist_ok=True)
+for _n in ("a.inf", "b.INF", "c.sys", "readme.txt"):
+    open(os.path.join(_tmpd, _n), "w").write("x")
+open(os.path.join(_tmpd, "sub", "d.inf"), "w").write("x")
+_fi = S.driver_find_infs(_tmpd)
+chk(len(_fi) == 3 and all(p.lower().endswith(".inf") for p in _fi),
+    "driver_find_infs 递归找出全部 .inf（含大写 .INF，实际 %d 个）" % len(_fi))
+chk(S.driver_find_infs(os.path.join(_tmpd, "不存在")) == [],
+    "driver_find_infs：目录不存在返回空列表（不抛异常）")
+chk(len(S.driver_find_infs(_tmpd, limit=2)) == 2,
+    "driver_find_infs 支持 limit（防手滑选中 C:\\ 扫出几万个）")
+_r0 = S.driver_restore(tempfile.mkdtemp(prefix="wtb_audit_drv_empty_"))
+chk(isinstance(_r0, dict) and _r0.get("total") == 0 and _r0.get("ok") is False
+    and isinstance(_r0.get("failed"), list),
+    "driver_restore：空目录安全返回（不抛、不装任何东西，msg=%r）"
+    % (_r0.get("msg"),))
+_r1 = S.driver_restore(os.path.join(_tmpd, "不存在"))
+chk(_r1.get("ok") is False and "目录不存在" in (_r1.get("msg") or ""),
+    "driver_restore：目录不存在安全返回")
+_src = inspect.getsource(S.feature_probe)
+chk('_add("其它", "磁盘 SMART 直读", _smart_probe)' in _src,
+    "功能自检挂了「磁盘 SMART 直读」（健康度能不能显示的前提探测）")
+chk('_add("其它", "蓝屏分析", _bsod_analyze)' in _src,
+    "功能自检仍挂着「蓝屏分析」")
+chk(S._disk_health_verdict({"wear": None, "health": "Healthy"})[0] is None,
+    "读不到磨损 → health_pct=None（界面据此连档位也不显示，"
+    "避免用 WMI 的 Healthy 冒充测得的数据）")
+
+# ---- 65 导出转义 / 导出范围（QA 验证过的行为沉淀） ----
+# 磁盘健康度显示口径已随概览页 1.6 → 1.5 回退删除（原依赖 overview._report_html /
+# _refresh_card_tips / metrics["diskc"]），这里保留两条导出类行为测试，都能在
+# **没有真实磁盘、没有真实事件日志**的环境上跑（数据全部构造）。
+print()
+print("65 导出转义 + 导出范围")
+
+# (3) 两个导出的 HTML：动态文本必须转义（注册表路径里有 & < 是常态）
+_EVIL = "<script>alert('x')</script> & 中文\"q\""
+
+
+class _Stub(object):
+    """最小桩：导出的两个 _report_html 只用到 self 上的少量数据/类属性。"""
+
+
+_sb = _Stub()
+_sb._data = {"events": [{"ts": _EVIL, "code_s": _EVIL, "name": _EVIL,
+                         "hint": _EVIL}],
+             "verdict": _EVIL, "advice": [_EVIL],
+             "dump_dir": _EVIL, "dump_count": None}
+_hb = A.BsodDialog._report_html(_sb, _sb._data["events"])
+chk("&lt;script&gt;" in _hb and "&amp;" in _hb and "<script>" not in _hb,
+    "蓝屏报告：动态文本全部 html.escape（有 &lt;script&gt;，无裸 <script>）")
+chk(("&quot;" in _hb) or ("&#x27;" in _hb),
+    "蓝屏报告：引号也被转义（html.escape 默认 quote=True）")
+
+_sr = _Stub()
+_sr.KIND_CN = A.RegistryToolsPage.KIND_CN
+_sr._issue_groups = lambda its: A.RegistryToolsPage._issue_groups(_sr, its)
+_hr = A.RegistryToolsPage._issue_report_html(
+    _sr, [{"cat": "filetype", "kind": "invalid_filetype", "hive": _EVIL,
+           "path": _EVIL, "value": _EVIL, "why": _EVIL,
+           "weak": False, "_checked": True}], 1)
+chk("&lt;script&gt;" in _hr and "&amp;" in _hr and "<script>" not in _hr,
+    "注册表报告：动态文本全部 html.escape（有 &lt;script&gt;，无裸 <script>）")
+
+# (4) 导出范围选择：勾几个就导几个；一项没勾时按钮必须禁用
+class _FakeBtn(object):
+    def __init__(self, label, role):
+        self.label, self.role, self.enabled = label, role, True
+
+    def setEnabled(self, v):
+        self.enabled = bool(v)
+
+
+class _FakeMsgBox(object):
+    """假 QMessageBox：只为驱动 export_issue_report 的「三按钮范围选择」。"""
+
+    Question = 1
+    AcceptRole, ActionRole, RejectRole, DestructiveRole = 2, 3, 4, 5
+    last = None
+
+    def __init__(self, parent=None):
+        self.btns = []
+        self._pick = 1               # 默认点第 2 个按钮 =「仅导出已勾选」
+        _FakeMsgBox.last = self
+
+    def setWindowTitle(self, *a):
+        pass
+
+    def setIcon(self, *a):
+        pass
+
+    def setText(self, *a):
+        pass
+
+    def setInformativeText(self, *a):
+        pass
+
+    def addButton(self, label, role):
+        b = _FakeBtn(label, role)
+        self.btns.append(b)
+        return b
+
+    def exec(self):
+        pass
+
+    def clickedButton(self):
+        return self.btns[self._pick] if len(self.btns) > self._pick else None
+
+    def deleteLater(self):
+        pass
+
+    def screen(self):
+        return None                 # _center_dialog 会兜住（内部 try/except）
+
+
+_items5 = [{"cat": "filetype", "kind": "invalid_filetype", "hive": "HKCR\\",
+            "path": "\\.t%d" % i, "value": "v%d" % i, "why": "假原因 %d" % i,
+            "weak": bool(i % 2), "_checked": i < 3} for i in range(5)]
+_rep_dir = tempfile.mkdtemp(prefix="wtb_rpt_")
+_save1 = os.path.join(_rep_dir, "sel3.html")
+_save2 = os.path.join(_rep_dir, "sel0.html")
+_old_mod = (A.QMessageBox, A.QFileDialog, A.confirm, A.info, A.warn)
+try:
+    _stub("QMessageBox", _FakeMsgBox)
+    _FD2 = type("FD", (), {"getSaveFileName": staticmethod(lambda *a, **k: (_save1, "")),
+                           "getOpenFileName": staticmethod(lambda *a, **k: (_save1, "")),
+                           "getExistingDirectory": staticmethod(lambda *a, **k: tmp_dir)})
+    _stub("QFileDialog", _FD2)
+    try:
+        import pages.settings as _plg2
+        _plg2.QFileDialog = _FD2
+    except Exception:
+        pass
+    _stub("confirm", lambda *a, **k: False)
+    _stub("info", lambda *a, **k: None)
+    _stub("warn", lambda *a, **k: None)
+    _pg = _Stub()
+    _pg.KIND_CN = A.RegistryToolsPage.KIND_CN
+    _pg._issue_groups = lambda its: A.RegistryToolsPage._issue_groups(_pg, its)
+    _pg._issue_report_html = (lambda its, total=None:
+                              A.RegistryToolsPage._issue_report_html(
+                                  _pg, its, total))
+    _pg.issues = [dict(x) for x in _items5]
+    A.RegistryToolsPage.export_issue_report(_pg)
+    chk(os.path.exists(_save1), "「仅导出已勾选」→ 真的写出了报告文件")
+    _txt1 = io.open(_save1, encoding="utf-8").read()
+    chk(_txt1.count("<tr><td>") == 3,
+        "5 项里勾了 3 项 → 报告正好 3 行明细（实际 %d 行）"
+        % _txt1.count("<tr><td>"))
+    chk("共 3 项" in _txt1 and "全部扫描结果为 5 项" in _txt1,
+        "报告抬头写明「共 3 项」，并注明全部扫描结果是 5 项（不只出口径子集）")
+    _labs = [b.label for b in _FakeMsgBox.last.btns]
+    chk(_labs[:2] == ["导出全部 5 项", "仅导出已勾选 3 项"],
+        "两个范围按钮上的条数正确（%r）" % (_labs,))
+
+    _pg.issues = [dict(x, _checked=False) for x in _items5]
+    _stub("QFileDialog", type("FD2", (), {
+        "getSaveFileName": staticmethod(lambda *a, **k: (_save2, "")),
+        "getOpenFileName": staticmethod(lambda *a, **k: (_save2, "")),
+        "getExistingDirectory": staticmethod(lambda *a, **k: tmp_dir)}))
+    A.RegistryToolsPage.export_issue_report(_pg)
+    chk(_FakeMsgBox.last.btns[1].enabled is False,
+        "一项都没勾 →「仅导出已勾选 0 项」按钮禁用（位置上还在，不隐藏）")
+    chk(not os.path.exists(_save2), "一项都没勾 → 不会写出空报告")
+finally:
+    (A.QMessageBox, A.QFileDialog, A.confirm, A.info, A.warn) = _old_mod
+
+
+# ---- 66 注册表默认扫全部分类 / 垃圾页不复用启动快照 ----------------------
+# 用户第二次反馈「注册表扫描结果感觉好少 / 不完全」。实扫数据：18 个分类
+# 共 1171 项，而默认只勾的 12 个推荐类只有 179 项 —— 差的那 931 项
+# （防火墙规则 863 / COM 接口 68 / MUI 缓存 54…）**压根没被扫描**，
+# 不是漏扫。根因是把「扫不扫」和「勾不勾」合成一个开关了。
+# 现在：默认扫全部 18 类，低置信只影响**单项是否默认打勾**。
+print()
+print("66 注册表默认扫全部 18 类 + 垃圾页首次进入不复用启动快照")
+try:
+    from PySide6.QtWidgets import QWidget as _QW66
+
+    class _W66(_QW66):
+        dark = False
+        scale = 1.0
+        admin_mode = False
+        settings = {}
+        pages = {}
+
+        def busy(self, *a):
+            pass
+
+        def idle(self, *a):
+            pass
+
+    _w66 = _W66()
+    _rp66 = A.RegistryToolsPage(_w66)
+    _rp66.setAttribute(_Qt2.WA_DontShowOnScreen, True)
+    _n_all = len(_rp66.issue_cats)
+    _n_ck = sum(1 for cb in _rp66.issue_cats.values() if cb.isChecked())
+    chk(_n_all > 0 and _n_ck == _n_all,
+        "注册表页初始勾选全部分类（%d/%d）—— 低置信类不勾就压根不扫，"
+        "用户只会以为扫描不全" % (_n_ck, _n_all))
+    _rp66.issue_cat_preset("recommend")
+    _n_rec = sum(1 for cb in _rp66.issue_cats.values() if cb.isChecked())
+    chk(_n_rec == len(S.REG_CAT_DEFAULT) and _n_rec < _n_all,
+        "「只勾推荐的」回到 %d 类（给想快/保守的人留的路）" % _n_rec)
+    _rp66.deleteLater()
+except Exception as _e66:
+    chk(False, "66 组异常：%r" % (_e66,))
+# 垃圾清理页：首次进入必须**扫最新**，不能复用启动预扫那个快照。
+# 抓法：first_show 里应当出现 self.scan()，且**不出现**复用快照的写法
+# （`self._finish(self._scan_token)` 就是旧实现把预扫结果直接填表的那一句）。
+_fs66 = _app_only[_app_only.find("class CleanupPage("):]
+_fs66 = _fs66[_fs66.find("    def first_show(self):"):]
+_fs66 = _fs66[:_fs66.find("\n    def refresh(")]
+chk("self.scan()" in _fs66 and "self.refresh()" not in _fs66,
+    "垃圾页首次进入自动扫描（用户要：进来就转「扫描中」动画，出结果才更新；"
+    "不回放上次结果、也不停在「未扫描」等用户点）")
+
+# ---- 67 低置信折叠 / 列宽记忆 / 网络质量历史 ------------------------------
+# ① 1171 项里 1093 项是低置信（默认不打勾、不参与批量清理），全展开会把
+#    真正该处理的那 78 项淹掉 → 默认折叠，并如实说「折叠了多少、都在哪几类」。
+# ② 列宽记忆：用户拖过的列宽要能跨启动保留（靠 settings["colw"]）。
+# ③ 网络质量历史：单次测量只能证明「此刻通不通」，间歇性掉包要靠连续采样。
+print()
+print("67 低置信折叠 + 列宽记忆 + 网络质量历史")
+
+
+class _W67(_QW66):
+    """67 组用的桩窗口。
+
+    ⚠️ `settings` 必须**每实例独立**（写进 __init__）：用类属性会让列宽记忆
+    的用例污染后面所有用例（同一进程里共享同一个 dict）。
+    """
+
+    dark = False
+    scale = 1.0
+    admin_mode = False
+    pages = {}
+
+    def __init__(self):
+        super().__init__()
+        self.settings = {}
+
+    def busy(self, *a):
+        pass
+
+    def idle(self, *a):
+        pass
+
+    def warn(self, *a):
+        pass
+
+
+try:
+    _w67 = _W67()
+    _rp67 = A.RegistryToolsPage(_w67)
+    _rp67.setAttribute(_Qt2.WA_DontShowOnScreen, True)
+    _rp67.issues = [dict(cat="com_server" if i % 2 else "firewall",
+                         kind="invalid_com_server", hive="HKCR",
+                         path="\\CLSID\\{t%d}" % i, value="",
+                         why="t%d" % i, weak=(i % 2 == 0), _checked=(i % 2 != 0))
+                    for i in range(10)]
+    _rp67._render_issues()
+    chk(_rp67.cb_fold.isChecked() and _rp67.tb_issue.rowCount() == 5,
+        "注册表：低置信默认折叠（10 项 → 5 行，实测 1093/1171 是低置信）")
+    chk("已折叠 5 条" in _rp67.lb_fold.text(),
+        "折叠提示写明折叠了多少条（否则用户以为扫漏了）")
+    _rp67.cb_fold.setChecked(False)
+    chk(_rp67.tb_issue.rowCount() == 10, "取消折叠 → 低置信项全部显示")
+    _rp67.deleteLater()
+except Exception as _e67:
+    chk(False, "67 组（折叠）异常：%r" % (_e67,))
+
+try:
+    import ui_kit as _K67
+    _wcol = _W67()
+    _H67 = ["§A", "§B", "§C"]           # § 前缀故意避开真实表头，防止串档
+    _t1 = _K67.make_table(_H67)
+    _t1.setParent(_wcol)
+    _t1.setAttribute(_Qt2.WA_DontShowOnScreen, True)
+    _t1.resize(700, 200)
+    _t1.show()
+    app.processEvents()
+    _cf1 = _t1._colfit
+    _cf1._pressed = True               # 模拟鼠标按在表头上拖分栏线
+    _t1.setColumnWidth(0, 177)
+    _t1.setColumnWidth(1, 233)
+    _t1.setColumnWidth(2, 301)
+    _cf1._pressed = False
+    _cf1._save()
+    _t2 = _K67.make_table(_H67)
+    _t2.setParent(_wcol)
+    _t2.setAttribute(_Qt2.WA_DontShowOnScreen, True)
+    # ⚠️ 必须给足宽度：视口比列宽之和小的话 `fit()` 会按比例压缩（那是正确行为），
+    # 结果就不是原值了 —— 断言要验的是「恢复」，不是「压缩」。
+    _t2.resize(1400, 200)
+    _t2.show()
+    # 恢复是 make_table 里 QTimer.singleShot(120) 触发的 —— 必须等过那一拍
+    _t0 = time.time()
+    while time.time() - _t0 < 0.4:
+        app.processEvents()
+        time.sleep(0.02)
+    # 不钉绝对值：视口比列宽之和小的时候 `fit()` 会按比例压缩（那是正确行为，
+    # 真实界面窄窗口下就是这样的）。要验的是「恢复的是**保存的比例**」——
+    # 比例对了就证明读到了这份记录，且没有被当成默认值重置成等宽。
+    _w67b = [_t2.columnWidth(i) for i in range(3)]
+    _ratio_ok = (_w67b[0] < _w67b[1] < _w67b[2]
+                 and abs(_w67b[0] / float(_w67b[2]) - 177 / 301.0) < 0.06
+                 and abs(_w67b[1] / float(_w67b[2]) - 233 / 301.0) < 0.06)
+    chk(_ratio_ok,
+        "列宽记忆：保存的 177:233:301 被恢复（窗口不够宽时按比例压缩，但比例必须是这个）"
+        "（实际 %r）" % (_w67b,))
+    chk("colw" in _wcol.settings,
+        "列宽写进 settings['colw']（随窗口退出统一落盘，不单独写文件）")
+    _t1.deleteLater()
+    _t2.deleteLater()
+except Exception as _e67b:
+    chk(False, "67 组（列宽）异常：%r" % (_e67b,))
+
+try:
+    _h67 = S.net_quality_history()
+    chk(isinstance(_h67, list),
+        "net_quality_history 返回列表（文件不存在/损坏时也给空表，不抛）")
+    _sm0 = S.net_quality_summary(rows=[])
+    chk(_sm0["n"] == 0 and "还没有记录" in _sm0["verdict"],
+        "空历史 → 摘要说「还没有记录」，不编数字")
+    _sm2 = S.net_quality_summary(rows=[
+        {"ts": "t1", "loss": 0.0, "avg": 20.0, "jitter": 1.0, "grade": "优秀"},
+        {"ts": "t2", "loss": 10.0, "avg": 60.0, "jitter": 30.0, "grade": "一般"}])
+    chk(_sm2["n"] == 2 and _sm2["avg_loss"] == 5.0 and _sm2["bad_n"] == 1,
+        "历史聚合算对：avg_loss=%r（期望 5.0）bad_n=%r（期望 1）"
+        % (_sm2["avg_loss"], _sm2["bad_n"]))
+except Exception as _e67c:
+    chk(False, "67 组（网络历史）异常：%r" % (_e67c,))
+
+# ---- 68 退出稳定性 / 淡入动画 / 端口占用 / 开机耗时 / 事件日志 / 空状态 ----
+print()
+print("68 退出稳定性 + 端口占用 + 开机耗时 + 事件日志 + 空状态")
+
+# ① 退出：必须断开 done/fail 信号，且**不再 clear** _live（clear 会让 GC 回收
+#    还在跑的 QThread —— Qt 点名的 UB，退出瞬间 segfault 的来源）
+_sd = _app_only[_app_only.find("    def shutdown(wait_ms=800):"):]
+_sd = _sd[:_sd.find("    @staticmethod\n    def _retire")]
+# 只看**代码行**：注释里为了解释原因写了「不再 `_live.clear()`」，直接搜文本会误判
+_sd_code = "\n".join(l for l in _sd.splitlines() if not l.strip().startswith("#"))
+chk("disconnect()" in _sd_code and "_live.clear()" not in _sd_code,
+    "退出时断开任务信号且不清空 _live（清空会让 GC 销毁还在跑的线程 = UB）")
+_rt = _app_only[_app_only.find("    def _retire(t):"):]
+_rt = _rt[:_rt.find("\n    def ", 10)]
+_rt_code = "\n".join(l for l in _rt.splitlines() if not l.strip().startswith("#"))
+chk("if ok:" in _rt_code, "_retire：只有 wait 成功（线程真退出）才 deleteLater")
+
+# ② 翻页动画：必须停掉上一个动画 + 回调捕 RuntimeError
+_fd = _app_only[_app_only.find("    def _fade_page(self, w):"):]
+_fd = _fd[:_fd.find("\n    def go_back(")]
+chk("_fade_pos" in _fd and "old.stop()" in _fd,
+    "翻页动画：新动画开始前停掉上一个（否则写已销毁控件）")
+chk("except RuntimeError" in _fd,
+    "翻页动画：回调捕 RuntimeError（控件销毁时兜底）")
+
+# ③ 端口占用
+_nc = S.net_connections()
+chk(isinstance(_nc, dict) and "rows" in _nc and isinstance(_nc["rows"], list),
+    "net_connections 返回 {rows, error} 结构")
+chk(all(("pid" in x and "lport" in x and "state" in x) for x in _nc["rows"][:5]),
+    "端口记录含 pid/lport/state 字段")
+chk(S.net_port_owner("abc") == [] and S.net_port_owner("") == [],
+    "net_port_owner 对非法端口返回空列表（不抛）")
+
+# ④ 开机耗时
+_ba = S.boot_analysis()
+chk(isinstance(_ba, dict) and "boots" in _ba and "slow" in _ba and _ba["advice"],
+    "boot_analysis 返回 {boots, slow, verdict, advice}")
+chk(all(x.get("boot_ms") for x in _ba["boots"]),
+    "开机记录里的 boot_ms 都是有效数字（None 已被过滤掉）")
+
+# ⑤ 事件日志：白名单 + 结构
+chk(len(S.EVENT_LOGS) >= 3 and S.EVENT_LOGS[0][0] == "System",
+    "事件日志白名单以 System 打头（最常用的那条）")
+_eq = S.event_query("System", 0, 5)
+chk(isinstance(_eq.get("rows"), list) and "error" in _eq,
+    "event_query 返回 {rows, error}")
+# 非法日志名必须回落到 System（不能把用户输入拼进 PowerShell）
+_eq2 = S.event_query("'; Remove-Item C:\\ -Recurse; '", 0, 5)
+chk(_eq2.get("log") == "System",
+    "非法日志名被回落成 System（防注入；实际 %r）" % (_eq2.get("log"),))
+
+# ⑥ 空状态：没数据时显示提示、有数据时自动隐藏
+_w68 = _W67()
+_t68 = _K67.make_table(["x", "y"])
+_t68.setParent(_w68)
+_t68.setAttribute(_Qt2.WA_DontShowOnScreen, True)
+_t68.resize(400, 200)
+_t68.show()
+app.processEvents()
+chk(hasattr(_t68, "set_empty_text") and _t68._empty_lb.isVisibleTo(_t68),
+    "空表自动显示空状态提示")
+_t68.set_empty_text("点这里开始扫描")
+chk(_t68._empty_lb.text() == "点这里开始扫描", "空状态文案可自定义")
+_t68.setRowCount(3)
+app.processEvents()
+chk(not _t68._empty_lb.isVisibleTo(_t68), "有数据时空状态自动隐藏")
+_t68.deleteLater()
+
+# ---- 69 诊断弹窗的空数据态：不许用空表格撑满 -----------------------------
+# 用户截图反馈：读不到开机记录时，弹窗里一张巨大空表格通到底，只有一行小字
+# 说"暂无数据"。现在改成：没数据 → 小窗 + 一段说明；有数据 → 大窗 + 表格。
+print()
+print("69 诊断弹窗的空数据态（不用空表格撑满）")
+try:
+    from PySide6.QtWidgets import QLabel as _QL69
+    _bd69 = S.boot_analysis()
+    _d69 = A.BootDialog(None, _bd69)
+    if not _bd69.get("boots"):
+        chk(_d69.height() <= 340
+            and any("没有记录" in (x.text() or "") for x in _d69.findChildren(_QL69)),
+            "开机耗时弹窗：0 条记录 → 小窗 + 说明（不是空表格撑满，实际高 %d）"
+            % _d69.height())
+    else:
+        chk(_d69.height() > 340, "开机耗时弹窗：有记录 → 大窗（实际高 %d）" % _d69.height())
+    _d69.deleteLater()
+except Exception as _e69:
+    chk(False, "69 组（开机弹窗）异常：%r" % (_e69,))
+
+try:
+    from PySide6.QtWidgets import QLabel as _QL69b
+    _bs69 = S.bsod_analyze()
+    _d69b = A.BsodDialog(None, _bs69)
+    if not _bs69.get("events"):
+        chk(_d69b.height() <= 340
+            and any("没有蓝屏" in (x.text() or "") for x in _d69b.findChildren(_QL69b)),
+            "蓝屏弹窗：0 条事件 → 小窗 + 说明（实际高 %d）" % _d69b.height())
+    else:
+        chk(_d69b.height() > 340, "蓝屏弹窗：有事件 → 大窗（实际高 %d）" % _d69b.height())
+    _d69b.deleteLater()
+except Exception as _e69b:
+    chk(False, "69 组（蓝屏弹窗）异常：%r" % (_e69b,))
+
+# ---- 70 卸载残留目录（全局巡检）-----------------------------------------
+# 借鉴 Bulk Crap Uninstaller 的置信度 + 「名字相似即算有主」思路。这里钉住
+# 三件容易悄悄坏掉的事：名字归一化、系统目录不误报、空壳开关。
+print()
+print("70 卸载残留目录扫描")
+chk(S._norm_name("Google Chrome 120.0.6099.71 (x64)") == "google chrome",
+    "名字归一化：去版本号与 (x64)（实际 %r）" % S._norm_name("Google Chrome 120.0.6099.71 (x64)"))
+chk(S._norm_name("7-Zip 23.01 (x64)") == "7 zip",
+    "名字归一化：连字符也归一（实际 %r）" % S._norm_name("7-Zip 23.01 (x64)"))
+
+try:
+    _idx70 = S._installed_index()
+    chk(len(_idx70) >= 20,
+        "已安装名字索引非空（%d 个；含 DisplayName + Publisher + InstallLocation 各段）"
+        % len(_idx70))
+except Exception as _e70:
+    chk(False, "70 组（索引）异常：%r" % (_e70,))
+
+try:
+    _lo70 = S.leftover_scan()
+    chk(isinstance(_lo70.get("items"), list) and "error" in _lo70,
+        "leftover_scan 返回 {items, error, ...}")
+    chk(all(set(("path", "root", "name", "kind", "confidence", "bytes")) <= set(x)
+            for x in _lo70["items"][:5]),
+        "每条候选含 path/root/name/kind/confidence/bytes")
+    # ⚠️ 系统目录绝对不能报（实测 SoftwareDistribution / ssh 曾被误报）
+    _bad70 = [x["name"] for x in _lo70["items"]
+              if (x["name"] or "").lower().startswith(
+                  ("softwaredistribution", "ssh", "microsoft", "windows", "virtualstore"))]
+    chk(not _bad70,
+        "系统目录不被误报为残留（越界项：%r）" % (_bad70[:5],))
+    _lo70b = S.leftover_scan(include_empty=True)
+    chk(len(_lo70b["items"]) >= len(_lo70["items"]),
+        "include_empty=True 至少不比默认少（%d ≥ %d）"
+        % (len(_lo70b["items"]), len(_lo70["items"])))
+    # 程序安装目录下的孤儿即使 0 字节也要报（那是「卸了没清干净」的直接证据）
+    _inst_zero = [x for x in _lo70["items"]
+                  if x["kind"] == "install" and x["bytes"] == 0]
+    chk(all(x["kind"] == "install" for x in _lo70["items"]
+            if x["bytes"] == 0 and x["files"] == 0),
+        "0 字节项只允许出现在「程序目录」类（应用数据的空壳默认隐藏，本机 %d 个）"
+        % len(_inst_zero))
+except Exception as _e70b:
+    chk(False, "70 组（扫描）异常：%r" % (_e70b,))
+
+try:
+    _w70 = _W67()
+    _sp70 = A.SoftwarePage(_w70)
+    chk(_sp70.tabs.count() == 4
+        and _sp70.tabs.tabText(3) == "残留目录",
+        "软件管理页有「残留目录」页签（共 %d 个）" % _sp70.tabs.count())
+    # ⚠️ 必须用**同一次**扫描结果比对：AppData 里的临时目录会在两次扫描之间
+    #    进出，拿上一次的 items 数去比这一次的表格行数会假红。
+    _r70 = S.leftover_scan()
+    _sp70.lo._got(_r70)
+    chk(_sp70.lo.t.rowCount() == len(_r70["items"]),
+        "残留目录表按扫描结果填行（表格 %d 行 / 结果 %d 项）"
+        % (_sp70.lo.t.rowCount(), len(_r70["items"])))
+    _sp70.deleteLater()
+except Exception as _e70c:
+    chk(False, "70 组（界面）异常：%r" % (_e70c,))
+
+# ---- 71 「还在用」判据（进程 / 主程序 exe）--------------------------------
+# 用户当场指出 `%LOCALAPPDATA%\Programs\WorkDaddy`（101 MB，正在用）被报成
+# 残留。根因：它的卸载器被改名成「卸载 WorkDaddy.exe」，`_entry_gone_exe`
+# 只认 unins000.exe → 判「已卸载」→ 整目录被报。补两个判据：有进程在跑、
+# 或目录里有主程序 exe，都不算残留。
+print()
+print("71 「还在用」判据（进程 / 主程序 exe）")
+try:
+    _pd71 = S._proc_image_dirs()
+    chk(len(_pd71) >= 5, "进程目录索引非空（%d 个）" % len(_pd71))
+    # 拿 python 自己的目录验证：它必然有进程在跑
+    _selfdir = os.path.dirname(sys.executable)
+    chk(S._dir_in_use(_selfdir),
+        "_dir_in_use 命中正在运行的进程目录（%s）" % _selfdir[:40])
+    chk(not S._dir_in_use(os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "Web")),
+        "_dir_in_use 对没有进程的目录返回 False（不误伤）")
+except Exception as _e71:
+    chk(False, "71 组（进程判据）异常：%r" % (_e71,))
+
+try:
+    import shutil as _sh71
+    import tempfile as _tf71
+    _d71 = _tf71.mkdtemp(prefix="wtb_lo71_")
+    try:
+        # 只有日志 → 没有主程序
+        with open(os.path.join(_d71, "a.log"), "w") as f:
+            f.write("x")
+        chk(S._dir_has_program_exe(_d71) == "",
+            "只有日志的目录 → 不算「有主程序」")
+        # 放一个「卸载 XXX.exe」→ 仍不算主程序
+        with open(os.path.join(_d71, "卸载 某某.exe"), "wb") as f:
+            f.write(b"MZ")
+        chk(S._dir_has_program_exe(_d71) == "",
+            "卸载程序（含「卸载 xxx.exe」）不被当成主程序")
+        # 放一个真主程序 → 算
+        with open(os.path.join(_d71, "Launcher.exe"), "wb") as f:
+            f.write(b"MZ")
+        chk(S._dir_has_program_exe(_d71) == "Launcher.exe",
+            "主程序 exe 在 → 判为「程序本体还在」")
+    finally:
+        _sh71.rmtree(_d71, ignore_errors=True)
+except Exception as _e71b:
+    chk(False, "71 组（exe 判据）异常：%r" % (_e71b,))
+
+# 源码层：报残留目录的两个入口都必须挂上这两个判据
+# ⚠️ 这里直接读 server.py 文件，别用 `_src` —— 它在前面的组里被切片赋过值，
+#    拿到的不一定是全文（第一次就因此假红）。
+_oe71 = _sv_agg
+_ev71 = _oe71[_oe71.find("def _orphan_dir_evidence(inst):"):]
+_ev71 = _ev71[:_ev71.find("\ndef ", 10)]
+chk("_dir_in_use(raw)" in _ev71 and "_dir_has_program_exe(raw)" in _ev71,
+    "「原安装位置」残留目录必须同时过进程判据和主程序 exe 判据")
+_lo71 = _oe71[_oe71.find("def leftover_scan("):]
+_lo71 = _lo71[:_lo71.find("\ndef ", 10)]
+chk("_dir_in_use(e.path)" in _lo71 and "_dir_has_program_exe(e.path)" in _lo71,
+    "残留目录页签的扫描同样过这两个判据（否则两处口径不一致）")
+
+# ---- 72 SMART 详情（属性表 + 趋势）--------------------------------------
+# ATA 盘读 30 条属性表、NVMe 盘读日志页，两者归一成同一张表给界面用。
+# 重点钉：属性表真的带出来了、趋势能判「在涨」、**渲染函数不许写历史**
+# （否则测试/预览造的数据会把用户的历史污染掉）。
+print()
+print("72 SMART 详情（属性表 + 趋势）")
+try:
+    _hm72 = tempfile.mkdtemp(prefix="wtb_smart72_")
+    _hp72 = os.path.join(_hm72, "h.json")
+    _orig72 = S._smart_hist_path
+    _stub_srv("_smart_hist_path", lambda: _hp72)
+    try:
+        # ① ATA 属性表：造一条 05 重映射=3 / 0xC5 待映射=1
+        _a72 = bytearray(512)
+        _a72[0] = 0x10
+        def _put(i, aid, val, worst, raw):
+            off = 2 + i * 12
+            _a72[off] = aid
+            _a72[off + 3] = val
+            _a72[off + 4] = worst
+            _a72[off + 5:off + 11] = raw.to_bytes(6, "little")
+        _put(0, 0x05, 99, 98, 3)
+        _put(1, 0xC5, 100, 99, 1)
+        _put(2, 0x09, 93, 93, 20000)
+        _p72 = S._parse_ata_smart(bytes(_a72))
+        _at72 = _p72.get("attrs") or []
+        chk(len(_at72) == 3, "ATA 解析带出完整属性表（%d 条）" % len(_at72))
+        chk(all(set(("id", "name", "value", "worst", "raw", "fail")) <= set(x)
+                for x in _at72), "属性条目字段齐全（id/name/value/worst/raw/fail）")
+        _r05 = next((x for x in _at72 if x["id"] == 0x05), None)
+        chk(_r05 and _r05["raw"] == 3 and _r05["name"] == "重映射扇区数",
+            "0x05 的 raw 与中文名对（raw=%r name=%r）"
+            % (_r05 and _r05["raw"], _r05 and _r05["name"]))
+        chk(_p72.get("media_err") == 3 and _p72.get("pending") == 1,
+            "判定字段仍按老口径（media_err=3 pending=1），没被属性表改动")
+        # ② NVMe 日志页
+        _n72 = bytearray(512)
+        _k72 = int(40 + 273.15)
+        _n72[1] = _k72 & 0xFF
+        _n72[2] = (_k72 >> 8) & 0xFF
+        _n72[3] = 100
+        _n72[4] = 10
+        _n72[5] = 12
+        _n72[128:136] = (1234).to_bytes(8, "little")
+        _pn72 = S._parse_nvme_smart(bytes(_n72))
+        chk(len(_pn72.get("attrs") or []) == 7,
+            "NVMe 也给出 7 条属性（统一形状，界面一套表格吃两种盘）")
+        # ③ 历史 + 趋势
+        # ⚠️ 必须显式给不同的 ts：`smart_history` 会**合并同一分钟**的记录
+        #    （真实场景下连点几次「刷新」不该把历史挤满）。测试若用当前时间
+        #    连续 append 两次，会被合并成一条 → 趋势断言假红（踩过）。
+        S.smart_history(append=[{"dev": 9, "media_err": 1, "pending": 0,
+                                 "wear": 10, "temp": 40, "hours": 100,
+                                 "uncorr": 0}], ts="10-25 10:00")
+        S.smart_history(append=[{"dev": 9, "media_err": 2, "pending": 1,
+                                 "wear": 11, "temp": 41, "hours": 101,
+                                 "uncorr": 0}], ts="10-25 11:00")
+        _vals72, _rise72 = S.smart_trend(9, "media_err")
+        chk(_vals72 == [1, 2] and _rise72,
+            "趋势能判「在涨」（media_err %r rising=%s）" % (_vals72, _rise72))
+        _v2_72, _r2_72 = S.smart_trend(9, "uncorr")
+        chk(_v2_72 == [0, 0] and not _r2_72, "没涨的指标不误报成在涨")
+        # 去重：同一分钟再采一次 → 只留最后一条
+        S.smart_history(append=[{"dev": 9, "media_err": 5, "pending": 1,
+                                 "wear": 11, "temp": 42, "hours": 102,
+                                 "uncorr": 0}], ts="10-25 11:00")
+        _v3_72 = S.smart_trend(9, "media_err")[0]
+        chk(_v3_72 == [1, 5],
+            "同一分钟内重复采样只留最后一条（%r，不撑爆历史）" % (_v3_72,))
+    finally:
+        _stub_srv("_smart_hist_path", _orig72)
+        import shutil as _sh72
+        _sh72.rmtree(_hm72, ignore_errors=True)
+except Exception as _e72:
+    chk(False, "72 组（SMART 数据）异常：%r" % (_e72,))
+
+try:
+    _w72 = _W67()
+    _dp72 = A.DiskToolsPage(_w72)
+    _names72 = [_dp72.tabs.tabText(i) for i in range(_dp72.tabs.count())]
+    chk("磁盘健康" in _names72,
+        "磁盘工具页有「磁盘健康」页签（共 %d 个：%s）" % (len(_names72), _names72))
+    _rows72 = [{"dev": 1, "name": "SATA Test", "bus": "SATA", "health": "Healthy",
+                "attrs": [{"id": 0x05, "name": "重映射扇区数", "value": 99,
+                           "worst": 98, "raw": 3, "fail": False}]}]
+    _dp72._got_smart_all(_rows72)
+    chk(_dp72.cb_smart.count() == 1 and _dp72.tb_smart.rowCount() == 1,
+        "选中盘后属性表填行（下拉 %d / 表格 %d 行）"
+        % (_dp72.cb_smart.count(), _dp72.tb_smart.rowCount()))
+    chk(_dp72.tb_smart.item(0, 0).text() == "0x05",
+        "属性 ID 按 0xNN 显示（%r）" % _dp72.tb_smart.item(0, 0).text())
+    # ⚠️ 渲染函数不许写历史（否则测试/预览造的数据会污染用户趋势）
+    _dp_src72 = _pgs_src()
+    _g72 = _dp_src72[_dp_src72.find("    def _got_smart_all(self, rows):"):]
+    _g72 = _g72[:_g72.find("\n    def ", 10)]
+    chk("smart_history(append" not in _g72,
+        "_got_smart_all 是纯渲染，不写历史（写历史只在真实刷新里）")
+    _dp72.deleteLater()
+except Exception as _e72b:
+    chk(False, "72 组（磁盘健康页）异常：%r" % (_e72b,))
+
+# ---- 73 增量四功能：CI / 进程增量刷新 / 全局搜索 / 文件解锁 -----------------
+print()
+print("73 增量四功能（CI / 增量刷新 / 搜索 / 文件解锁）")
+# ① CI 一键交付脚本
+_ci_path = os.path.join(_root, "tools", "ci_deliver.py")
+_ci_src = io.open(_ci_path, encoding="utf-8").read() if os.path.isfile(_ci_path) else ""
+chk(_ci_src != "" and "TARGETS" in _ci_src and "--skip-tests" in _ci_src
+    and "tempfile.mkdtemp" in _ci_src and "--distpath" in _ci_src,
+    "tools/ci_deliver.py 存在（TARGETS / --skip-tests / %TEMP% 打包）")
+chk("os.remove" in _ci_src and "md5" in _ci_src and "sys.exit(1)" in _ci_src,
+    "交付脚本：覆盖前删除 / md5 六处核验 / 任一步失败退出 1")
+# ② 进程表增量刷新（diff_fill_table）
+chk(hasattr(_K, "diff_fill_table"), "ui_kit 有 diff_fill_table()")
+_got_src = _method_src(_app_only, "    def _got_procs(self, lst):")
+chk(bool(_got_src) and "diff_fill_table" in _got_src,
+    "PerfPage._got_procs 改用 diff_fill_table 增量刷新")
+chk("setColumnWidth(" not in _got_src,
+    "PerfPage 刷新不再每秒 setColumnWidth（列宽只在首帧设置）")
+# ③ 全局搜索
+_search_path = os.path.join(_root, "search.py")
+_search_src = io.open(_search_path, encoding="utf-8").read() \
+    if os.path.isfile(_search_path) else ""
+chk("def build_index(" in _search_src and "def match(" in _search_src
+    and "class SearchBox" in _search_src,
+    "search.py 有 build_index / match / SearchBox")
+chk("SearchBox" in _app_src and "搜索功能" in _app_src,
+    "app.py 挂载 SearchBox 且占位提示为「搜索功能…」")
+chk(hasattr(win, "search") and win.search is not None, "标题栏已挂 SearchBox")
+chk(isinstance(A.SEARCH_EXTRA, dict) and len(A.SEARCH_EXTRA) >= 15,
+    "SEARCH_EXTRA 覆盖 >=15 个页面的功能点")
+chk(sum(len(v) for v in A.SEARCH_EXTRA.values()) >= 40,
+    "SEARCH_EXTRA 功能点 >=40 条（实际 %d）"
+    % sum(len(v) for v in A.SEARCH_EXTRA.values()))
+chk("SearchBox" in _app_src.split("_on_draggable_area")[-1].split("def _apply_qss")[0]
+    or '("TitleBtn", "TitleBtnClose", "SearchBox")' in _app_src,
+    "「SearchBox」加入标题栏拖动排除元组（点搜索框不拖窗口）")
+# ④ 文件解锁
+chk("class UnlockPage" in _app_only and 'title = "文件解锁"' in _app_only,
+    "pages/unlock.py 有 UnlockPage（title=文件解锁）")
+chk("CRITICAL" in _app_only and "不建议结束" in _app_only,
+    "unlock 页有系统关键进程保护（CRITICAL + 不建议结束）")
+chk("RmStartSession" in _sv_src and "RM_PROCESS_INFO" in _sv_src,
+    "server.py 有 Restart Manager 封装")
+chk(".RmStartSession.argtypes" in _sv_src and ".RmGetList.argtypes" in _sv_src
+    and ".RmEndSession.argtypes" in _sv_src,
+    "RM API 全部显式 argtypes（句柄 / 结构体不截断）")
+chk("def file_lockers(" in _sv_src and "def kill_processes(" in _sv_src,
+    "server.py 有 file_lockers / kill_processes")
+win.goto("unlock")
+pump(0.6)
+chk(win.pages.get("unlock") is not None
+    and win.pages["unlock"].title == "文件解锁",
+    "「文件解锁」页存在且 title 正确")
+_hub = win.pages.get("hub")
+chk(_hub is not None and len(_hub.TOOLS) == 7 and _hub.TOOLS[6][2] == "文件解锁",
+    "TOOLS 第 7 格命名为「文件解锁」")
+
 print()
 print("=" * 62)
+# ---- 74 网络信息页 / 端口卡片合并 / 概览页 hero 与搜索回退（2026-10-26）----
+print()
+print("74 网络信息页 + 端口卡片合并 + Ctrl+F 回退")
+win.goto("netinfo")          # pages 是懒建的：没进过的页这里取不到
+pump(0.5)                    # 懒建改为「延后一拍」（QTimer.singleShot(0)），须泵事件后才建
+_pg_ni = win.pages.get("netinfo")
+chk(_pg_ni is not None, "存在「网络信息」页")
+if _pg_ni is not None:
+    chk(_pg_ni.title == "网络信息", "标题为「网络信息」")
+    chk(win.NAV_GROUPS.get("netinfo") == "网络", "归在「网络」分组")
+    chk(hasattr(_pg_ni, "t_ad") and hasattr(_pg_ni, "t_rt") and hasattr(_pg_ni, "t_st"),
+        "三块内容：适配器与 IP / 路由表 / 收发统计")
+    chk("只读" in _pgs_src(), "页面声明只读")
+chk("def net_full_info" in _svc_now, "server 有 net_full_info 聚合函数")
+_nf = S.net_full_info()
+chk(isinstance(_nf, dict) and "adapters" in _nf and "routes" in _nf,
+    "net_full_info 返回结构化数据（adapters/routes/…）")
+chk(isinstance(_nf.get("proxy"), dict), "带代理状态（on/server）")
+chk(all(k in (_nf.get("adapters") or [{}])[0]
+        for k in ("name", "status", "mac", "link_bps"))
+    if _nf.get("adapters") else True,
+    "适配器字段齐全（name/status/mac/link_bps）")
+# 端口占用卡片已并入「端口与连接」页：网络修复页不该再有第二套
+chk("refresh_conns" not in _pgs_src() and "conn_table" not in _pgs_src(),
+    "网络修复页的端口卡片已删除（并入端口与连接页，不留两处入口）")
+chk("S.net_ports" in _pgs_src() or "net_ports" in _pgs_src(),
+    "「端口与连接」页仍是唯一入口（走 net_ports）")
+# Ctrl+F 回退到标题栏全局搜索
+_mn_src = io.open(A.__file__, encoding="utf-8").read()
+_i_fs = _mn_src.find("def _focus_search")
+_fs_seg = _mn_src[_i_fs:_i_fs + 1200] if _i_fs > 0 else ""
+chk("getattr(self, \"search\"" in _fs_seg and "sb.ed.setFocus()" in _fs_seg,
+    "Ctrl+F 在本页无搜索框时回退到标题栏全局搜索")
+# 端口行带进程路径（重名进程靠路径区分）+ 右键动作；网络信息页可整页复制
+_ports = S.net_ports(True)
+chk(isinstance(_ports, list) and (not _ports or "path" in _ports[0]),
+    "端口行带 path 字段")
+_n_path = sum(1 for r in _ports if r.get("path"))
+chk(_n_path > 0, "至少有一行读到进程路径（实际 %d / %d 行）"
+    % (_n_path, len(_ports)))
+_mn2 = _pgs_src()
+chk("复制进程路径" in _mn2, "端口页右键有「复制进程路径」")
+chk("打开进程所在文件夹" in _mn2 and "reveal_in_explorer(r[\"path\"])" in _mn2,
+    "端口页右键有「打开进程所在文件夹」")
+chk("def copy_all" in _pgs_src() and "copy_text(txt)" in _pgs_src(),
+    "网络信息页支持「复制为文本」（整页贴给别人）")
+
+# ---- 75 图标化：ui_icons 自绘线条图标（工具中心 7 格）----
+print()
+print("75 图标化：ui_icons 自绘 + 工具中心 7 格")
+import ui_icons as _UI2
+chk(hasattr(_UI2, "icon") and hasattr(_UI2, "pixmap"), "ui_icons 提供 icon/pixmap")
+chk(len(_UI2._DRAW) >= 20, "图标表 ≥20 个（实际 %d）" % len(_UI2._DRAW))
+_pm1 = _UI2.pixmap("cleanup", "#c9d1dc", 22, 2.0)
+chk((not _pm1.isNull()) and _pm1.size().width() == 22, "能渲染出 22px 位图")
+win.goto("hub")
+_hubp = win.pages.get("hub")
+chk(_hubp is not None, "工具中心页可用")
+if _hubp is not None:
+    _tk = [t[0] for t in _hubp.TOOLS]
+    chk(all(k in _UI2._DRAW for k in _tk),
+        "7 个工具格都有对应自绘图标（%s）" % _tk)
+    chk(all(t[1] == t[0] for t in _hubp.TOOLS),
+        "TOOLS 图标字段已改为自绘 key（不再是 emoji）")
+    _hic = _hubp.findChildren(QLabel, "HubIcon")
+    chk(len(_hic) == len(_tk)
+        and all(l.pixmap() and not l.pixmap().isNull() for l in _hic),
+        "HubIcon 全部渲染成位图（没有退化成文字，%d 个）" % len(_hic))
+
+# ---- 76 布局稳定性：概览页指标卡宽度定型后不得再变 ----
+# 用户反馈过「进入软件之后格子会跳」。1.6 基线是 6 指标卡（cpu/mem/gpu/diskc/ping/trash）
+# + 右栏 + 响应式网格 + 数值宽度自愈定时器（_fix_metric_widths），这里守着别回归：
+# 数据到位后连续采样，卡片宽度一致。
+print()
+print("=" * 62)
+print("76 布局稳定性：概览页指标卡宽度定型后不得再变（防「格子跳」回归）")
+print("=" * 62)
+win.goto("overview")
+_ov = win.pages.get("overview")
+_t0 = time.time()
+while time.time() - _t0 < 3.0:            # 等数据到位：数据会改文案，是抖动的来源
+    app.processEvents()
+    time.sleep(0.02)
+_w_snaps = []
+for _i in range(12):                      # 1.2 秒内采 12 次（每 100ms）
+    _w_snaps.append(tuple(int(_ov.metrics[k]["cell"].width())
+                          for k in ("cpu", "mem", "gpu", "diskc", "ping", "trash")))
+    _t0 = time.time()
+    while time.time() - _t0 < 0.1:
+        app.processEvents()
+        time.sleep(0.02)
+chk(len(set(_w_snaps)) == 1,
+    "1.2 秒内指标卡宽度恒定（实际 %d 种取值 / 定型值 %s）"
+    % (len(set(_w_snaps)), _w_snaps[0]))
+
+# ---- 77 多分辨率：窄窗口下已修页面不得横向溢出 ----
+# 800×600 曾出现 8 页水平溢出（hub 最严重 338px）。已修 4 页（footer 折行 + 列数降级、
+# 复选框降列、指标卡折行、下拉限宽），这条守住它们。剩下 3 页（software/tools/regtool）
+# 溢出来自 QTabWidget 内部，属于已知未修项，**故意不在这里断言**，避免假装全绿。
+print()
+print("=" * 62)
+print("77 多分辨率：800×600 下已修页面不横向溢出")
+print("=" * 62)
+from PySide6.QtWidgets import QScrollArea as _QSA                # noqa: E402
+_old_clamp = A.MainWindow._clamp_to_screen
+# offscreen 屏只有 800×800，不打桩的话窗口会被 _clamp_to_screen 夹回 760 宽，
+# 测到的就不是 800×600 了（踩过：整轮多分辨率测试全部测成同一个尺寸）。
+A.MainWindow._clamp_to_screen = lambda *a, **k: None
+_save_size = (win.width(), win.height())
+try:
+    win.resize(800, 600)
+    app.processEvents()
+    _t0 = time.time()
+    while time.time() - _t0 < 0.6:
+        app.processEvents()
+        time.sleep(0.02)
+    # 已修好的页面（含 5 个新页）：必须不溢出
+    # （software/tools/regtool 三页的撑宽源是 QTabWidget，已统一设 Ignored 允许压缩；
+    #   剩下 1280 宽下 cputune/network 等页的纵向滚动属内容量决定，不在本条范围）
+    for _k in ("hub", "network", "performance", "cleanup",
+               "software", "tools", "regtool",
+               "healthcheck", "contextmenu", "deepclean", "driveruninstall", "oem"):
+        try:
+            win.goto(_k)
+        except Exception as _e:                              # noqa: BLE001
+            chk(False, "%s 打开异常：%r" % (_k, _e))
+            continue
+        _t0 = time.time()
+        while time.time() - _t0 < 0.8:      # 足够跑完 120ms 防抖 + 重排
+            app.processEvents()
+            time.sleep(0.02)
+        _pg = win.pages.get(_k)
+        _sa = None
+        for _s in win.findChildren(_QSA):
+            if _s.widget() is _pg:
+                _sa = _s
+                break
+        if _sa is None:
+            chk(False, "%s 找不到滚动区" % _k)
+            continue
+        _vw = _sa.viewport().width()
+        _need = _pg.minimumSizeHint().width()
+        chk(_need <= _vw, "%s 不横向溢出（最小宽 %d ≤ 视口 %d）"
+            % (_k, _need, _vw))
+finally:
+    A.MainWindow._clamp_to_screen = _old_clamp
+    win.resize(*_save_size)
+    app.processEvents()
+
+print("=" * 62)
+print("78 右键菜单依赖的符号齐全（防拆分遗留悬空引用）")
+print("=" * 62)
+# ⚠️ 真实踩过：`_row_menu` 从 app.py 搬到 ui_base.py 时，它调用的
+# `_row_reveal_path` 没跟着搬 → 一进函数就 NameError → **全站 34 个表格
+# 的右键菜单都弹不出来**，但没有任何报错（Qt 把回调异常吞了）。
+# 这条断言静态检查这些名字是否都存在于对应模块里。
+import ui_base as _UB                                            # noqa: E402
+_ROW_MENU_DEPS = ("_row_reveal_path", "_ROW_MENUS", "_ROW_MENUS_FULL",
+                  "_show_row_detail", "style_menu", "_table_tsv",
+                  "copy_text", "reveal_in_explorer")
+_miss = [n for n in _ROW_MENU_DEPS if not hasattr(_UB, n)]
+chk(not _miss, "ui_base._row_menu 依赖符号齐全（缺：%s）" % (_miss or "无"))
+# 反向：_row_menu 里调用但模块里不存在的全局名（简单静态扫）
+import inspect as _insp                                         # noqa: E402
+import re as _re                                                # noqa: E402
+_src = _insp.getsource(_UB._row_menu)
+_called = set(_re.findall(r"\b(_[a-z_]+)\(", _src))
+_dangling = [n for n in _called
+             if not hasattr(_UB, n) and n not in ("_c",)]
+chk(not _dangling, "ui_base._row_menu 无悬空函数调用（%s）"
+    % (_dangling or "无"))
+
+# 真实踩过：software.py 里调了 ResidualDialog 但**从头到尾没导入**，
+# 于是「扫描卸载残留」只在状态栏写一句「等待处理」，窗口永远不出现
+# （NameError 被 Tasks 吞掉，界面上毫无提示）。这里直接查导入语句在不在。
+_med = __import__("pages.software", fromlist=["x"])
+_med_src = _insp.getsource(_med)
+chk("from pages.dialogs import ResidualDialog" in _med_src,
+    "software 导入了 ResidualDialog（否则扫描完不弹窗，只留一句「等待处理」）")
+chk("from pages.dialogs import SoftwareDetailDialog" in _med_src,
+    "software 导入了 SoftwareDetailDialog（否则双击软件行没反应）")
+
+print("=" * 62)
+print("79 残留清理安全闸门（绝不删在用软件的目录）")
+print("=" * 62)
+import server as _SV                                                # noqa: E402
+# 系统目录必须拦住
+chk(_SV._is_protected_dir("C:\\Windows") is True, "拒绝删除 C:\\Windows")
+chk(_SV._is_protected_dir("C:\\Windows\\System32") is True,
+    "拒绝删除 C:\\Windows\\System32")
+chk(_SV._is_protected_dir("C:\\Users") is True, "拒绝删除 C:\\Users")
+chk(_SV._is_protected_dir("C:\\") is True, "拒绝删除盘根")
+# 普通残留要放行（否则清理功能就废了）
+chk(_SV._is_protected_dir("C:\\Users\\x\\AppData\\Local\\Temp\\wtb_ghost_test")
+    is False, "普通残留目录放行（不然清理不干活）")
+# 关键：保护名单必须来自 uninstall/icon 反推，不能只靠 location
+_inuse_src = _insp.getsource(_SV._in_use_dirs)
+chk("uninstall" in _inuse_src and "icon" in _inuse_src,
+    "在用目录名单包含 uninstall/icon 反推（location 常为空）")
+# 扫描时「程序仍已安装」要把安装目录降级为低置信
+_scan_src = _insp.getsource(_SV.residual_scan)
+chk("_still_installed" in _scan_src and "_arp_key_exists" in _scan_src,
+    "扫描前检查程序是否仍已安装（否则会把软件本体当残留）")
+chk("500 * 1024 * 1024" in _scan_src,
+    "超大目录（>500MB）降级为低置信")
+
+print("=" * 62)
+print("80 残留删除流程：_bk 存入 self、后台线程、不再同步阻塞")
+print("=" * 62)
+import pages.dialogs as _DL                                    # noqa: E402
+_step_src = _insp.getsource(_DL.ResidualDialog._step)
+_clean_src = _insp.getsource(_DL.ResidualDialog._clean)
+# 真踩过：_step 里写 `backup=_bk`，但 _bk 只是 _clean 的局部变量（没存到 self），
+# 一执行到 residual_clean 就 NameError —— 进度条写着「正在处理 1/4」然后卡死
+# （异常被 QTimer 吞掉）。修复是 _clean 里 `self._bk = _bk`。
+chk("self._bk = _bk" in _clean_src,
+    "_clean 把备份开关存进 self._bk（否则 _step 里 NameError → 假死）")
+chk("Tasks.run" in _step_src and "_step_done" in _step_src,
+    "删除在后台线程执行（大目录不阻塞主线程，避免假死）")
+chk("def _step_done" in _insp.getsource(_DL.ResidualDialog._step_done),
+    "_step_done 已定义")
+
+print("=" * 62)
+print("81 系统分组 4 功能（体检 / 右键 / 深清 / OEM）—— 符号与安全闸门")
+print("=" * 62)
+import server as _S4
+import inspect as _I4
+
+_NEW_SYMBOLS = (
+    "_reg_values_snapshot", "_reg_backup_both",
+    "oem_info", "oem_apply", "oem_restore", "oem_open_sysprops",
+    "context_shell_list", "context_shell_toggle", "context_shell_delete",
+    "context_sendto_list", "context_sendto_toggle",
+    "context_openwith_list", "context_openwith_delete",
+    "context_menu_all", "context_menu_backup_all",
+    "health_scan", "health_fix", "dns_apply", "firewall_enable",
+    "dism_winsxs_analyze", "deepclean_scan", "deepclean_run",
+    "deepclean_run_expert", "_deepclean_append_resetbase",
+    "driver_package_backup", "driver_package_delete",
+    "_winsxs_is_resetbase",
+)
+_miss_sym = [n for n in _NEW_SYMBOLS if not hasattr(_S4, n)]
+chk(not _miss_sym, "新 server 符号齐全（缺：%s）" % (_miss_sym or "无"))
+
+chk(hasattr(_S4, "BK_OEM") and hasattr(_S4, "BK_DRIVERS"),
+    "BK_OEM / BK_DRIVERS 常量存在")
+chk(hasattr(_S4, "OEM_LOGO_DIR") and hasattr(_S4, "SHELL_SCOPES"),
+    "OEM_LOGO_DIR / SHELL_SCOPES 常量存在")
+
+# OEM / 右键写函数必须带管理员门禁（否则普通权限静默写失败）
+_write_fns = ("oem_apply", "oem_restore", "context_shell_toggle",
+              "context_shell_delete", "context_openwith_delete",
+              "context_menu_backup_all", "health_fix", "deepclean_run",
+              "driver_package_delete")
+_bad_gate = [n for n in _write_fns
+             if not hasattr(_S4, n) or "is_admin" not in _I4.getsource(getattr(_S4, n))]
+chk(not _bad_gate, "写函数含 is_admin 门禁（缺：%s）" % (_bad_gate or "无"))
+
+# 体检必须只读：不调用任何写函数
+_hs_src = _I4.getsource(_S4.health_scan)
+_write_calls = [n for n in ("oem_apply(", "context_shell_toggle(", "clean_junk(",
+                            "set_update(", "firewall_enable(", "dns_apply(",
+                            "health_fix(", "deepclean_run(")
+                if n in _hs_src]
+chk(not _write_calls, "health_scan 只读（不调用写函数：%s）" % (_write_calls or "无"))
+
+# 一键体检权重可调：weights 只折算扣分，不改变 issue 生成
+chk(hasattr(_S4, "HEALTH_WEIGHT_DEFAULTS"), "HEALTH_WEIGHT_DEFAULTS 常量存在")
+_wdef = getattr(_S4, "HEALTH_WEIGHT_DEFAULTS", {})
+chk(set(_wdef.keys()) == {"disk", "startup", "junk", "network", "dns", "security"}
+    and all(v == 1.0 for v in _wdef.values()),
+    "HEALTH_WEIGHT_DEFAULTS 6 类齐全且默认 1.0")
+_hs_params = list(_I4.signature(_S4.health_scan).parameters)
+chk("weights" in _hs_params, "health_scan 接受 weights 参数")
+
+# 打桩 6 类扫描源 → 只留一条磁盘问题（deduct 8），其余类不产生问题。
+_sysdrive = ((os.environ.get("SystemDrive") or "C:").rstrip("\\") + "\\").upper()
+_orig_scanners = {}
+_patch = {
+    "disks": lambda: [{"drive": _sysdrive, "percent": 95, "free": 5 * 1024 ** 3}],
+    "list_startup": lambda: [],
+    "junk_targets": lambda: [],
+    "net_diagnose": lambda: None,
+    "dns_test": lambda: [],
+    "firewall_status": lambda: True,
+    "update_status": lambda: {},
+    "defender_status": lambda: None,
+}
+try:
+    for _k, _v in _patch.items():
+        _orig_scanners[_k] = getattr(_S4, _k)
+        setattr(_S4, _k, _v)
+    _r_base = _S4.health_scan()
+    _r_none = _S4.health_scan(weights=None)
+    _r_x2 = _S4.health_scan(weights={"disk": 2.0})
+finally:
+    for _k, _v in _orig_scanners.items():
+        setattr(_S4, _k, _v)
+
+_d_base = {c["category"]: c["deduct"] for c in _r_base["checks"]}
+_d_none = {c["category"]: c["deduct"] for c in _r_none["checks"]}
+_d_x2 = {c["category"]: c["deduct"] for c in _r_x2["checks"]}
+chk(_d_base["disk"] == 8 and _d_x2["disk"] == 16,
+    "权重 2.0 使磁盘扣分翻倍（8 → 16）")
+chk(len(_r_base["issues"]) == 1 and len(_r_x2["issues"]) == 1,
+    "权重只影响扣分、不改变 issue 数量")
+chk(all(_d_x2[k] == _d_base[k] for k in
+        ("startup", "junk", "network", "dns", "security")),
+    "其他类扣分不受 disk 权重影响")
+chk(_r_base["score"] == 100 - 8 and _r_x2["score"] == 100 - 16,
+    "总分随权重正确折算")
+chk(_r_none["score"] == _r_base["score"] and _d_none == _d_base,
+    "health_scan() 无参与 weights=None 结果一致")
+chk(_r_x2["issues"][0].get("weighted_deduct") == 16
+    and _r_base["issues"][0].get("weighted_deduct") == 8,
+    "issue 带 weighted_deduct（权重 2.0 时 8→16，供扣分列显示）")
+# 体检得分统一：health_scan 跑完必须缓存到 _LAST_HEALTH，供概览页 hero 显示同口径得分
+chk(_S4.last_health_result() is not None and
+    _S4.last_health_result()["score"] == _r_x2["score"],
+    "体检结果缓存到 _LAST_HEALTH（概览页 hero 统一显示体检得分依赖它）")
+
+# 深度清理：普通路径（expert=False）绝不允许 /ResetBase；仅专家函数允许
+_dc_src = _I4.getsource(_S4.deepclean_run)
+chk("/StartComponentCleanup" in _dc_src, "deepclean_run 用 StartComponentCleanup")
+chk('["Dism", "/Online", "/Cleanup-Image", "/StartComponentCleanup"]' in _dc_src,
+    "deepclean_run 命令列表不含 /ResetBase（DISM 不可逆开关）")
+chk("/ResetBase" not in _dc_src,
+    "deepclean_run（普通路径 expert=False）源码不含 /ResetBase")
+chk(_S4._winsxs_is_resetbase(["Dism", "/Online", "/Cleanup-Image",
+                              "/StartComponentCleanup", "/ResetBase"]) is True,
+    "_winsxs_is_resetbase 能识别 /ResetBase")
+chk(_S4._winsxs_is_resetbase(["Dism", "/Online", "/Cleanup-Image",
+                              "/StartComponentCleanup"]) is False,
+    "_winsxs_is_resetbase 对普通命令返回 False")
+chk(_S4._winsxs_is_resetbase(
+        _S4._deepclean_append_resetbase(
+            ["Dism", "/Online", "/Cleanup-Image", "/StartComponentCleanup"])) is True,
+    "_deepclean_append_resetbase 只在专家路径追加 /ResetBase")
+chk(hasattr(_S4, "deepclean_run_expert"), "deepclean_run_expert 专家函数存在")
+_exp_src = _I4.getsource(_S4.deepclean_run_expert)
+chk("expert=True" in _exp_src and "/ResetBase" in _exp_src,
+    "deepclean_run_expert 走 expert=True 且注明 /ResetBase（仅专家入口允许）")
+
+# 4 个页面类可导入且继承 Page
+import ui_base as _UB2
+_page_miss = [n for n in ("HealthCheckPage", "ContextMenuPage",
+                          "DeepCleanPage", "OemPage")
+              if not hasattr(A, n)]
+chk(not _page_miss, "系统分组 4 个页面类存在（缺：%s）" % (_page_miss or "无"))
+chk(all(issubclass(getattr(A, n), _UB2.Page)
+        for n in ("HealthCheckPage", "ContextMenuPage", "DeepCleanPage", "OemPage")),
+    "4 个页面类继承 Page")
+
+# 导航已挂载：NAV 含 4 个 key，且 goto("healthcheck") 能切页
+_nav_keys = [k for k, _n, _c in win.NAV]
+chk(all(k in _nav_keys for k in ("healthcheck", "contextmenu", "deepclean", "oem")),
+    "NAV 已挂载 4 个页面 key")
+win.goto("healthcheck")
+pump(0.5)
+chk("healthcheck" in getattr(win, "pages", {}),
+    "goto('healthcheck') 能实例化并切页")
+win.goto("contextmenu")
+pump(0.5)
+win.goto("deepclean")
+pump(0.5)
+win.goto("oem")
+pump(0.5)
+chk(all(k in getattr(win, "pages", {}) for k in
+        ("healthcheck", "contextmenu", "deepclean", "oem")),
+    "4 个页面均可实例化")
+
+print("=" * 62)
+print("82 驱动卸载（通用 + NVIDIA 深度卸载）—— 符号与 6 条安全铁律")
+print("=" * 62)
+_DU_SYMBOLS = (
+    "driver_packages", "driver_backup_selected", "driver_delete_selected",
+    "driver_restore_from", "nv_components", "nv_driver_backup",
+    "nv_block_autoreinstall", "nv_reinstall_state", "service_delete",
+    "nv_services_list", "task_delete", "nv_tasks_list", "nv_reg_clean",
+    "nv_filter_clean", "nv_dirs_clean", "nv_companion_list",
+    "nv_companion_clean", "nv_deepclean_run", "nv_verify", "service_exists",
+    "VENDOR_TEMPLATES", "DISPLAY_CLASS_GUID", "nv_vendors", "_nv_label",
+    "nv_reg_values_clean",
+)
+_miss_du = [n for n in _DU_SYMBOLS if not hasattr(_S4, n)]
+chk(not _miss_du, "驱动卸载 server 符号齐全（缺：%s）" % (_miss_du or "无"))
+chk((_S4.VENDOR_TEMPLATES or {}).get("nvidia", {}).get("label") == "NVIDIA",
+    "VENDOR_TEMPLATES 含 NVIDIA 模板")
+chk((_S4.VENDOR_TEMPLATES or {}).get("amd", {}).get("label") == "AMD",
+    "VENDOR_TEMPLATES 含 AMD 模板")
+chk((_S4.VENDOR_TEMPLATES or {}).get("intel", {}).get("label") == "Intel",
+    "VENDOR_TEMPLATES 含 Intel 模板")
+chk(hasattr(_S4, "DISPLAY_CLASS_GUID")
+    and _S4.DISPLAY_CLASS_GUID == "{4d36e968-e325-11ce-bfc1-08002be10318}",
+    "DISPLAY_CLASS_GUID 存在且为显示适配器类 GUID")
+chk([v.get("id") for v in (_S4.nv_vendors() if hasattr(_S4, "nv_vendors") else [])]
+    == ["nvidia", "amd", "intel"],
+    "nv_vendors() 返回 3 厂商（nvidia/amd/intel）")
+
+# 护栏：companion 绝不能按 publisher 全量匹配 —— 厂商发布的不止显卡软件。
+# 实测踩过：NVIDIA publisher_kw=("NVIDIA",) 把 65 个 CUDA 工具算进配套；
+# Intel publisher_kw=("intel",) 把无线蓝牙算进显卡配套。锁死 publisher_kw 必须为空。
+_companion_pub_bad = []
+for _vid, _tpl in (_S4.VENDOR_TEMPLATES or {}).items():
+    _pub = (_tpl.get("companion") or {}).get("publisher_kw") or ()
+    if _pub:
+        _companion_pub_bad.append((_vid, _pub))
+chk(not _companion_pub_bad,
+    "companion.publisher_kw 必须为空（防 CUDA/无线蓝牙误删）：%s" % _companion_pub_bad)
+
+# 铁律1：绝不 pnputil /delete-driver ... /force
+_del_src = _I4.getsource(_S4.driver_package_delete)
+chk('["pnputil", "/delete-driver", name]' in _del_src and '"/force"' not in _del_src,
+    "铁律1：driver_package_delete 不含 /force")
+_nvrun_src = _I4.getsource(_S4.nv_deepclean_run)
+chk("/force" not in _nvrun_src, "铁律1：nv_deepclean_run 源码不含 /force")
+
+# 铁律2：service_delete 绝不触碰 CRITICAL_SERVICES / 非 nv*（非 nv* 由列表层过滤）
+_sd_src = _I4.getsource(_S4.service_delete)
+chk("CRITICAL_SERVICES" in _sd_src, "铁律2：service_delete 引用 CRITICAL_SERVICES")
+chk(_S4.service_delete("rpcss").get("ok") is False,
+    "铁律2：service_delete('rpcss') 拒绝删除关键服务")
+
+# 铁律3：UpperFilters/LowerFilters 只删值不删键
+_flt_src = _I4.getsource(_S4.nv_filter_clean)
+chk("UpperFilters" in _flt_src and "LowerFilters" in _flt_src
+    and "reg_delete_tree" not in _flt_src,
+    "铁律3：nv_filter_clean 只删值、不删键")
+
+# 铁律4：目录清理只走模板白名单
+_dir_src = _I4.getsource(_S4.nv_dirs_clean)
+chk("whitelist" in _dir_src and "dirs" in _dir_src,
+    "铁律4：nv_dirs_clean 只走模板 dirs 白名单")
+
+# 铁律5：删除前备份
+chk("driver_package_backup" in _I4.getsource(_S4.driver_delete_selected),
+    "铁律5：driver_delete_selected 删除前备份")
+chk("_reg_backup" in _sd_src, "铁律5：service_delete 删除前 .reg 备份")
+chk("Export-ScheduledTask" in _I4.getsource(_S4.task_delete),
+    "铁律5：task_delete 删除前 Export-ScheduledTask 备份")
+chk("_reg_backup" in _I4.getsource(_S4.nv_reg_clean),
+    "铁律5：nv_reg_clean 删除前 .reg 备份")
+
+# 铁律6：删后回读
+chk("service_exists" in _sd_src, "铁律6：service_delete 删后回读 service_exists")
+chk("_task_exists" in _I4.getsource(_S4.task_delete),
+    "铁律6：task_delete 删后回读 _task_exists")
+
+# 六组编排顺序（步骤0 无条件备份 → 服务 → 驱动包 → 注册表 → 目录 → 任务 → 配套）
+_order_src = _nvrun_src
+_pos = {k: _order_src.find(k) for k in ("nv_driver_backup", "service_delete(",
+         "driver_package_delete", "nv_reg_clean", "nv_dirs_clean", "task_delete",
+         "nv_companion_clean")}
+chk(all(v >= 0 for v in _pos.values()), "nv_deepclean_run 六组符号齐全（缺：%s）"
+    % ([k for k, v in _pos.items() if v < 0] or "无"))
+chk(_pos["nv_driver_backup"] < _pos["service_delete("] < _pos["driver_package_delete"]
+    < _pos["nv_reg_clean"] < _pos["nv_dirs_clean"] < _pos["task_delete"]
+    < _pos["nv_companion_clean"],
+    "nv_deepclean_run 编排顺序正确")
+
+# nv_components 无 NVIDIA 环境返回 found=False 不崩（只读检测）
+_nv_comp = _S4.nv_components()
+chk(isinstance(_nv_comp, dict) and "found" in _nv_comp and "groups" in _nv_comp
+    and "detect" in _nv_comp,
+    "nv_components() 返回 {found, groups, detect}，无 NVIDIA 环境不崩")
+
+# 页面挂载
+_du_miss = [n for n in ("DriverUninstallPage",) if not hasattr(A, n)]
+chk(not _du_miss, "DriverUninstallPage 存在（缺：%s）" % (_du_miss or "无"))
+chk(issubclass(getattr(A, "DriverUninstallPage"), _UB2.Page),
+    "DriverUninstallPage 继承 Page")
+_nav_keys2 = [k for k, _n, _c in win.NAV]
+chk("driveruninstall" in _nav_keys2, "NAV 已挂载 driveruninstall")
+win.goto("driveruninstall")
+pump(0.5)
+chk("driveruninstall" in getattr(win, "pages", {}), "goto('driveruninstall') 能实例化并切页")
+
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
     for f in FAIL:

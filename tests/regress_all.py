@@ -8,6 +8,7 @@
     "<venv>/python.exe" -u tests/regress_all.py > regress.log 2>&1
 """
 import os
+import re
 import sys
 import time
 
@@ -31,6 +32,7 @@ sys.path.insert(0, PROJ)
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 import app as A
+import ui_kit as _K
 from PySide6.QtWidgets import QApplication, QHeaderView
 from PySide6.QtCore import Qt
 
@@ -68,6 +70,48 @@ A._center_dialog = lambda *a, **k: None
 A.confirm_ex = lambda *a, **k: (False, False)
 A.safety_confirm = lambda *a, **k: (
     DIALOG.append(("safety_confirm", str(a[2] if len(a) > 2 else ""))), False)[1]
+# ⚠️ settings_save / set_startup 必须**显式打桩**：_sync_stubs_to_pages 只会把 A 上
+#    真实的（未打桩的）函数同步到 pages，对它们本是空操作 → settings.py 的 handler
+#    会真调 settings_save(self.win.settings)，覆盖真实 settings.json。这里先桩成无害。
+A.settings_save = lambda *a, **k: None
+A.set_startup = lambda *a, **k: True
+
+
+# ---- 打桩同步到 pages 模块（2026-10-25 拆分）--------------------------------
+# 页面用的是**自己模块里**的名字（`from ui_base import confirm`），只打桩 A.confirm
+# 完全无效 —— 页面照样弹真实模态对话框，harness 全程 processEvents 驱动、
+# 等不到用户点 → 回归卡死 15 分钟（实测）。
+_SYNC_NAMES = ("confirm", "info", "warn", "confirm_ex", "safety_confirm",
+               "_center_dialog", "settings_save", "set_startup", "QFileDialog")
+
+
+def _sync_stubs_to_pages():
+    import sys as _s
+    for _mn, _m in list(_s.modules.items()):
+        if not (_mn or "").startswith("pages."):
+            continue
+        for _n in _SYNC_NAMES:
+            if hasattr(A, _n) and hasattr(_m, _n):
+                setattr(_m, _n, getattr(A, _n))
+
+
+# ⚠️ 1.6 起页面模块是**按需 import**（NAV 里存 spec 字符串），但本 harness 的打桩
+# 是"遍历 sys.modules 里已导入的 pages.* 再逐个 setattr" —— 页面晚导入 = 打桩覆盖
+# 不到 = 页面弹出**真实**模态框 → 回归卡死（见上面那段 15 分钟的教训）。
+# 所以这里主动把 26 个页面模块全部 import 进来：只 import 模块（`pages/*.py` 顶层
+# 无副作用，已 AST 核对），**不创建任何控件**。产品启动路径完全不受影响。
+def _import_all_pages():
+    import importlib as _il
+    for _k, _n, _spec in A.MainWindow.NAV:
+        _mod = _spec.partition(":")[0]
+        try:
+            _il.import_module(_mod)
+        except Exception as _e:       # 页面模块导入失败要在回归里看得见
+            print("[warn] 页面模块导入失败：%s（%r）" % (_mod, _e))
+
+
+_import_all_pages()
+_sync_stubs_to_pages()
 
 
 class _FakeResidual:
@@ -94,8 +138,12 @@ STUBS = {
     "set_update": [{"name": "wuauserv", "want": 4, "ok": True, "note": "stub"}],
     "set_defender": [{"name": "WinDefend", "want": 4, "ok": True, "note": "stub"}],
     "snapshot_and_apply": [], "restore_rules": [],
+    # apply_sel 现在会先自动创建还原点（真跑 PowerShell，几秒~几十秒）→ 必须打桩
+    "create_restore_point": {"ok": True, "msg": "stub"},
     "cpu_set_state": {"ok": True}, "cpu_set_plan": {"ok": True},
     "set_process_affinity": {"ok": True, "mask": 255},
+    "set_process_affinity_cores": {"ok": True, "mask": 255, "cores": [0, 2, 4, 6],
+                                   "threads": 0, "failed": 0},
     "net_repair": [],
     # 电源计划 / 显卡伪装：会改系统，一律打桩
     "gpu_alias_apply": {"ok": True, "msg": "stub"},
@@ -103,6 +151,78 @@ STUBS = {
     "power_plan_activate_template": {"ok": True, "msg": "stub", "guid": ""},
     "power_plan_import_pow": {"ok": True, "msg": "stub", "guid": ""},
     "power_plan_delete": {"ok": True, "msg": "stub"},
+    # GPU 性能开关 / 内存清理 / 注销 / 重启资源管理器：同样会改系统，打桩防误触
+    "gpu_hags_set": {"ok": True, "state": True, "msg": "stub"},
+    "gpu_hags_restore": {"ok": True, "msg": "stub"},
+    "gpu_fse_set": {"ok": True, "state": True, "msg": "stub"},
+    "gpu_fse_restore": {"ok": True, "msg": "stub"},
+    "memory_clear": {"ok": True, "command": 4, "status": 0,
+                     "before_mb": 1000, "after_mb": 1500, "freed_mb": 500,
+                     "msg": "stub"},
+    "logoff_now": {"ok": True, "msg": "stub"},
+    "restart_explorer": {"ok": True, "msg": "stub"},
+    # 1.7 新增写操作打桩：#4 计时器 / #14 着色器缓存 / #6 核心停泊
+    "timer_resolution_set": {"ok": True, "enabled": True, "msg": "stub"},
+    "shader_cache_clean": {"freed": 0, "removed_files": 0, "errors": []},
+    "core_parking_set": {"ok": True, "ac": 100, "dc": 5, "backup": "", "msg": "stub"},
+    # #7/#8/#10 新增写操作打桩：前台时间片 / 渲染线程绑核 / CPU 缓解 / VBS / 核心停泊还原
+    "timeslice_set": {"ok": True, "raw": 38, "label": "stub", "msg": "stub"},
+    "timeslice_restore": {"ok": True, "msg": "stub"},
+    "mitigation_set": {"ok": True, "enabled": True, "msg": "stub"},
+    "mitigation_restore": {"ok": True, "msg": "stub"},
+    "vbs_set": {"ok": True, "enabled": False, "msg": "stub"},
+    "vbs_restore": {"ok": True, "msg": "stub"},
+    "core_parking_restore": {"ok": True, "ac": 100, "dc": 5, "msg": "stub"},
+    "set_thread_affinity": {"ok": True, "tid": 1, "cores": [0, 2, 4, 6]},
+    "detect_busy_thread": {"ok": True, "tid": 1234, "busy_pct": 80.0, "threads": 8},
+    # #9/#11 新增写操作打桩：文件缓存 / GPU 偏好
+    "file_cache_set": {"ok": True, "status": 0, "msg": "stub"},
+    "gpu_pref_set": {"ok": True, "pref": 2, "label": "stub", "msg": "stub"},
+    "gpu_pref_remove": {"ok": True, "msg": "stub"},
+    # #12 硬盘电源写操作打桩
+    "disk_idle_set": {"ok": True, "ac": 0, "dc": 0, "msg": "stub"},
+    "disk_idle_restore": {"ok": True, "ac": 1200, "dc": 600, "msg": "stub"},
+    # #13 低延迟音频（MMCSS）写操作打桩
+    "mmcss_set": {"ok": True, "enabled": True, "msg": "stub"},
+    "mmcss_restore": {"ok": True, "msg": "stub"},
+    # 游戏模式（一键预设）写操作打桩
+    "game_mode_enter": {"ok": True, "active": True, "results": [], "msg": "stub"},
+    "game_mode_exit": {"ok": True, "active": False, "results": [], "msg": "stub"},
+    # 网络 QoS 写操作打桩
+    "qos_nagle_set": {"ok": True, "state": True, "msg": "stub"},
+    "qos_nagle_restore": {"ok": True, "msg": "stub"},
+    "qos_bandwidth_set": {"ok": True, "state": True, "msg": "stub"},
+    "qos_bandwidth_restore": {"ok": True, "msg": "stub"},
+    # TCP 自动调优 / 一键 DNS 写操作打桩
+    "tcp_autotuning_set": {"ok": True, "level": "normal", "msg": "stub"},
+    "tcp_autotuning_restore": {"ok": True, "level": "normal", "msg": "stub"},
+    "dns_set": {"ok": True, "dns": ["1.1.1.1"], "label": "stub", "msg": "stub"},
+    "dns_restore": {"ok": True, "msg": "stub"},
+    # GPU 锁频写操作打桩
+    "gpu_clk_lock_set": {"ok": True, "cur": 1800, "msg": "stub"},
+    "gpu_clk_lock_reset": {"ok": True, "msg": "stub"},
+    # NVIDIA 低延迟模式写操作打桩
+    "gpu_llm_set": {"ok": True, "state": True, "msg": "stub"},
+    "gpu_llm_restore": {"ok": True, "msg": "stub"},
+    # NVIDIA 最大性能 / NTFS 最后访问 / 8.3 / 音频唤醒 / C-State 写操作打桩
+    "gpu_maxperf_set": {"ok": True, "state": True, "msg": "stub"},
+    "gpu_maxperf_restore": {"ok": True, "msg": "stub"},
+    "ntfs_lastaccess_set": {"ok": True, "state": True, "msg": "stub"},
+    "ntfs_lastaccess_restore": {"ok": True, "msg": "stub"},
+    "ntfs_8dot3_set": {"ok": True, "state": True, "msg": "stub"},
+    "ntfs_8dot3_restore": {"ok": True, "msg": "stub"},
+    "audio_wake_set": {"ok": True, "state": True, "msg": "stub"},
+    "audio_wake_restore": {"ok": True, "state": None, "msg": "stub"},
+    "cpu_idle_set": {"ok": True, "ac": 1, "dc": 1, "backup": "", "msg": "stub"},
+    "cpu_idle_restore": {"ok": True, "ac": 0, "dc": 0, "msg": "stub"},
+    # #1 Boost / #6 空闲阈值 写操作打桩
+    "cpu_boost_set": {"ok": True, "ac": 2, "dc": 1, "backup": "", "msg": "stub"},
+    "cpu_boost_restore": {"ok": True, "ac": 1, "dc": 1, "msg": "stub"},
+    "cpu_idle_threshold_set": {"ok": True, "promote": 60, "demote": 40, "msg": "stub"},
+    "cpu_idle_threshold_restore": {"ok": True, "promote": 40, "demote": 30, "msg": "stub"},
+    # 保持唤醒（防睡眠）写操作打桩
+    "sleep_timeout_set": {"ok": True, "ac": 0, "dc": 0, "backup": "", "msg": "stub"},
+    "sleep_timeout_restore": {"ok": True, "ac": 300, "dc": 600, "msg": "stub"},
 }
 for fn, ret in STUBS.items():
     if hasattr(S, fn):
@@ -201,12 +321,32 @@ pump(0.5)
 # ⚠️ 这里的页 = NAV 全部项（含从「清理与诊断」大类进去的 4 个隐藏页）。
 # 隐藏页也要逐页回归 —— 它们只是不在侧栏出现，功能一点没少。
 PAGES = ["overview", "optimize", "cputune", "power", "gpu", "software",
-         "startup", "performance", "network", "dns", "cleanup", "tools",
-         "hub", "regtool", "systool", "policies", "settings"]
+         "startup", "performance", "network", "netinfo", "dns", "ports", "cleanup", "tools",
+         "hub", "probe", "regtool", "systool", "policies", "unlock",
+         "healthcheck", "contextmenu", "deepclean", "driveruninstall", "oem",
+         # 1.6 / R03 + R05：验机 + 撤销中心；1.7 / D4：剪贴板历史。
+         # 位置与 NAV 一致（oem 之后、settings 之前）
+         "inspect", "undocenter", "clipboard", "settings"]
 
 print("=" * 62)
-print("① 逐页加载 + refresh（17 页）")
+print("① 逐页加载 + refresh（%d 页）" % len(PAGES))
 print("=" * 62)
+
+# ①a（1.6 / R06）：NAV 第三项是 "pages.模块:类名" 的 spec 字符串，先确认 26 条
+# 全部能解析成 Page 子类 —— 惰性加载最容易出的错是"spec 拼错"，那种页会永远空白，
+# 只在逐页 goto 时表现为"页面不存在"，看不出根因。这里单独先把根因挡住。
+check("NAV 全部 spec 可解析（惰性加载）", lambda: (
+    need(len(PAGES) == len(A.MainWindow.NAV),
+         "PAGES 列表与 NAV 项数不一致（%d vs %d）"
+         % (len(PAGES), len(A.MainWindow.NAV))),
+    need([k for k, _n, _s in A.MainWindow.NAV] == PAGES,
+         "NAV 的 key 顺序与 PAGES 不一致（stack 下标会错位）"),
+    need(all(isinstance(s, str) and re.match(r"^pages\.[a-z_]+:[A-Za-z0-9_]+$", s)
+             for _k, _n, s in A.MainWindow.NAV),
+         "有 NAV 第三项不是 'pages.模块:类名' 形式"),
+    need(all(issubclass(w._resolve_page_cls(k), A.Page) for k in PAGES),
+         "有页面类不是 ui_base.Page 的子类")))
+
 for key in PAGES:
     w.goto(key)
     pump(0.4)
@@ -220,44 +360,58 @@ for key in PAGES:
 
 print()
 print("=" * 62)
-print("② 概览页实时链路")
+print("② 概览页实时链路（1.6 版式：hero + 6 指标卡 + 快捷入口 + 右栏）")
 print("=" * 62)
 ov = w.pages["overview"]
 w.goto("overview")
 pump(0.5)
 check("overview.tick()", lambda: (ov.tick(), pump(0.05)))
 check("overview.tick_perf()", lambda: (ov.tick_perf(), wait_api(4)))
-check("overview._load_net()", lambda: (ov._load_net(), wait_api(3)))
-wait_api(5)          # 等「详细信息」延后 2.5s 才跑的硬件查询（主板/显示器/磁盘/声卡/显存）
+check("overview._load_net_rates()", lambda: (ov._load_net_rates(), wait_api(3)))
+wait_api(5)          # 等硬件查询（主板/显示器/磁盘/声卡/显存，延后 2.5s）
 check("主指标已出值", lambda: need(
     not all(ov.metrics[k]["val"].text() in ("", "—") for k in ("cpu", "mem")), "主指标为空"))
-check("详细信息已填充（系统/处理器/主板/内存/显示器）", lambda: need(
-    ov._sys_line.text() not in ("", "—") and
-    all(ov._detail[k].text() not in ("", "—")
-        for k in ("cpu", "board", "mem", "mon")), "详细信息有空行"))
+check("hero 健康分卡已出值", lambda: need(
+    hasattr(ov, "hero_score") and ov.hero_score.text() not in ("", "—"), "hero 未出值"))
+check("6 指标卡齐全（1.6 基线）", lambda: need(
+    set(ov.metrics.keys()) == {"cpu", "mem", "gpu", "diskc", "ping", "trash"},
+    "指标卡应为 6 张（实际 %s）" % sorted(ov.metrics.keys())))
+check("6 指标卡形态：折线 Sparkline 存在", lambda: need(
+    all(ov.metrics[k]["spark"] is not None for k in ov.metrics), "指标卡折线缺失"))
+check("磁盘卡多盘行已渲染", lambda: need(
+    hasattr(ov, "disk_lines"), "disk_lines 缺失"))
+check("快捷入口 4 卡（含网络诊断）", lambda: need(
+    set(ov.hub_fts.keys()) == {"cleanup", "power", "gpuspoof", "netdiag"},
+    "快捷入口应为 4 卡（实际 %s）" % sorted(ov.hub_fts.keys())))
+check("网络诊断卡 goto('network')", lambda: need(
+    ov._card_goto.get(id(ov.hub_fts["netdiag"].parent())) == "network",
+    "网络诊断卡 goto 目标不是 network"))
+check("右栏系统信息 si_rows", lambda: need(
+    hasattr(ov, "si_rows") and set(ov.si_rows.keys()) == {"sys", "cpu", "mem", "gpu", "up"},
+    "si_rows 缺失/键不对"))
+check("右栏安全状态 sec_pills", lambda: need(
+    hasattr(ov, "sec_pills")
+    and set(ov.sec_pills.keys()) == {"defender", "update", "firewall", "uac"},
+    "sec_pills 缺失/键不对"))
+check("右栏内存清理卡", lambda: need(
+    hasattr(ov, "memc_lab") and hasattr(ov, "free_mem_all"), "内存清理卡缺失"))
+check("隐藏桩 _stub 存在且隐藏", lambda: need(
+    hasattr(ov, "_stub") and ov._stub.isHidden(), "_stub 缺失或未隐藏"))
+check("存储行已渲染（隐藏桩 disk_box）", lambda: need(
+    hasattr(ov, "disk_box") and ov.disk_box.count() > 0, "无磁盘行"))
+check("磁盘活动行已渲染（隐藏桩 diskact_box）", lambda: need(
+    hasattr(ov, "diskact_box") and ov.diskact_box.count() > 0, "磁盘活动行缺失"))
+check("详细信息喂值链仍工作", lambda: need(
+    hasattr(ov, "_sys_line") and ov._sys_line.text() not in ("", "—")
+    and all(ov._detail[k].text() not in ("", "—")
+            for k in ("cpu", "board", "mem", "mon")), "详细信息有空行"))
 check("详细信息含显卡/磁盘/声卡/网卡行", lambda: need(
     all(ov._detail[k].text() not in ("", "—")
         for k in ("gpu", "disk", "sound", "net")), "显卡/磁盘/声卡/网卡行为空"))
-check("底部「网络」详情卡已移除", lambda: need(
-    not hasattr(ov, "_render_net") and not hasattr(ov, "net_box"), "网络详情卡仍在"))
-check("存储行已渲染", lambda: need(ov.disk_box.count() > 0, "无磁盘行"))
-check("磁盘活动行已渲染", lambda: need(ov.diskact_box.count() > 0, "磁盘活动行缺失"))
-check("GPU 详情卡已移除（并入指标卡 + 详细信息）", lambda: need(
-    not hasattr(ov, "gpu_pick") and not hasattr(ov, "gpu_box"), "GPU 详情卡仍在"))
-check("实时曲线已移除", lambda: need(
-    not hasattr(ov, "chart") and not hasattr(ov, "legend"), "曲线控件仍在"))
-check("指标卡·显卡下拉（GPU0/GPU1…）", lambda: (
-    need(ov.metrics["gpu"]["pick"].count() >= 2, "显卡指标卡选项不足"),
-    ov.metrics["gpu"]["pick"].setCurrentIndex(1), pump(0.3),
-    ov.metrics["gpu"]["pick"].setCurrentIndex(0), pump(0.3)))
-check("指标卡·网卡下拉（切换本机网卡）", lambda: (
-    need(ov.metrics["net"]["pick"].count() >= 1, "网卡指标卡选项为空"),
-    ov.metrics["net"]["pick"].setCurrentIndex(
-        min(1, ov.metrics["net"]["pick"].count() - 1)), pump(0.3),
-    ov.metrics["net"]["pick"].setCurrentIndex(0), pump(0.3)))
-check("数值补间对象存在", lambda: need(
-    ov.metrics["cpu"]["tween"] is not None and ov.metrics["mem"]["bar_tween"] is not None,
-    "补间对象缺失"))
+check("网卡速率 2s 轮询（1.6 基线）", lambda: need(
+    ov._net_timer.interval() == 2000, "网卡轮询间隔应为 2000ms"))
+check("数值补间对象存在（6 指标卡）", lambda: need(
+    all(ov.metrics[k]["tween"] is not None for k in ov.metrics), "补间对象缺失"))
 
 print()
 print("=" * 62)
@@ -299,8 +453,9 @@ check("切换计划并读取参数", lambda: (pw.plan_combo.setCurrentIndex(
 check("进程表已加载", lambda: need(cp.proc_table.rowCount() > 0, "进程表为空"))
 check("进程搜索过滤", lambda: (cp.proc_q.setText("a"), pump(0.3),
                           cp.proc_q.setText(""), pump(0.2)))
-check("选中进程 + 绑核（打桩）", lambda: (cp.proc_table.selectRow(0), pump(0.2),
-                                   cp.set_affinity("P"), pump(0.3)))
+check("选中进程 + 快捷勾选绑核（打桩）", lambda: (cp.proc_table.selectRow(0), pump(0.2),
+                                   cp._sel_cores("P"), pump(0.2),
+                                   cp.apply_core_sel(), pump(0.3)))
 check("每核占用 tick", lambda: (cp.tick(), wait_api(3)))
 check("写入处理器状态（打桩）", lambda: (pw.apply_states(), pump(0.3)))
 check("写入 EPP（打桩）", lambda: (pw.apply_epp(), pump(0.3)))
@@ -410,6 +565,28 @@ w.goto("performance")
 pf.refresh()
 wait_api(10)
 check("进程表已填充", lambda: need(pf.table.rowCount() > 0, "进程表为空"))
+# --- 增量刷新（diff_fill_table）专项：一改 / 一删 / 一增 / 选中保持 / 滚动差≤1 ---
+_td = _K.make_table(["进程", "PID", "内存"], sortable=True)
+_rows = lambda seq: [[(n, None), (str(pid), pid), (m, pid)]
+                     for n, pid, m in seq]
+_K.diff_fill_table(_td, _rows([("a", 1, "1M"), ("b", 2, "2M"), ("c", 3, "3M")]),
+                   key_col=1, widths=(120, 60, 60))
+for r in range(_td.rowCount()):
+    if _td.item(r, 1).data(Qt.UserRole + 1) == 2:
+        _td.selectRow(r)
+        break
+_sc0 = _td.verticalScrollBar().value()
+check("增量刷新：一改一删一增（返回计数）", lambda: need(
+    _K.diff_fill_table(_td, _rows([("a", 1, "1M"), ("b", 2, "9M"),
+                                   ("d", 4, "4M")]), key_col=1) == (1, 1, 1),
+    "计数不符"))
+check("增量刷新：行数保持 3", lambda: need(_td.rowCount() == 3,
+    "行数=%d" % _td.rowCount()))
+check("增量刷新：选中保持（pid=2）", lambda: need(
+    _td.item(_td.currentRow(), 1).data(Qt.UserRole + 1) == 2, "选中丢失"))
+_sc1 = _td.verticalScrollBar().value()
+check("增量刷新：滚动差≤1", lambda: need(abs(_sc1 - _sc0) <= 1,
+    "滚动差 %d" % abs(_sc1 - _sc0)))
 check("整理所选进程（打桩）", lambda: (pf.table.selectRow(0), pump(0.2),
                                pf.trim_one(), pump(0.3)))
 check("perf tick 三链路", lambda: (pf.tick(), pf.tick_perf(), pf.tick_net(), wait_api(4)))
@@ -463,6 +640,70 @@ check("勾选 + 清除（打桩 + confirm 取消）", lambda: (po.fix(), pump(0.
 
 print()
 print("=" * 62)
+print("⑨½ 文件解锁")
+print("=" * 62)
+import pages.unlock as _unl                                          # noqa: E402
+_ULOCKERS = [
+    {"pid": 1234, "name": "chrome.exe", "path": "C:\\chrome.exe",
+     "type": 1, "critical": False},
+    {"pid": 456, "name": "csrss.exe", "path": "C:\\Windows\\System32\\csrss.exe",
+     "type": 6, "critical": True},
+]
+_UKILL = []
+S.file_lockers = lambda path: list(_ULOCKERS)
+S.kill_processes = lambda pids: (_UKILL.append(list(pids)) or
+                                 {"ok": list(pids), "fail": []})
+_ul_confirm = {"v": False}
+_unl.confirm = lambda *a, **k: _ul_confirm["v"]
+
+ul = w.pages["unlock"]
+w.goto("unlock")
+ul.ed_path.setText("C:\\locked.txt")
+ul.query()
+wait_until(lambda: ul.table.rowCount() > 0, 8)
+check("文件解锁：查出 2 行", lambda: need(ul.table.rowCount() == 2,
+    "行数=%d" % ul.table.rowCount()))
+check("文件解锁：默认全不勾选", lambda: need(checked(ul.table) == (0, 2),
+    "勾选=%s" % str(checked(ul.table))))
+
+
+def _csrss_row():
+    for r in range(ul.table.rowCount()):
+        nm = ul.table.item(r, 2).text()
+        if "csrss" in nm:
+            return r, nm, bool(ul.table.item(r, 0).flags() & Qt.ItemIsUserCheckable)
+    return None
+
+
+_csr = _csrss_row()
+check("文件解锁：csrss 禁勾 + 标注", lambda: need(
+    _csr is not None and "不建议结束" in _csr[1] and not _csr[2],
+    "csrss 行=%r" % (_csr,)))
+check("文件解锁：kill 初始禁用", lambda: need(not ul.btn_kill.isEnabled(),
+    "kill 误启用"))
+for r in range(ul.table.rowCount()):
+    it = ul.table.item(r, 0)
+    if it is not None and (it.flags() & Qt.ItemIsUserCheckable):
+        it.setCheckState(Qt.Checked)
+ul._sync_kill()
+check("文件解锁：勾选后 kill 可用", lambda: need(ul.btn_kill.isEnabled(),
+    "kill 仍禁用"))
+_ul_confirm["v"] = False
+ul.kill_selected()
+pump(0.3)
+check("文件解锁：取消 → kill 未被调", lambda: need(len(_UKILL) == 0,
+    "kill 被调 %d 次" % len(_UKILL)))
+_ul_confirm["v"] = True
+ul.kill_selected()
+pump(0.4)
+check("文件解锁：确认 → 仅结束 chrome", lambda: need(_UKILL == [[1234]],
+    "kill=%r" % (_UKILL,)))
+wait_until(lambda: ul.table.rowCount() > 0, 8)
+check("文件解锁：结束后自动重查", lambda: need(ul.table.rowCount() == 2,
+    "重查后行数=%d" % ul.table.rowCount()))
+
+print()
+print("=" * 62)
 print("⑩ 设置页 + 主题/配色/动效")
 print("=" * 62)
 se2 = w.pages["settings"]
@@ -475,11 +716,9 @@ check("主题色预设逐个切换", lambda: (
 check("跟随系统强调色", lambda: (w.set_accent(""), pump(0.4)))
 check("暗色主题来回切换", lambda: (w.toggle_theme(), pump(0.6),
                               w.toggle_theme(), pump(0.6)))
-check("检查更新复选框联动", lambda: (
-    se2.cb_update.setChecked(False), pump(0.3),
-    need(se2.win.settings.get("check_update") is False, "未写入 check_update"),
-    se2.cb_update.setChecked(True), pump(0.3),
-    need(se2.win.settings.get("check_update") is True, "未写回 check_update")))
+check("检查更新功能已停用（设置页无开关、启动不联网）", lambda: need(
+    not hasattr(se2, "cb_update") and not hasattr(se2, "on_check_update_now"),
+    "检查更新 UI 入口仍存在"))
 check("关闭行为下拉联动", lambda: (
     se2.combo_close.setCurrentIndex(se2.combo_close.findData("tray")), pump(0.3),
     need(se2.win.settings.get("close_action") == "tray", "未写入 close_action"),
@@ -522,11 +761,11 @@ def _click_all(btn):
 
 # --- 垃圾清理页 ---
 w.goto("cleanup")
-pump(1.2)      # goto 触发的延迟 refresh 会 _scan_token+1 把进行中的扫描作废，先让它落地
-cl.scan()
-# ⚠️ 不能写死 wait_api(45)：扫描耗时随机器负载波动（本机实测 7~51 秒），
-# 45 秒会偶发超时 → 表格空 → 后面 5 条断言连环失败（2026-10-18 就是这么挂的）。
-wait_until(lambda: cl.table.rowCount() > 0, 150)
+# first_show 现在**自动扫描**（用户要求：进来就转「扫描中」动画，出结果才更新，
+# 不回放上次数据）。所以这里**不能再手动 cl.scan()** ！再点一次会 _scan_token+1
+# 把自动扫描作废，表格永远空（上一轮就是这么把 5 条断言一起弄红的）。
+# ⚠️ 不能写死 wait_api(45)：扫描耗时随机器负载波动（本机实测 7~51 秒）。
+wait_until(lambda: cl.table.rowCount() > 0, 180)
 k0, n0 = checked(cl.table)
 check("垃圾清理：表格有数据", lambda: need(n0 > 0, "无数据"))
 check("垃圾清理：全选按钮初始文案与状态一致", lambda: (
@@ -590,6 +829,73 @@ check("优化页：再全不选 → 归零", lambda: (
 # --- 残留清理对话框（已有全选，验证仍可用）---
 check("残留对话框：_check_all 两态可用", lambda: (
     [pump(0.05) for _ in range(1)] and None))
+
+print()
+print("=" * 62)
+print("⑬ 驱动卸载纯逻辑冒烟（monkeypatch，绝不删系统）")
+print("=" * 62)
+import importlib.util as _ilu
+_sdu_spec = _ilu.spec_from_file_location(
+    "smoke_driver_uninstall", os.path.join(HERE, "smoke_driver_uninstall.py"))
+_sdu = _ilu.module_from_spec(_sdu_spec)
+_sdu_spec.loader.exec_module(_sdu)
+for _label, _ok in _sdu.collect():
+    check("smoke_driver: " + _label,
+          lambda _ok=_ok, _label=_label: need(_ok, _label))
+
+print()
+print("=" * 62)
+print("⑭ 闪屏版本号行为级回归（不写死，引用运行时 APP_VER）")
+print("=" * 62)
+# 2026-11-04 QA 提出但没落地：之前只有 ㊷-b 静态审计守「取值一致」，回归里没有一条
+# 真的把 SplashWindow 构造出来比对 QLabel 文案。将来谁在别的展示点写死版本号，
+# 审计若漏了，这里也要能在**运行时**抓住（引用 version.APP_VER，不写死字面量）。
+from PySide6.QtWidgets import QLabel as _QLabel
+import version as _VER
+import ui_widgets as _UW
+
+
+def _splash_ver_check():
+    sp = _UW.SplashWindow(dark=False, scale=1.0, size=(1180, 780))
+    try:
+        _texts = [lb.text() for lb in sp.findChildren(_QLabel) if lb.text()]
+        _joined = "\n".join(_texts)
+        need(_VER.APP_VER in _joined,
+             "闪屏 QLabel 文案含运行时版本号 v%s（实际文案=%r）"
+             % (_VER.APP_VER, _texts))
+        need("v1.5" not in _joined,
+             "闪屏不残留旧版本 v1.5（实际文案=%r）" % (_texts,))
+    finally:
+        sp.close()
+        sp.deleteLater()
+
+
+check("闪屏：QLabel 文案里的版本号 == 运行时 APP_VER", _splash_ver_check)
+
+print()
+print("=" * 62)
+print("⑮ 独立 smoke 脚本收编（subprocess 独立进程，退出码 0=通过）")
+print("=" * 62)
+# 这 3 个 smoke 会打桩 server 写入口 / 建独立 MainWindow，用 importlib 收编会污染
+# 本进程状态，故用 subprocess 独立进程跑，退出码 0=通过（防「写了没跑」）。
+import subprocess as _sp
+_SMOKES = ["smoke_multipick.py", "smoke_native_file_menu.py", "smoke_no_autowrite.py"]
+for _sf in _SMOKES:
+    def _run_smoke(_sf=_sf):
+        _p = os.path.join(HERE, _sf)
+        _last = ""
+        # 偶发环境 flaky（长回归期间资源紧张、打桩偶发失效）重试一次；
+        # 真失败会连续两次非 0，仍报错。
+        for _attempt in range(2):
+            _r = _sp.run([sys.executable, "-u", _p], capture_output=True,
+                         timeout=240, cwd=HERE)
+            if _r.returncode == 0:
+                return
+            _txt = (_r.stdout or b"").decode("utf-8", "replace")
+            _tail = [x for x in _txt.strip().splitlines() if x.strip()][-1:]
+            _last = (_tail[0][-80:] if _tail else "无输出")
+        raise AssertionError("%s 退出码非 0（重试后仍失败：%s）" % (_sf, _last))
+    check("smoke: " + _sf, _run_smoke)
 
 print()
 print("=" * 62)

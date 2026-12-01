@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from PySide6.QtWidgets import QApplication, QMenu, QLineEdit    # noqa: E402
 import app as A                                                  # noqa: E402
 import server as S                                               # noqa: E402
+import ui_base as UB                                             # noqa: E402
 
 A.settings_save = lambda *a, **k: None
 qapp = QApplication.instance() or QApplication(sys.argv)
@@ -44,9 +45,9 @@ w = A.MainWindow(admin_mode=True, dark=False, sysinfo=None)
 # ---- 打桩：所有会真的动系统 / 弹窗的出口 ----
 seen = {"verb": [], "ps": [], "popen": [], "info": [], "warn": [], "ask": None}
 _orig = {"_shell_exec": A._shell_exec, "ps": S.ps, "popen": A.subprocess.Popen,
-         "info": A.info, "warn": A.warn, "confirm": A.confirm,
-         "getText": A.QInputDialog.getText, "known": S.known_folder}
-A._shell_exec = lambda verb, path: (seen["verb"].append((verb, path)), True)[1]
+         "info": UB.info, "warn": UB.warn, "confirm": UB.confirm,
+         "getText": UB.QInputDialog.getText, "known": S.known_folder}
+UB._shell_exec = lambda verb, path: (seen["verb"].append((verb, path)), True)[1]
 def fake_ps(script, timeout=45):
     """模拟 PowerShell：把脚本里 CreateShortcut(...) 指到的 .lnk 真建出来。
 
@@ -64,29 +65,29 @@ def fake_ps(script, timeout=45):
 
 
 S.ps = fake_ps
-A.subprocess.Popen = lambda cmd, *a, **k: seen["popen"].append((cmd, k))
-A.info = lambda parent, a, b=None, **k: seen["info"].append((a, b))
-A.warn = lambda parent, a, b=None, **k: seen["warn"].append((a, b))
-A.confirm = lambda parent, t, x, danger=False: True
+UB.subprocess.Popen = lambda cmd, *a, **k: seen["popen"].append((cmd, k))
+UB.info = lambda parent, a, b=None, **k: seen["info"].append((a, b))
+UB.warn = lambda parent, a, b=None, **k: seen["warn"].append((a, b))
+UB.confirm = lambda parent, t, x, danger=False: True
 S.known_folder = lambda name: tmp          # 绝不碰用户真的桌面
 
 try:
     print("[1] shell_verb 用的谓词要对（copy/cut/delete/properties）")
     for verb in ("copy", "cut", "delete", "properties"):
         seen["verb"].clear()
-        ok = A.shell_verb(f1, verb)
+        ok = UB.shell_verb(f1, verb)
         chk(ok and seen["verb"] == [(verb, f1)],
             "%s → 下发 (%s, 路径)" % (verb, verb))
     seen["verb"].clear()
-    bad = A.shell_verb(os.path.join(tmp, "不存在.txt"), "delete")
+    bad = UB.shell_verb(os.path.join(tmp, "不存在.txt"), "delete")
     chk(bad is False and not seen["verb"],
         "路径不存在时**直接返回 False，不下发谓词**（不能把「删了个不存在的」当成功）")
 
     print()
     print("[2] 打开终端：不用 CREATE_NO_WINDOW（否则等于什么都没发生）")
     seen["popen"].clear()
-    A.open_terminal(d1, "cmd")
-    A.open_terminal(d1, "ps")
+    UB.open_terminal(d1, "cmd")
+    UB.open_terminal(d1, "ps")
     cmds = [c for c, _kw in seen["popen"]]
     flags = [kw.get("creationflags", 0) for _c, kw in seen["popen"]]
     print("      下发：", cmds)
@@ -99,44 +100,44 @@ try:
         "**没有传 CREATE_NO_WINDOW**（传了会起一个不可见的终端）")
     # 传文件时应该用它的父目录
     seen["popen"].clear()
-    A.open_terminal(f1, "cmd")
+    UB.open_terminal(f1, "cmd")
     chk(seen["popen"][0][0][-1] == tmp, "给的是文件时，在它的父目录打开")
 
     print()
     print("[3] 重命名：同名已存在 / 非法字符 / 未改动 都要挡下来")
     def ask_text(value):
-        A.QInputDialog.getText = lambda *a, **k: (value, True)
+        UB.QInputDialog.getText = lambda *a, **k: (value, True)
     ask_text("新名字.txt")
     seen["warn"].clear()
-    A.rename_path(w, f1)
+    UB.rename_path(w, f1)
     new_f1 = os.path.join(tmp, "新名字.txt")
     chk(os.path.exists(new_f1) and not os.path.exists(f1), "正常改名成功")
     chk(seen["info"], "改完有提示：%r" % (seen["info"][-1],))
     ask_text("已存在.txt")
     seen["warn"].clear()
-    A.rename_path(w, new_f1)
+    UB.rename_path(w, new_f1)
     chk(os.path.exists(new_f1), "**目标已存在 → 不改**")
     chk("同名已存在" in (seen["warn"][-1][0] or ""),
         "并说明为什么：%r" % (seen["warn"][-1][0],))
     ask_text("非法/名字.txt")
     seen["warn"].clear()
-    A.rename_path(w, new_f1)
+    UB.rename_path(w, new_f1)
     chk(os.path.exists(new_f1) and "非法字符" in (seen["warn"][-1][0] or ""),
         "非法字符被拒：%r" % (seen["warn"][-1][0],))
     ask_text("新名字.txt")          # 和当前同名
     seen["warn"].clear()
-    A.rename_path(w, new_f1)
+    UB.rename_path(w, new_f1)
     chk(os.path.exists(new_f1) and not seen["warn"], "名字没变 → 安静地什么都不做")
     ask_text("随便什么")
-    A.QInputDialog.getText = lambda *a, **k: ("随便什么", False)   # 点取消
+    UB.QInputDialog.getText = lambda *a, **k: ("随便什么", False)   # 点取消
     seen["warn"].clear()
-    A.rename_path(w, new_f1)
+    UB.rename_path(w, new_f1)
     chk(os.path.exists(new_f1) and not seen["warn"], "弹窗点「取消」→ 不动")
 
     print()
     print("[4] 创建快捷方式：目标不该已存在，脚本要指向桌面")
     seen["ps"].clear()
-    ok, note = A.create_shortcut_on_desktop(d1)
+    ok, note = UB.create_shortcut_on_desktop(d1)
     chk(ok and seen["ps"], "成功创建（打桩）")
     script = seen["ps"][0] if seen["ps"] else ""
     chk("WScript.Shell" in script and "CreateShortcut" in script,
@@ -145,31 +146,31 @@ try:
     lnk = os.path.join(tmp, os.path.basename(d1) + " - 快捷方式.lnk")
     open(lnk, "w").close()          # 造一个「已存在」
     seen["ps"].clear()
-    ok2, note2 = A.create_shortcut_on_desktop(d1)
+    ok2, note2 = UB.create_shortcut_on_desktop(d1)
     chk(ok2 is False and "已有同名" in note2 and not seen["ps"],
         "同名快捷方式已存在 → 不改写、如实说：%r" % note2)
-    ok3, note3 = A.create_shortcut_on_desktop(os.path.join(tmp, "没这东西"))
+    ok3, note3 = UB.create_shortcut_on_desktop(os.path.join(tmp, "没这东西"))
     chk(ok3 is False and not seen["ps"], "路径不存在 → 不调 PowerShell")
 
     print()
     print("[5] 删除：先自己的确认框，再交给系统的回收站流程")
     seen["verb"].clear()
-    A.confirm = lambda *a, **k: False
-    A._delete_ui(w, f2, "已存在.txt", False)
+    UB.confirm = lambda *a, **k: False
+    UB._delete_ui(w, f2, "已存在.txt", False)
     chk(not seen["verb"], "确认框点「取消」→ **不下发删除**")
-    A.confirm = lambda *a, **k: True
-    A._delete_ui(w, f2, "已存在.txt", False)
+    UB.confirm = lambda *a, **k: True
+    UB._delete_ui(w, f2, "已存在.txt", False)
     chk(seen["verb"] == [("delete", f2)],
         "确认后才调 delete 谓词（系统随后还会自己再确认一次）")
 
     print()
     print("[6] 复制 / 剪切失败要喊出来（系统谓词失败时没有返回值）")
-    A._shell_exec = lambda verb, path: False
+    UB._shell_exec = lambda verb, path: False
     seen["warn"].clear()
-    A._shell_guard(w, A.shell_verb(f2, "copy"), "复制")
+    UB._shell_guard(w, UB.shell_verb(f2, "copy"), "复制")
     chk(seen["warn"] and "复制" in seen["warn"][-1][0],
         "失败会提示：%r" % (seen["warn"][-1][0],))
-    A._shell_exec = lambda verb, path: (seen["verb"].append((verb, path)), True)[1]
+    UB._shell_exec = lambda verb, path: (seen["verb"].append((verb, path)), True)[1]
 
     print()
     print("[7] 菜单项集合：全是原生能力，且按对象类型置灰")
@@ -192,11 +193,11 @@ try:
         "两类菜单都不含第三方字样")
 
 finally:
-    A._shell_exec = _orig["_shell_exec"]
+    UB._shell_exec = _orig["_shell_exec"]
     S.ps = _orig["ps"]
-    A.subprocess.Popen = _orig["popen"]
-    A.info, A.warn, A.confirm = _orig["info"], _orig["warn"], _orig["confirm"]
-    A.QInputDialog.getText = _orig["getText"]
+    UB.subprocess.Popen = _orig["popen"]
+    UB.info, UB.warn, UB.confirm = _orig["info"], _orig["warn"], _orig["confirm"]
+    UB.QInputDialog.getText = _orig["getText"]
     S.known_folder = _orig["known"]
     shutil.rmtree(tmp, ignore_errors=True)
     w.hide()

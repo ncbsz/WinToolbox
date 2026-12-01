@@ -1,0 +1,400 @@
+# -*- coding: utf-8 -*-
+"""网络修复页面。
+"""
+
+import os
+import time
+import queue
+from PySide6.QtCore import Qt, QTimer, QThread, Signal
+from PySide6.QtGui import QBrush, QColor, QFontMetrics
+from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
+                               QLabel, QPushButton, QCheckBox, QComboBox,
+                               QSpinBox, QLineEdit, QTableWidget,
+                               QTableWidgetItem, QFrame, QScrollArea,
+                               QGridLayout, QMenu, QProgressBar, QSizePolicy)
+from ui_base import native_file_menu, open_power_control, set_startup, show_file_properties
+import theme as T
+import server as S
+from ui_base import (Page, Tasks, ScanCtl, warn, info, confirm, batch_run,
+                     copy_text, reveal_in_explorer, file_icon, safety_confirm,
+                     plain_name, attach_reveal, attach_row_menu)
+from ui_kit import (btn, card, notice, pill, make_table, fill_table, picked_key,
+                    diff_fill_table, fmt_bytes, fmt_pct, fmt_mbps, fmt_rate,
+                    fmt_linkspeed, fmt_uptime, fmt_temp, fmt_ghz, SortItem,
+                    _sort_num, select_all_button, is_dgpu, gpu_short)
+from ui_widgets import NumberTween, BarTween, Sparkline, HueBar, page_active, restyle, _cls, _set, _rich_text_lines, _rich_text_height, fit_label
+from pages.dialogs import BootDialog, BsodDialog, EventLogDialog
+import ui_icons as _UI
+from ui_kit import style_menu
+
+class NetworkPage(Page):
+    title = "网络修复"
+
+    REPAIRS = [("flushdns", "刷新 DNS 解析缓存", "最快最安全，先试这个"),
+               ("registerdns", "重新注册 DNS 记录", "DNS 解析异常"),
+               ("release", "释放 IP 地址", "配合重新获取使用"),
+               ("renew", "重新获取 IP 地址", "DHCP 拿不到地址"),
+               ("arpr", "清除 ARP 缓存", "局域网/ARP 冲突"),
+               ("route", "重置路由表", "路由表被写乱"),
+               ("winsock", "重置 Winsock 目录", "LSP 被劫持、浏览器打不开网页"),
+               ("tcpip", "重置 TCP/IP 协议栈", "疑难断网，需重启"),
+               ("ipv4", "重置 IPv4 协议栈", "TCP/IP 重置的补充"),
+               ("firewall", "重置防火墙规则", "规则冲突，慎用")]
+
+    def __init__(self, win):
+        super().__init__(win)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 18, 20, 18)
+        root.setSpacing(12)
+
+        f1, v1 = card("全面诊断")
+        h = QHBoxLayout(); h.addStretch(1)
+        self.score = pill("—", "")
+        h.addWidget(self.score)
+        h.addWidget(btn("开始诊断", "Primary", on_click=self.diagnose))
+        v1.addLayout(h)
+        self.d_table = make_table(["检查项", "结果", "详情"])
+        v1.addWidget(self.d_table)
+        root.addWidget(f1)
+
+        # ---- 链路质量：丢包 / 延迟 / 抖动分段测量 ----
+        # 和上面「全面诊断」的区别：那个回答「能不能上网」，这个回答
+        # 「卡是哪一段卡」—— 网关 vs 公网分开测，才能分清是路由器还是运营商。
+        f3, v3 = card("链路质量（丢包 / 抖动）")
+        h3 = QHBoxLayout(); h3.addStretch(1)
+        _qt = QLabel("连续发 12 个探测包，分别测「本机 → 路由器」和「本机 → 公网」")
+        _qt.setWordWrap(True)
+        h3.addWidget(_qt)
+        h3.addWidget(btn("开始测量", "Primary", on_click=self.quality))
+        v3.addLayout(h3)
+        self.q_table = make_table(["目标", "丢包", "延迟", "抖动", "评级"])
+        v3.addWidget(self.q_table)
+        self.q_res = notice("", "info")
+        self.q_res.setVisible(False)
+        v3.addWidget(self.q_res)
+        root.addWidget(f3)
+
+        # ---- 质量历史：后台每 10 分钟自动采样一次，抓「偶发卡顿」----
+        # 单次测量只能证明「此刻通不通」；间歇性掉包/抖动必须靠连续记录才看得见。
+        f4, v4 = card("质量历史（后台自动采样）")
+        h4 = QHBoxLayout()
+        self.q_sum = QLabel("")
+        self.q_sum.setObjectName("Muted")
+        self.q_sum.setWordWrap(True)
+        h4.addWidget(self.q_sum, 1)
+        h4.addWidget(btn("立即记录一次", on_click=self.sample_quality))
+        v4.addLayout(h4)
+        self.q_hist = make_table(["时间", "丢包", "延迟", "抖动", "评级"])
+        self.q_hist.set_empty_text("还没有采样记录 —— 后台每 10 分钟自动采一次，"
+                                  "也可以点上面「立即记录一次」")
+        v4.addWidget(self.q_hist)
+        root.addWidget(f4)
+        self.render_quality_hist()   # 首次就把历史画出来（读本地 JSON，很轻）
+        f2, v2 = card("一键修复")
+        v2.addWidget(notice("重置 Winsock / 协议栈 / 路由表属于强力修复，会改写系统网络配置，"
+                            "执行后需要重启。修复前建议先创建系统还原点。", "warn"))
+        self.boxes = {}
+        # 复选框文本长（"名称 —— 描述" 一条 454px），2 列并排就要 900+，
+        # 800×600 下横向溢出 158px。窄屏降成 1 列（最长那条 454 < 724 视口）。
+        grid = QGridLayout(); grid.setSpacing(8)
+        self._repair_grid = grid
+        self._repair_cbs = []
+        self._repair_cols = 2
+        for i, (key, name, desc) in enumerate(self.REPAIRS):
+            cb = QCheckBox("%s —— %s" % (name, desc))
+            cb.setChecked(i < 5)
+            self.boxes[key] = cb
+            self._repair_cbs.append(cb)
+            grid.addWidget(cb, i // 2, i % 2)
+        v2.addLayout(grid)
+        hb = QHBoxLayout(); hb.addStretch(1)
+        self.repair_btn = btn("执行所选修复", "Danger", on_click=self.repair)
+        self.repair_btn.setEnabled(self.win.admin_mode)
+        hb.addWidget(self.repair_btn)
+        v2.addLayout(hb)
+        root.addWidget(f2)
+
+        # ---- 网络 QoS 优化（Nagle + QoS 保留带宽） ----
+        f_qos, v_qos = card("网络 QoS 优化")
+        v_qos.addWidget(notice(
+            "禁用 Nagle 算法可降低小包延迟（网游更明显）；释放 QoS 保留带宽可把 "
+            "Windows 默认留给 QoS 的 20% 带宽也拿出来用。写前自动备份、可一键还原。",
+            "info"))
+        h_nagle = QHBoxLayout()
+        self.nagle_pill = pill("读取中…", "")
+        h_nagle.addWidget(self.nagle_pill)
+        h_nagle.addWidget(btn("禁用 Nagle", on_click=lambda: self._qos_nagle_set(True),
+                              tip="禁用 Nagle 算法，强制每个小包立即发送，降低游戏延迟（需重启网卡或重启生效）"))
+        h_nagle.addWidget(btn("恢复默认", on_click=lambda: self._qos_nagle_set(False),
+                              tip="恢复 Nagle 算法（默认，吞吐优先）"))
+        h_nagle.addWidget(btn("还原", on_click=self._qos_nagle_restore,
+                              tip="还原 Nagle 到修改前的值"))
+        h_nagle.addStretch(1)
+        v_qos.addLayout(h_nagle)
+        h_bw = QHBoxLayout()
+        self.bw_pill = pill("读取中…", "")
+        h_bw.addWidget(self.bw_pill)
+        h_bw.addWidget(btn("释放带宽", on_click=lambda: self._qos_bw_set(True),
+                           tip="把 Windows 默认留给 QoS 的 20% 带宽释放出来，全部给应用使用"))
+        h_bw.addWidget(btn("恢复默认", on_click=lambda: self._qos_bw_set(False),
+                           tip="恢复默认的 20% QoS 保留带宽"))
+        h_bw.addWidget(btn("还原", on_click=self._qos_bw_restore,
+                           tip="还原 QoS 带宽到修改前的值"))
+        h_bw.addStretch(1)
+        v_qos.addLayout(h_bw)
+        h_tcp = QHBoxLayout()
+        self.tcp_pill = pill("读取中…", "")
+        h_tcp.addWidget(self.tcp_pill)
+        h_tcp.addWidget(btn("禁用（低延迟）", on_click=lambda: self._tcp_set("disabled"),
+                            tip="禁用 TCP 自动调优，可能降低下载速度但减少延迟抖动"))
+        h_tcp.addWidget(btn("受限", on_click=lambda: self._tcp_set("restricted"),
+                            tip="受限自动调优（折中方案）"))
+        h_tcp.addWidget(btn("恢复默认", on_click=lambda: self._tcp_set("normal"),
+                            tip="恢复默认自动调优（吞吐优先）"))
+        h_tcp.addWidget(btn("还原", on_click=self._tcp_restore,
+                            tip="还原 TCP 自动调优到修改前的值"))
+        h_tcp.addStretch(1)
+        v_qos.addLayout(h_tcp)
+        root.addWidget(f_qos)
+        self._qos_load()
+
+        root.addStretch(1)
+
+    # ---------- 网络 QoS 优化 ----------
+    def _qos_load(self):
+        def got_nagle(r):
+            r = r or {}
+            self.nagle_pill.setText(r.get("label") or "未知")
+            self.nagle_pill.setObjectName("PillOk" if r.get("state") is True else "")
+            self.nagle_pill.style().unpolish(self.nagle_pill)
+            self.nagle_pill.style().polish(self.nagle_pill)
+        def got_bw(r):
+            r = r or {}
+            self.bw_pill.setText(r.get("label") or "未知")
+            self.bw_pill.setObjectName("PillOk" if r.get("state") is True else "")
+            self.bw_pill.style().unpolish(self.bw_pill)
+            self.bw_pill.style().polish(self.bw_pill)
+        def got_tcp(r):
+            r = r or {}
+            self.tcp_pill.setText(r.get("label") or "未知")
+            self.tcp_pill.setObjectName("PillOk" if r.get("level") == "disabled" else "")
+            self.tcp_pill.style().unpolish(self.tcp_pill)
+            self.tcp_pill.style().polish(self.tcp_pill)
+        Tasks.run(self, S.qos_nagle_get, got_nagle,
+                  on_fail=lambda m: self.nagle_pill.setText("读取失败"))
+        Tasks.run(self, S.qos_bandwidth_get, got_bw,
+                  on_fail=lambda m: self.bw_pill.setText("读取失败"))
+        Tasks.run(self, S.tcp_autotuning_get, got_tcp,
+                  on_fail=lambda m: self.tcp_pill.setText("读取失败"))
+
+    def _tcp_set(self, level):
+        self.win.busy("正在修改 TCP 自动调优…")
+        def done(r):
+            self.win.idle()
+            r = r or {}
+            if r.get("ok"):
+                info(self, r.get("msg") or "已设置")
+            else:
+                warn(self, r.get("msg") or "设置失败")
+            self._qos_load()
+        Tasks.run(self, lambda: S.tcp_autotuning_set(level), done,
+                  on_fail=lambda m: (self.win.idle(), warn(self, m))[1])
+
+    def _tcp_restore(self):
+        self.win.busy("正在还原 TCP 自动调优…")
+        def done(r):
+            self.win.idle()
+            r = r or {}
+            if r.get("ok"):
+                info(self, r.get("msg") or "已还原")
+            else:
+                warn(self, r.get("msg") or "还原失败")
+            self._qos_load()
+        Tasks.run(self, S.tcp_autotuning_restore, done,
+                  on_fail=lambda m: (self.win.idle(), warn(self, m))[1])
+
+    def _qos_nagle_set(self, on):
+        self.win.busy("正在修改 Nagle 设置…")
+        def done(r):
+            self.win.idle()
+            r = r or {}
+            if r.get("ok"):
+                info(self, "已%s Nagle 算法" % ("禁用" if on else "恢复默认"))
+            else:
+                warn(self, r.get("msg") or "修改失败")
+            self._qos_load()
+        Tasks.run(self, lambda: S.qos_nagle_set(on), done,
+                  on_fail=lambda m: (self.win.idle(), warn(self, m))[1])
+
+    def _qos_nagle_restore(self):
+        self.win.busy("正在还原 Nagle 设置…")
+        def done(r):
+            self.win.idle()
+            r = r or {}
+            if r.get("ok"):
+                info(self, "Nagle 已还原")
+            else:
+                warn(self, r.get("msg") or "还原失败")
+            self._qos_load()
+        Tasks.run(self, S.qos_nagle_restore, done,
+                  on_fail=lambda m: (self.win.idle(), warn(self, m))[1])
+
+    def _qos_bw_set(self, release):
+        self.win.busy("正在修改 QoS 带宽设置…")
+        def done(r):
+            self.win.idle()
+            r = r or {}
+            if r.get("ok"):
+                info(self, "已%s QoS 保留带宽" % ("释放" if release else "恢复默认"))
+            else:
+                warn(self, r.get("msg") or "修改失败")
+            self._qos_load()
+        Tasks.run(self, lambda: S.qos_bandwidth_set(release), done,
+                  on_fail=lambda m: (self.win.idle(), warn(self, m))[1])
+
+    def _qos_bw_restore(self):
+        self.win.busy("正在还原 QoS 带宽设置…")
+        def done(r):
+            self.win.idle()
+            r = r or {}
+            if r.get("ok"):
+                info(self, "QoS 带宽已还原")
+            else:
+                warn(self, r.get("msg") or "还原失败")
+            self._qos_load()
+        Tasks.run(self, S.qos_bandwidth_restore, done,
+                  on_fail=lambda m: (self.win.idle(), warn(self, m))[1])
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        _t = getattr(self, "_rep_rl_timer", None)
+        if _t is None:
+            _t = QTimer(self)
+            _t.setSingleShot(True)
+            _t.setInterval(120)          # 同上：防抖
+            _t.timeout.connect(self._relayout_repairs)
+            self._rep_rl_timer = _t
+        _t.start()
+
+    def _relayout_repairs(self):
+        """修复项复选框：宽屏 2 列，窄屏 1 列（避免长文本把页面撑宽）。"""
+        cbs = getattr(self, "_repair_cbs", None)
+        grid = getattr(self, "_repair_grid", None)
+        if not cbs or grid is None:
+            return
+        w = self.width()
+        if w <= 0:
+            return
+        _sc = getattr(self.win, "scale", 1.0) or 1.0
+        cols = 1 if w < int(1000 * _sc) else 2
+        if cols == getattr(self, "_repair_cols_now", 0):
+            return
+        self._repair_cols_now = cols
+        for i, cb in enumerate(cbs):
+            try:
+                grid.removeWidget(cb)
+                grid.addWidget(cb, i // cols, i % cols)
+            except (RuntimeError, AttributeError):
+                return
+        for cc in range(2):
+            grid.setColumnStretch(cc, 1 if cc < cols else 0)
+
+    def quality(self):
+        """链路质量测量：网关 vs 公网分段对比（后台跑，约 10 秒）。"""
+        self.win.busy("正在测量链路质量（约 10 秒）…")
+        Tasks.run(self, lambda: S.net_quality(count=12, timeout_ms=800),
+                  lambda r: (self.win.idle(), self._got_quality(r))[1],
+                  on_fail=lambda m: (self.win.idle(), warn(self, m))[1])
+
+    def _got_quality(self, r):
+        r = r or {}
+        rows = r.get("rows") or []
+        self.q_table.setSortingEnabled(False)
+        self.q_table.setRowCount(0)
+        for x in rows:
+            i = self.q_table.rowCount()
+            self.q_table.insertRow(i)
+            vals = [str(x.get("name") or "—"),
+                    "—" if x.get("loss") is None else "%.1f%%" % x["loss"],
+                    "—" if x.get("avg") is None else "%.1f ms" % x["avg"],
+                    "—" if x.get("jitter") is None else "%.1f ms" % x["jitter"],
+                    str(x.get("grade") or "—")]
+            for c, v in enumerate(vals):
+                it = QTableWidgetItem(v)
+                it.setFlags(it.flags() & ~Qt.ItemIsEditable)
+                self.q_table.setItem(i, c, it)
+        # 网关是「本地这一段」，平均 0.x ms 很常见 —— 照实显示，不四舍五入成 0
+        self.q_res.setText("<b>%s</b><br>%s" % (r.get("verdict") or "",
+                                                r.get("advice") or ""))
+        self.q_res.setVisible(True)
+
+    def sample_quality(self):
+        """立即采一次样入库（后台每 10 分钟也会自动采）。"""
+        self.win.busy("正在采样网络质量…")
+        Tasks.run(self, lambda: S.net_quality_sample(),
+                  lambda _r: (self.win.idle(), self.render_quality_hist())[1],
+                  on_fail=lambda m: (self.win.idle(), warn(self, m))[1])
+
+    def render_quality_hist(self):
+        """画质量历史：最近 12 条 + 24 小时聚合结论。"""
+        def _f(v, u, nd=1):
+            return "—" if v is None else ("%.*f%s" % (nd, v, u))
+        try:
+            sm = S.net_quality_summary()
+        except Exception as e:                       # 历史文件损坏也不该炸页面
+            self.q_sum.setText("读不到质量历史：%s" % (str(e)[:80] or "未知错误"))
+            return
+        self.q_sum.setText("共 %d 条 · 平均丢包 %s · 延迟 %s · 抖动 %s —— %s"
+                           % (sm["n"], _f(sm["avg_loss"], "%"),
+                              _f(sm["avg_ms"], " ms"), _f(sm["avg_jitter"], " ms"),
+                              sm["verdict"]))
+        t = self.q_hist
+        t.setSortingEnabled(False)
+        t.setRowCount(0)
+        for r in reversed(sm["tail"]):               # 新的在上
+            i = t.rowCount()
+            t.insertRow(i)
+            for c, v in enumerate([r.get("ts") or "", _f(r.get("loss"), "%"),
+                                   _f(r.get("avg"), " ms"),
+                                   _f(r.get("jitter"), " ms"),
+                                   r.get("grade") or "—"]):
+                it = QTableWidgetItem(str(v))
+                it.setFlags(it.flags() & ~Qt.ItemIsEditable)
+                t.setItem(i, c, it)
+
+    def diagnose(self):
+        self.win.busy("正在诊断网络（约 10~25 秒）…")
+        Tasks.run(self, S.net_diagnose, lambda r: (self.win.idle(), self._got_diag(r))[1],
+                  on_fail=lambda m: (self.win.idle(), warn(self, m))[1])
+
+    def _got_diag(self, r):
+        fill_table(self.d_table, [[s["name"], "正常" if s["ok"] else "异常", s["detail"]]
+                                  for s in r["steps"]])
+        self.d_table.setColumnWidth(0, 260)
+        self.d_table.setColumnWidth(1, 70)
+        p = self.score
+        p.setText("正常 %d/%d" % (r["score"], r["total"]))
+        p.setObjectName("PillOk" if r["score"] == r["total"] else
+                        "PillWarn" if r["score"] >= r["total"] - 2 else "PillErr")
+        p.style().unpolish(p); p.style().polish(p)
+
+    def repair(self):
+        if not self.win.admin_mode:
+            return self.win._warn_readonly()
+        steps = [k for k, cb in self.boxes.items() if cb.isChecked()]
+        if not steps:
+            return info(self, "没有选择任何修复项。")
+        if not confirm(self, "确认修复",
+                       "将执行 %d 项网络修复。\n\n部分操作会重置网络配置，需要重启电脑后生效。"
+                       % len(steps), danger=True):
+            return
+        self.win.busy("正在修复…")
+        Tasks.run(self, lambda: S.net_repair(steps), self._repaired,
+                  on_fail=lambda m: (self.win.idle(), warn(self, m))[1])
+
+    def _repaired(self, r):
+        self.win.idle()
+        fill_table(self.d_table, [[x["name"], "已完成" if x["ok"] else "失败", ""] for x in r])
+        self.d_table.setColumnWidth(0, 300)
+        info(self, "完成 %d / %d 项。\n\n若做了 Winsock / 协议栈 / 路由表重置，请重启电脑。"
+             % (len([x for x in r if x["ok"]]), len(r)))
