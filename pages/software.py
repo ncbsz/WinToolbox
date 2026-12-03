@@ -124,7 +124,7 @@ class SoftwarePage(Page):
         # ⚠️ 必须绑 `reload` 而不是 `refresh`：`refresh()` 走 `run_cached`，
         # 第二次点会**命中会话缓存直接回放旧数据** —— 按钮看着按了，列表纹丝不动。
         # `reload()` 先 `sess_invalidate()` 再读，才是真正的「重新读一遍系统」。
-        bar.addWidget(btn("刷新", on_click=self.reload))
+        bar.addWidget(btn("刷新", on_click=lambda: self.reload()))
         root.addLayout(bar)
 
         self.table = make_table(["程序名", "发布者", "版本", "大小", "安装日期", "架构"],

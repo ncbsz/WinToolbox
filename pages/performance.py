@@ -95,7 +95,7 @@ class PerfPage(Page):
         bmc = QHBoxLayout()
         bmc.setSpacing(10)
         for cmd, label in self._MEM_CLEAR_LABELS.items():
-            bb = btn(label, on_click=lambda c=cmd: self._mem_clear(c))
+            bb = btn(label, on_click=lambda _c=False, c=cmd: self._mem_clear(c))
             self.mem_clear_btns[cmd] = bb
             bmc.addWidget(bb)
         bmc.addStretch(1)

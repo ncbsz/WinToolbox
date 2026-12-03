@@ -404,7 +404,7 @@ class PowerPage(Page):
         self._wake_loaded = False
 
         # ---- 4. 导入 .pow 电源计划 ----
-        self.btn_pow_scan = btn("重新扫描", on_click=self.scan_pow)
+        self.btn_pow_scan = btn("重新扫描", on_click=lambda: self.scan_pow())
         f4, v4 = card("导入 .pow 电源计划", right=self.btn_pow_scan)
         _l4 = QLabel("自动扫描本机文件；导入由 Windows 完成，之后会回读计划列表验证是否真的成功。")
         _l4.setObjectName("Muted3"); _l4.setWordWrap(True)
@@ -535,7 +535,7 @@ class PowerPage(Page):
         self._sched_proc_timer.start()
 
         # ---- 5. 各计划参数对比 ----
-        self.btn_cmp = btn("读取各计划参数", on_click=self.load_plan_states)
+        self.btn_cmp = btn("读取各计划参数", on_click=lambda: self.load_plan_states())
         f5, v5 = card("各计划参数对比", right=self.btn_cmp)
         _l5 = QLabel("把每个计划保存的处理器参数并排列出来。读取要逐个计划问一次系统"
                      "（每个约 0.2 秒），点按钮才开始，不影响别的功能。")

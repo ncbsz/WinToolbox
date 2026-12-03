@@ -132,7 +132,7 @@ class DNSPage(Page):
         vs.addLayout(h_ad)
         h_pre = QHBoxLayout()
         for _key, _name, _d1, _d2 in S._DNS_PRESETS:
-            h_pre.addWidget(btn(_name, on_click=lambda k=_key: self._dns_set(k),
+            h_pre.addWidget(btn(_name, on_click=lambda _c=False, k=_key: self._dns_set(k),
                                 tip="切换到 %s（%s / %s）" % (_name, _d1, _d2)))
         h_pre.addWidget(btn("还原", on_click=self._dns_restore,
                             tip="还原到切换前的 DNS"))

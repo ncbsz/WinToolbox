@@ -207,9 +207,9 @@ class GpuPage(Page):
             lb.setWordWrap(True)
             row.addWidget(lb, 1)
             p = pill("读取中…", "")
-            b_toggle = btn("切换", on_click=lambda k=key: self._toggle_switch(k),
+            b_toggle = btn("切换", on_click=lambda _c=False, k=key: self._toggle_switch(k),
                            tip="切换「%s」开关" % cfg["name"])
-            b_restore = btn("还原", on_click=lambda k=key: self._restore_switch(k),
+            b_restore = btn("还原", on_click=lambda _c=False, k=key: self._restore_switch(k),
                             tip="还原「%s」到修改前的值" % cfg["name"])
             row.addWidget(p)
             row.addWidget(b_toggle)
@@ -474,7 +474,7 @@ class GpuPage(Page):
             nm = QLabel("%s  →  %s" % (e.get("exe"), e.get("label")))
             nm.setWordWrap(True)
             rl.addWidget(nm, 1)
-            rl.addWidget(btn("移除", on_click=lambda p=e.get("exe"):
+            rl.addWidget(btn("移除", on_click=lambda _c=False, p=e.get("exe"):
                              self._gpu_pref_remove(p)))
             box.addWidget(r)
 
