@@ -39,6 +39,16 @@ class PerfPage(Page):
     # 内存清理（NtSetSystemInformation）：命令枚举 → 按钮文案
     _MEM_CLEAR_LABELS = {2: "清空工作集", 3: "刷写修改列表",
                          4: "清理待机列表", 5: "清理低优先级待机列表"}
+    # 按钮上的文案（带使用提示）+ 悬浮说明。清空工作集会换出运行中进程的内存，
+    # 打游戏时点了必卡；清理待机列表只动系统文件缓存，不碰游戏进程。
+    # ⚠️ 文案不能太长：800×600 下 4 个按钮横排，太长会横向溢出（审计㊽守着）。
+    _MEM_CLEAR_BTNS = {
+        2: ("清空工作集!", "把运行中游戏/程序的内存换出到磁盘，"
+            "恢复前会卡顿几秒，慎用"),
+        3: ("刷写修改列表", "把脏页写回磁盘，可能有短暂 I/O 高峰"),
+        4: ("清理待机列表✓", "只清理系统文件缓存，不碰运行中的程序，推荐"),
+        5: ("清理低优先级待机列表✓", "最温和的一档，打游戏时清理也不会卡，推荐"),
+    }
 
     def __init__(self, win):
         super().__init__(win)
@@ -95,7 +105,9 @@ class PerfPage(Page):
         bmc = QHBoxLayout()
         bmc.setSpacing(10)
         for cmd, label in self._MEM_CLEAR_LABELS.items():
-            bb = btn(label, on_click=lambda _c=False, c=cmd: self._mem_clear(c))
+            text, tip = self._MEM_CLEAR_BTNS.get(cmd, (label, None))
+            bb = btn(text, on_click=lambda _c=False, c=cmd: self._mem_clear(c),
+                     tip=tip)
             self.mem_clear_btns[cmd] = bb
             bmc.addWidget(bb)
         bmc.addStretch(1)

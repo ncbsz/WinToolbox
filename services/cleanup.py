@@ -139,7 +139,12 @@ def clean_junk(ids, age_scale=1.0, recycle=False):
             for base in bases:
                 if not os.path.isdir(base):
                     continue
-                for entry in os.listdir(base):
+                try:
+                    _entries = os.listdir(base)
+                except OSError:
+                    errors += 1        # 目录读不了（权限/占用）→ 记错误跳过，不中断整项
+                    continue
+                for entry in _entries:
                     full = os.path.join(base, entry)
                     if t["kind"] == "files" and entry.lower() not in (
                             "thumbcache_256.db", "thumbcache_1024.db",
@@ -169,7 +174,12 @@ def clean_junk(ids, age_scale=1.0, recycle=False):
             for base in bases:
                 if not os.path.isdir(base):
                     continue
-                for entry in os.listdir(base):
+                try:
+                    _entries = os.listdir(base)
+                except OSError:
+                    errors += 1        # 目录读不了 → 记错误跳过，不中断整项
+                    continue
+                for entry in _entries:
                     full = os.path.join(base, entry)
                     if t["kind"] == "files" and entry.lower() not in (
                             "thumbcache_256.db", "thumbcache_1024.db",

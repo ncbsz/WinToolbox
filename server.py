@@ -11658,6 +11658,156 @@ def deepclean_run_expert(ids, on_each=None):
 
 
 # ============================================================================
+# Windows 修复（更新组件重置 / SFC 系统文件检查 / DISM 组件存储修复）
+# 安全约定：全部要求管理员；缓存目录只「重命名成 .old」(可手动回滚)、绝不直删；
+# 服务只把「被禁用(4)」的恢复成手动，不动用户正常配置；每步回读、如实报成败。
+# ============================================================================
+_WU_REPAIR_SVCS = ("wuauserv", "bits", "cryptsvc", "msiserver", "UsoSvc", "dosvc")
+_WU_REPAIR_DLLS = (
+    "atl.dll", "urlmon.dll", "mshtml.dll", "shdocvw.dll", "browseui.dll",
+    "jscript.dll", "vbscript.dll", "scrrun.dll", "msxml.dll", "msxml3.dll",
+    "msxml6.dll", "actxprxy.dll", "softpub.dll", "wintrust.dll", "dssenh.dll",
+    "rsaenh.dll", "oleaut32.dll", "ole32.dll", "shell32.dll", "wuapi.dll",
+    "wups.dll", "wups2.dll", "wuwebv.dll")
+
+
+def win_update_repair(on_step=None):
+    """重置 Windows Update 组件（修复「检查更新报错 / 一直转圈 / 0x8007 系列」）。
+
+    停服务 → 重命名 SoftwareDistribution/catroot2（.old 可回滚）→ 重置 WinHTTP 代理
+    → 重注册 WU DLL → 恢复并启动服务 → 回读。每步走 on_step(name, ok, note) 回调。
+    返回 {ok, steps:[{name,ok,note}], note}。
+    """
+    res = {"ok": False, "steps": [], "note": ""}
+    if not is_admin():
+        res["note"] = "需要管理员权限（请以管理员身份重新运行）"
+        return res
+    win = os.environ.get("SystemRoot") or r"C:\Windows"
+
+    def step(name, ok, note=""):
+        res["steps"].append({"name": name, "ok": bool(ok), "note": note})
+        if on_step is not None:
+            try:
+                on_step(name, bool(ok), note)
+            except Exception:
+                pass
+
+    # ① 停止相关服务（个别失败不阻断，后面会尝试重启）
+    stop_res = {}
+    for svc in _WU_REPAIR_SVCS:
+        try:
+            ok, _n = set_service(svc, "stop")
+        except Exception:
+            ok = False
+        stop_res[svc] = ok
+    step("① 停止更新相关服务", True,
+         "、".join("%s%s" % (s, "✓" if ok else "✗") for s, ok in stop_res.items()))
+
+    # ② 重命名缓存目录（.old 可回滚，绝不直接删）
+    renamed = []
+    for rel in ("SoftwareDistribution", r"System32\catroot2"):
+        p = os.path.join(win, rel)
+        if not os.path.isdir(p):
+            continue
+        old = p + ".old"
+        try:
+            if os.path.exists(old):
+                shutil.rmtree(old, ignore_errors=True)
+            os.rename(p, old)
+            renamed.append(os.path.basename(rel))
+        except OSError:
+            pass
+    step("② 重置更新缓存目录", bool(renamed),
+         ("已重命名为 .old：%s" % "、".join(renamed)) if renamed
+         else "未能重命名（服务可能仍占用，重启后系统会自动重建该目录）")
+
+    # ③ 重置 WinHTTP 代理
+    rc, out = run(["netsh", "winhttp", "reset", "proxy"], timeout=30)
+    step("③ 重置 WinHTTP 代理", rc == 0, (out or "").strip()[:120] or "已重置")
+
+    # ④ 重新注册更新组件 DLL
+    reg_ok = reg_fail = 0
+    for dll in _WU_REPAIR_DLLS:
+        rc, _o = run(["regsvr32", "/s", dll], timeout=30)
+        if rc == 0:
+            reg_ok += 1
+        else:
+            reg_fail += 1
+    step("④ 重新注册更新组件 DLL", reg_fail == 0,
+         "成功 %d / 失败 %d" % (reg_ok, reg_fail))
+
+    # ⑤ 恢复被禁用的服务为手动 + 启动（不动用户正常的 auto 配置）
+    started = {}
+    for svc in _WU_REPAIR_SVCS:
+        try:
+            if _svc_start(svc) == 4:          # 只有 disabled 才改回 manual
+                set_service(svc, "manual")
+            ok, _n = set_service(svc, "start")
+        except Exception:
+            ok = False
+        started[svc] = ok
+    step("⑤ 恢复并启动更新服务", any(started.values()),
+         "、".join("%s%s" % (s, "✓" if ok else "✗") for s, ok in started.items()))
+
+    # ⑥ 回读：SoftwareDistribution 是否已重建（服务启动后通常会自动重建）
+    sd = os.path.join(win, "SoftwareDistribution")
+    rebuilt = os.path.isdir(sd)
+    step("⑥ 回读验证", True,
+         "SoftwareDistribution %s；建议重启后再检查更新"
+         % ("已重建" if rebuilt else "尚未重建（重启后自动重建）"))
+
+    res["ok"] = all(s["ok"] for s in res["steps"])
+    res["note"] = ("Windows 更新组件已重置，建议重启电脑后再检查更新。"
+                   if res["ok"] else "部分步骤未完全成功，详见上方各步结果。")
+    return res
+
+
+def win_sfc_scan():
+    """SFC 系统文件检查与修复（sfc /scannow）。长任务（2~10 分钟），需管理员。"""
+    res = {"ok": False, "note": "", "tail": ""}
+    if not is_admin():
+        res["note"] = "需要管理员权限（请以管理员身份重新运行）"
+        return res
+    try:
+        r = subprocess.run(["sfc", "/scannow"], capture_output=True, text=True,
+                           encoding="mbcs", errors="replace", timeout=3600,
+                           creationflags=0x08000000)
+        txt = ((r.stdout or "") + (r.stderr or "")).strip()
+        res["tail"] = txt[-900:]
+        res["ok"] = (r.returncode == 0)
+        res["note"] = ("系统文件扫描完成（详见输出）" if res["ok"]
+                       else "SFC 返回码 %d" % r.returncode)
+    except subprocess.TimeoutExpired:
+        res["note"] = "SFC 扫描超时（可重启后再单独跑一次）"
+    except Exception as e:
+        res["note"] = "SFC 执行失败：%s" % e
+    return res
+
+
+def win_dism_restore():
+    """DISM 组件存储修复（DISM /Online /Cleanup-Image /RestoreHealth）。长任务，需管理员。
+    需要联网（从 Windows Update 拉取完好组件），网络慢时可能很久。"""
+    res = {"ok": False, "note": "", "tail": ""}
+    if not is_admin():
+        res["note"] = "需要管理员权限（请以管理员身份重新运行）"
+        return res
+    try:
+        r = subprocess.run(["Dism", "/Online", "/Cleanup-Image", "/RestoreHealth"],
+                           capture_output=True, text=True, encoding="mbcs",
+                           errors="replace", timeout=3600, creationflags=0x08000000)
+        txt = ((r.stdout or "") + (r.stderr or "")).strip()
+        res["tail"] = txt[-900:]
+        res["ok"] = (r.returncode == 0)
+        res["note"] = ("组件存储修复完成" if res["ok"]
+                       else "DISM 返回码 %d" % r.returncode)
+    except subprocess.TimeoutExpired:
+        res["note"] = "DISM 修复超时（组件损坏严重或网络慢时常见，可重试）"
+    except Exception as e:
+        res["note"] = "DISM 执行失败：%s" % e
+    return res
+
+
+# ============================================================================
 # 驱动卸载（通用 + NVIDIA 深度卸载）
 #
 # 安全铁律（QA 会重点查）：

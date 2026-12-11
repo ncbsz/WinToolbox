@@ -419,7 +419,21 @@ class CleanupPage(Page):
         self.win.busy("正在清理…")
         scale = self._age_scale()
 
+        # 看门狗：后台清理若挂起（某个目录 / 回收站 PowerShell 无响应时
+        # subprocess.run 超时收尾可能挂住不返回），既不发 done 也不发 fail，
+        # 界面就会「一直显示正在清理」。这里超时只恢复界面，不强杀后台线程
+        # （无法可靠 kill，强杀更危险）。
+        wd = QTimer(self)
+        wd.setSingleShot(True)
+        wd.timeout.connect(lambda: (self.win.idle(), warn(
+            self, "清理超时",
+            "清理长时间未返回（可能某个目录或回收站无响应）。界面已恢复，"
+            "后台任务可能仍在跑或已卡住，如仍无结果请重启本软件。")))
+        wd.start(600000)              # 10 分钟
+        self._clean_wd = wd           # 存引用防被 GC 回收
+
         def _on_cleaned(r):
+            wd.stop()
             self.win.idle()
             freed = sum(x.get("freed", 0) for x in r)
             kept = sum(x.get("skipped", 0) for x in r)
@@ -433,8 +447,12 @@ class CleanupPage(Page):
                 # 如实报出保留数量：这正是"时间阈值"在起作用，别让用户以为漏清了
                 msg += "\n\n另有 %d 个较新的文件按年龄阈值保留了下来。" % kept
             info(self, msg)
+        def _on_fail(m):
+            wd.stop()
+            self.win.idle()
+            warn(self, m)
         Tasks.run(self, lambda: S.clean_junk(ids, scale, _bak), _on_cleaned,
-                  on_fail=lambda m: (self.win.idle(), warn(self, m))[1])
+                  on_fail=_on_fail)
 
     def _shader_scan(self):
         """扫描着色器缓存目录体积（只读，逐目录 + 合计）。"""

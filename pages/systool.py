@@ -240,6 +240,54 @@ class SysToolsPage(Page):
             "回读一致才算成功；需重启的功能标「重启后生效」。<b>启用/禁用需管理员</b>；"
             "SMB 1.0 等风险项禁用走红色按钮 + 输入功能名确认。", "warn"))
         self.tabs.addTab(w6, "Windows 功能")
+
+        # ---------- 页签 6：系统修复（Windows 更新重置 / SFC / DISM） ----------
+        w7 = QWidget(); v7 = QVBoxLayout(w7)
+        v7.setContentsMargins(0, 10, 0, 0); v7.setSpacing(10)
+        # QTextBrowser 不在全局 QSS 里，必须显式给背景/文字色，否则浅色主题下黑字压深底看不清
+        _tb_qss = ("QTextBrowser { background: %s; color: %s; border: 1px solid %s; }"
+                   % (T.get_color("PANEL", self.win.dark),
+                      T.get_color("TEXT", self.win.dark),
+                      T.get_color("LINE", self.win.dark)))
+
+        f_wu, v_wu = card("修复 Windows 更新")
+        v_wu.addWidget(notice(
+            "重置 Windows Update 组件：停服务 → 把 SoftwareDistribution / catroot2 "
+            "重命名为 .old（可手动回滚）→ 重置 WinHTTP 代理 → 重新注册更新 DLL → "
+            "恢复并启动服务。适用于「检查更新报错 0x8007xxxx / 一直转圈 / 更新卡住」。"
+            "<b>需管理员</b>，完成后建议<b>重启</b>再检查更新。", "warn"))
+        h_wu = QHBoxLayout()
+        self.btn_wu_repair = btn("一键修复 Windows 更新", "Primary",
+                                 on_click=self._wu_repair)
+        h_wu.addWidget(self.btn_wu_repair)
+        h_wu.addStretch(1)
+        v_wu.addLayout(h_wu)
+        self.tb_wu = QTextBrowser()
+        self.tb_wu.setMinimumHeight(96)
+        self.tb_wu.setStyleSheet(_tb_qss)
+        v_wu.addWidget(self.tb_wu)
+        v7.addWidget(f_wu)
+
+        f_sys, v_sys = card("修复 Windows 系统")
+        v_sys.addWidget(notice(
+            "DISM 修复组件存储（<code>DISM /Online /Cleanup-Image /RestoreHealth</code>，"
+            "需联网），SFC 扫描修复系统文件（<code>sfc /scannow</code>）。都是<b>长任务</b>"
+            "（几分钟到几十分钟），执行期间顶部显示「正在…」。<b>需管理员</b>；"
+            "建议先跑 DISM 再跑 SFC。", "info"))
+        h_sys = QHBoxLayout()
+        self.btn_dism = btn("DISM 修复组件存储", "Primary", on_click=self._dism_restore)
+        self.btn_sfc = btn("SFC 扫描系统文件", on_click=self._sfc_scan)
+        h_sys.addWidget(self.btn_dism)
+        h_sys.addWidget(self.btn_sfc)
+        h_sys.addStretch(1)
+        v_sys.addLayout(h_sys)
+        self.tb_sys = QTextBrowser()
+        self.tb_sys.setMinimumHeight(96)
+        self.tb_sys.setStyleSheet(_tb_qss)
+        v_sys.addWidget(self.tb_sys)
+        v7.addWidget(f_sys)
+        v7.addStretch(1)
+        self.tabs.addTab(w7, "系统修复")
         self._wf = []
 
         self._drv = []
@@ -393,6 +441,72 @@ class SysToolsPage(Page):
         Tasks.run(self, lambda: S.power_action("restart"),
                   lambda r: info(self, "已触发重启", (r or {}).get("msg") or ""),
                   on_fail=lambda m: warn(self, "重启失败", m))
+
+    # ---------- 系统修复（Windows 更新 / SFC / DISM） ----------
+    def _wu_repair(self):
+        if not self.win.admin_mode:
+            return self.win._warn_readonly()
+        if not confirm(self, "修复 Windows 更新",
+                       "将重置 Windows Update 组件：\n"
+                       "· 停止更新相关服务\n"
+                       "· 把 SoftwareDistribution / catroot2 重命名为 .old（可手动回滚）\n"
+                       "· 重置 WinHTTP 代理、重新注册更新 DLL、恢复并启动服务\n\n"
+                       "完成后建议重启电脑。确认执行？", danger=True):
+            return
+        self.win.busy("正在修复 Windows 更新…")
+        self.tb_wu.setPlainText("开始修复 Windows 更新…")
+
+        def done(r):
+            self.win.idle()
+            r = r or {}
+            lines = []
+            for s in (r.get("steps") or []):
+                lines.append("%s %s：%s" % ("✓" if s.get("ok") else "✗",
+                                            s.get("name") or "", s.get("note") or ""))
+            lines.append("")
+            lines.append(r.get("note") or "")
+            self.tb_wu.setPlainText("\n".join(lines))
+
+        Tasks.run(self, S.win_update_repair, done,
+                  on_fail=lambda m: (self.win.idle(), warn(self, m))[1])
+
+    def _sfc_scan(self):
+        if not self.win.admin_mode:
+            return self.win._warn_readonly()
+        if not confirm(self, "SFC 系统文件检查",
+                       "将运行 sfc /scannow 扫描并修复系统文件。\n\n"
+                       "这是长任务（几分钟到十几分钟），期间顶部显示「正在扫描」。"
+                       "建议先跑 DISM 再跑 SFC。确认执行？"):
+            return
+        self.win.busy("正在扫描系统文件（SFC，可能几分钟）…")
+        self.tb_sys.setPlainText("SFC 扫描中，请耐心等待（可能几分钟）…")
+
+        def done(r):
+            self.win.idle()
+            r = r or {}
+            self.tb_sys.setPlainText((r.get("note") or "") + "\n\n" + (r.get("tail") or ""))
+
+        Tasks.run(self, S.win_sfc_scan, done,
+                  on_fail=lambda m: (self.win.idle(), warn(self, m))[1])
+
+    def _dism_restore(self):
+        if not self.win.admin_mode:
+            return self.win._warn_readonly()
+        if not confirm(self, "DISM 组件存储修复",
+                       "将运行 DISM /Online /Cleanup-Image /RestoreHealth 修复组件存储。\n\n"
+                       "这是长任务（几分钟到几十分钟），需要联网，期间顶部显示「正在修复」。"
+                       "确认执行？", danger=True):
+            return
+        self.win.busy("正在修复组件存储（DISM，可能几十分钟）…")
+        self.tb_sys.setPlainText("DISM 修复中，请耐心等待（可能几十分钟）…")
+
+        def done(r):
+            self.win.idle()
+            r = r or {}
+            self.tb_sys.setPlainText((r.get("note") or "") + "\n\n" + (r.get("tail") or ""))
+
+        Tasks.run(self, S.win_dism_restore, done,
+                  on_fail=lambda m: (self.win.idle(), warn(self, m))[1])
 
     # ---------- 驱动包（只读） ----------
     def backup_drivers(self):
