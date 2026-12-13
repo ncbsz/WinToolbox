@@ -74,11 +74,8 @@ class UndoCenterPage(Page):
 
         # ---- 顶部说明 + 全局按钮 ----
         self.notice_lb = notice(
-            "这里按「一次操作 = 一个批次」列出所有可以退回的改动。<br>"
-            "每条记录都指向**当时留下的备份**（注册表 .reg / 值级快照 / 影子区键），"
-            "「还原」是把备份写回系统，不是简单地改回一个数字。<br>"
-            "备份被清理掉（比如手动删了 <b>WinToolbox_Data\\backup</b>）的批次会置灰，"
-            "并写明「无法还原」—— 不谎报成功。", "info")
+            "每个批次都指向当时的备份，「还原」是把备份写回系统；"
+            "备份被删的批次会置灰并写明无法还原。", "info")
         root.addWidget(self.notice_lb)
 
         bar = QHBoxLayout()

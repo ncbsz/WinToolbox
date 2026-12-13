@@ -95,12 +95,8 @@ class PerfPage(Page):
         # ---- 内存清理（NtSetSystemInformation，RAMMap / Mem Reduct 同款）----
         f6, v6 = card("内存清理")
         v6.addWidget(notice(
-            "使用 Windows 内核的 <code>NtSetSystemInformation</code>"
-            "（RAMMap / Mem Reduct 同款）清理内存列表，<b>不注入 / 不 hook / 不驱动 / 不常驻</b>。\n"
-            "· 清空工作集：把各进程工作集换出（内存数字立刻下降，再次访问要读回磁盘）\n"
-            "· 刷写修改列表：把脏页写回，让更多内存可被立即回收\n"
-            "· 清理待机 / 低优先级待机列表：释放被系统当缓存占用的物理内存\n"
-            "执行前后各读一次可用内存，算出净释放量。", "info"))
+            "清空工作集会换出运行中程序的内存，恢复前会卡一下；清理待机列表只动系统缓存，"
+            "更温和。执行后显示净释放量。", "info"))
         self.mem_clear_btns = {}
         bmc = QHBoxLayout()
         bmc.setSpacing(10)
@@ -127,10 +123,7 @@ class PerfPage(Page):
         # ---- 计时器精度（NtQueryTimerResolution / timeBeginPeriod）----
         f7, v7 = card("计时器精度")
         v7.addWidget(notice(
-            "把系统计时器分辨率从默认约 15.6 ms 提升到 1 ms（尽力 0.5 ms），"
-            "可让部分游戏 / 低延迟应用更稳。<b>不需要管理员</b>。\n"
-            "⚠️ 这是<b>进程级</b>请求：Win10 2004 起按进程统计，本程序退出后自动释放；"
-            "提升会<b>增加系统唤醒次数、影响续航</b>。", "warn"))
+            "不需要管理员；本程序退出后自动释放。提升会增加唤醒次数、影响续航。", "warn"))
         row_t = QHBoxLayout()
         self.lb_timer = QLabel("读取中…"); self.lb_timer.setObjectName("Mono")
         self.lb_timer.setWordWrap(True)
@@ -152,7 +145,6 @@ class PerfPage(Page):
         # ---- 文件缓存（NTFS 缓存池，SystemFileCacheInformationEx）----
         f8, v8 = card("文件缓存（NTFS 缓存池）")
         v8.addWidget(notice(
-            "调整系统文件缓存工作集大小（Sysinternals CacheSet 同机制）。"
             "扩大可提升磁盘密集型应用的缓存命中。需<b>管理员</b>。", "info"))
         row_fc = QHBoxLayout()
         row_fc.addWidget(QLabel("最小"))

@@ -81,9 +81,7 @@ class ToolHubPage(Page):
         cols = QHBoxLayout(); cols.setSpacing(12)
         left = QVBoxLayout(); left.setSpacing(12)
         left.addWidget(notice(
-            "这几类工具都收在这里，<b>点任意一个格子进去</b>。<br>"
-            "进去之后左侧栏的高亮会停在本大类上，点「清理与诊断」就能回到这一页。",
-            "info"))
+            "点任意格子进入；左侧栏高亮会停在本大类，点「清理与诊断」可回到这里。", "info"))
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(10)

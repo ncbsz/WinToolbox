@@ -220,15 +220,9 @@ class RegistryToolsPage(Page):
         bar2.addWidget(self.lb_issue_show)
         v.addLayout(bar2)
         v.addWidget(notice(
-            "先在上面勾要查的<b>小类</b>再扫描（默认已勾推荐类；"
-            "<b>反选</b>可以一次换到另一组，逐个点 18 次太累）。"
-            "扫完可以<b>同时看多个分类</b> —— 「只显示分类」是可多选的下拉，"
-            "留空即全部。<br>"
-            "「清理勾选项」只处理<b>当前列表</b>里勾上的项 —— "
-            "所以想按类清理，把过滤切到那一类、再点清理即可。<br>"
-            "每一项删除前都会自动导出 <b>.reg 备份</b>；<b>备份失败就不删</b>，"
-            "删完再回读复核。带「低置信」的分类是数量大或影响面广的，默认不勾。",
-            "info"))
+            "先勾小类再扫描，扫完可以「按分类」同时看多个分类；"
+            "「清理勾选项」只处理当前列表里勾上的项。"
+            "删除前自动导出 .reg 备份，备份失败就不删。", "info"))
         f, box = card("无效注册表项")
         # 折叠低置信项：实测 1171 项里 1093 项是低置信（默认不打勾、不参与批量
         # 清理），全展开会把真正该处理的那 78 项淹掉。默认折叠，想看全就取消勾选。
@@ -760,11 +754,7 @@ footer{color:#9CA3AF;font-size:11px;margin-top:22px;text-align:center}
         bar.addWidget(self.pill_cm)
         v.addLayout(bar)
         v.addWidget(notice(
-            "禁用<b>不是删除</b>：整棵子树会先搬到 <code>HKCU\\Software\\WinToolbox\\"
-            "DisabledContextMenu</code> 备份区并记录到 <code>WinToolbox_Data\\backup\\"
-            "context_menu\\context_menu.json</code>，"
-            "随时可在下面「已禁用」区一键还原。<br>"
-            "系统自带项默认不显示 —— 禁用它们没有意义。", "info"))
+            "禁用不是删除：项会搬到备份区，随时可在下面「已禁用」区还原。", "info"))
         f, box = card("已启用的右键菜单项")
         self.tb_cm = make_table(["", "范围", "名称", "显示名", "处理器 CLSID"], sortable=True)
         self.tb_cm.setColumnWidth(0, 34)
@@ -946,11 +936,8 @@ footer{color:#9CA3AF;font-size:11px;margin-top:22px;text-align:center}
         bar.addWidget(self.pill_rp)
         v.addLayout(bar)
         v.addWidget(notice(
-            "读取与新建都需要<b>管理员权限</b>，且系统保护必须已开启"
-            "（Win10/11 默认关闭，<code>系统属性 → 系统 → 系统保护</code> 里打开）。<br>"
-            "还原点默认<b>不勾选</b> —— 删除不可撤销，且最早的那个不允许删。<br>"
-            "本工具产生的注册表 <code>.reg</code> 操作备份不在这儿，已移到<b>设置页</b>。",
-            "info"))
+            "需管理员，且系统保护必须已开启（Win10/11 默认关闭）。"
+            "删除不可撤销；最早的那个不允许删。", "info"))
         f, box = card("系统还原点")
         self.tb_rp = make_table(["", "描述", "类型", "创建时间"], sortable=True)
         self.tb_rp.setColumnWidth(0, 34)
@@ -1071,10 +1058,8 @@ footer{color:#9CA3AF;font-size:11px;margin-top:22px;text-align:center}
         bar.addWidget(self.pill_lnk)
         v.addLayout(bar)
         v.addWidget(notice(
-            "范围：桌面 + 开始菜单（当前用户 + 全部用户）。<br>"
-            "<b>修复</b>：在已装程序的安装目录与 Program Files 里找<b>同名</b>可执行文件，"
-            "找到就重建快捷方式指向它（适合程序挪了目录 / 升级后路径变了）；"
-            "找不到会如实报告，不会乱指。", "info"))
+            "在已装程序目录里找同名 exe，找到就重建指向它的快捷方式；找不到会如实报告。",
+            "info"))
         f, box = card("快捷方式")
         self.tb_lnk = make_table(["", "快捷方式", "目标", "状态"], sortable=True)
         attach_reveal(self.tb_lnk, lambda t, r: t.item(r, 1).text())

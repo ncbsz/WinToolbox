@@ -55,9 +55,8 @@ class NetInfoPage(Page):
         self.data = {}
 
         root.addWidget(notice(
-            "本页是<b>只读快照</b>：列出全部网卡及其 IP / 网关 / DNS、系统路由表和收发统计。\n"
-            "排查用：上不了网先看<b>网关有没有</b>、DNS 是不是空的、路由表里默认路由指向哪张卡。"
-            "（要改配置请到「网络修复」页或系统设置）", "info"))
+            "只读快照：网卡 IP / 网关 / DNS、路由表与收发统计。上不了网先看网关与 DNS。",
+            "info"))
 
         bar = QHBoxLayout(); bar.setSpacing(8)
         bar.addWidget(QLabel("网络信息"))

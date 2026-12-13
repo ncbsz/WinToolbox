@@ -45,9 +45,8 @@ class InspectPage(Page):
         root.setSpacing(10)
 
         root.addWidget(notice(
-            "一键核对硬件与电池健康（<b>全部只读，不改系统</b>）。<br>"
-            "结论分三档：<b>正常 / 注意 / 建议退换</b>，每条结论都带依据 —— "
-            "你可以拿这份报告去跟卖家对话。", "info"))
+            "一键核对硬件与电池健康（只读，不改系统）；结论分正常 / 注意 / 建议退换三档，"
+            "每条带依据。", "info"))
 
         # ---- 三档结论卡（采集完才填） ----
         fv, vv = card("结论")
@@ -183,9 +182,7 @@ class InspectPage(Page):
         # 「本次不做的三项」
         f, v = card("本次不做的三项（边界）")
         v.addWidget(notice(
-            "· 不做烤机 / 压力测试（会改变温度与功耗，不能替用户决定）<br>"
-            "· 不诊断显存好坏（需要专用工具，且结论不可靠）<br>"
-            "· 不判「矿卡」（只看 SMART 与外观，不做交易建议）", "info"))
+            "不做烤机 / 压力测试、不诊断显存、不判矿卡（只看 SMART 与外观）。", "info"))
         self.sec_box.addWidget(f)
 
     def _clear_sections(self):

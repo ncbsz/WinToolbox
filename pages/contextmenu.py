@@ -76,8 +76,8 @@ class ContextMenuPage(Page):
         h1.addWidget(btn("删除所选", on_click=self._delete))
         root.addLayout(h1)
         root.addWidget(notice(
-            "shell 动词禁用走「键改名」，shellex 扩展禁用走「影子区搬移」，"
-            "均可还原；删除前会先导出 .reg 备份。系统自带项操作前会二次确认。", "info"))
+            "禁用走键改名或影子区搬移，均可还原；删除前先导出 .reg 备份。"
+            "系统自带项操作前二次确认。", "info"))
 
     # ---------- 生命周期 ----------
     def refresh(self):

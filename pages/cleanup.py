@@ -83,12 +83,8 @@ class CleanupPage(Page):
         bar.addWidget(self.sum)
         root.addLayout(bar)
         root.addWidget(notice(
-            "扫描只统计体积，不会删除东西。清理时正在被占用的文件会自动跳过。<br>"
-            "<b>建议清理</b>（绿色）＝删了没有任何影响；<b>可以清理</b>（蓝色）＝删了会重新生成，"
-            "首次打开可能稍慢；<b>谨慎清理</b>（橙色）＝涉及回收站或系统缓存，默认不勾选，"
-            "请确认后再勾。每项的「说明」列写明了这些文件是什么。<br>"
-            "右侧「文件年龄」决定多新的文件会被留下来 —— "
-            "默认只清 1 天前的临时文件、2 天前的转储，避免误删程序正在用的文件。", "info"))
+            "扫描只统计、不删除；占用的文件会自动跳过。建议（绿）= 无影响，"
+            "可以（蓝）= 会重新生成，谨慎（橙）= 涉及回收站 / 系统缓存，默认不勾。", "info"))
 
         # 扫描进度（带百分比）：扫描期间不列数据，扫完一次性列出
         self.prog_row = QWidget()
@@ -122,10 +118,7 @@ class CleanupPage(Page):
         # ---- 着色器缓存清理（#14）：可再生缓存，直接删安全 ----
         f_sh, v_sh = card("着色器缓存")
         v_sh.addWidget(notice(
-            "显卡着色器缓存（NVIDIA / AMD / DirectX）是<b>可再生缓存</b>："
-            "删掉后首次进游戏 / 程序会重新编译、可能短暂卡顿。\n"
-            "清理只删目录里的文件与子目录，<b>不删目录本身</b>；"
-            "本机没有的目录会自动跳过并说明。", "info"))
+            "可再生缓存：删后首次进游戏会重新编译、可能短暂卡顿。只删文件，不删目录。", "info"))
         self.lb_shader = QLabel("尚未扫描。")
         self.lb_shader.setObjectName("Muted"); self.lb_shader.setWordWrap(True)
         v_sh.addWidget(self.lb_shader)

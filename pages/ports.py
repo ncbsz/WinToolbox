@@ -29,11 +29,8 @@ class PortsPage(Page):
         self.rows = []
 
         root.addWidget(notice(
-            "本页是<b>只读快照</b>：列出所有 TCP / UDP 监听端口与活动连接，"
-            "并标注占用它的进程（PID + 进程名）。\n"
-            "典型用途：装完开发工具后 8080 / 3306 / 5432 起不来 —— "
-            "在这里搜端口号就能看到是谁占着。<b>系统关键进程（System / svchost 等）拒绝结束</b>，"
-            "其余进程结束前会二次确认。", "info"))
+            "只读快照：列出端口与占用进程。关键系统进程拒绝结束，其余结束前会二次确认。",
+            "info"))
 
         bar = QHBoxLayout(); bar.setSpacing(8)
         self.ed_search = QLineEdit()

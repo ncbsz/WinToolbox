@@ -41,9 +41,8 @@ class OemPage(Page):
 
         f1, v1 = card("OEM 信息定制")
         v1.addWidget(notice(
-            "改的是注册表 <code>HKLM\\...\\OEMInformation</code> 里的 6 个字段，"
-            "「系统属性 → 关于」里显示的「制造商 / 型号 / 支持信息」就来自这里。"
-            "首次应用前会自动备份（.reg + 值级快照），可随时「还原出厂」。", "info"))
+            "改的是「系统属性 → 关于」里的制造商 / 型号等 6 个字段；"
+            "写前自动备份，可还原出厂。", "info"))
 
         g = QGridLayout()
         g.setHorizontalSpacing(12)

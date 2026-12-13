@@ -78,8 +78,7 @@ class DeepCleanPage(Page):
         self.lb_log.setWordWrap(True)
         v2.addWidget(self.lb_log)
         v2.addWidget(notice(
-            "WinSxS 清理（DISM）不可逆，请先创建还原点；旧驱动删除前会先 "
-            "<code>pnputil /export-driver</code> 备份。清理全程不阻塞界面。", "warn"))
+            "WinSxS 清理不可逆，请先建还原点；旧驱动删除前会备份。", "warn"))
 
         # 专家模式（折叠面板，默认收起）：仅 /ResetBase 不可逆清理入口
         self.btn_expert = btn("专家模式（危险）", on_click=self._toggle_expert)
@@ -91,9 +90,8 @@ class DeepCleanPage(Page):
         ev.setContentsMargins(12, 10, 12, 10)
         ev.setSpacing(8)
         ev.addWidget(notice(
-            "⚠ 专家模式：勾选下方选项后，清理 WinSxS 将追加 /ResetBase，"
-            "删除所有被取代组件。此操作不可逆，无法装回旧更新、无法回滚，"
-            "务必先创建系统还原点。", "err"))
+            "勾选后 WinSxS 清理会追加 /ResetBase，删除所有被取代组件，无法回滚。"
+            "务必先建还原点。", "err"))
         self.cb_resetbase = QCheckBox(
             "⚠ 不可逆：允许 /ResetBase（删除所有被取代组件，无法装回旧更新/回滚）")
         self.cb_resetbase.setChecked(False)

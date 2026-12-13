@@ -44,8 +44,7 @@ class DNSPage(Page):
         # ---------- 1. Ping 测试（调用 Windows cmd，隐藏窗口） ----------
         f_ping, vp = card("Ping 测试（网络连通性）")
         vp.addWidget(notice(
-            "调用 Windows ping 命令（隐藏窗口）检查连通性与丢包率。可选 ping 固定个数，"
-            "或勾选“持续 Ping”一直测到手动停止。", "info"))
+            "调用 ping 检查连通性与丢包率；可固定包数或持续 Ping。", "info"))
         bar_p = QHBoxLayout()
         bar_p.addWidget(QLabel("目标："))
         self.ping_host = QLineEdit("www.baidu.com")
@@ -80,9 +79,7 @@ class DNSPage(Page):
         # ---------- 2. DNS 测试（解析速度） ----------
         f_dns, vd = card("DNS 测试（解析速度）")
         vd.addWidget(notice(
-            "用 <b>ICMP ping</b> 测各 DNS 服务器的往返延迟（与 DnsTools 同口径）；"
-            "同时做一次 DNS 查询显示解析结果 —— 禁 ping 但能正常解析的服务器会标注为"
-            "「禁 ping · 可解析」。", "info"))
+            "用 ping 测各 DNS 的延迟，并做一次解析；禁 ping 但能解析的会标注。", "info"))
         bar = QHBoxLayout()
         self.combo = QComboBox()
         for name, key in self.MODES:
@@ -119,8 +116,7 @@ class DNSPage(Page):
         # ---- 一键切换 DNS ----
         f_switch, vs = card("一键切换 DNS")
         vs.addWidget(notice(
-            "选择网卡 + 预设公共 DNS，一键切换（Cloudflare / Google / 阿里 / DNSPod）。"
-            "写前自动备份原 DNS，可一键还原（切回自动获取或原静态）。", "info"))
+            "选网卡 + 预设公共 DNS 一键切换；写前自动备份，可还原。", "info"))
         h_ad = QHBoxLayout()
         h_ad.addWidget(QLabel("网卡"))
         self.cb_dns_adapter = QComboBox()

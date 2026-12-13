@@ -102,9 +102,8 @@ class SysToolsPage(Page):
         h1.addWidget(btn("禁用所选", "Danger", on_click=self.disable_comp))
         h1.addWidget(btn("还原所选", on_click=self.enable_comp))
         v1.addLayout(h1)
-        v1.addWidget(notice("系统自带组件默认不显示，第三方组件的「实现文件」指向已"
-                            "不存在的 DLL/EXE 时最该清；禁用只是把注册项搬到影子区，"
-                            "不会卸载程序本身。", "info"))
+        v1.addWidget(notice("第三方组件的实现文件指向不存在的 DLL/EXE 时最该清；"
+                            "禁用只是搬到影子区，不卸载程序本身。", "info"))
         self.tabs.addTab(w1, "程序组件")
 
         # ---------- 页签 2：浏览器扩展 ----------
@@ -136,9 +135,8 @@ class SysToolsPage(Page):
         h2.addStretch(1)
         h2.addWidget(btn("打开所在目录", on_click=self.open_ext_dir))
         v2.addLayout(h2)
-        v2.addWidget(notice("Chromium 系浏览器的扩展状态存在带哈希校验的配置里，"
-                            "外部改动会被浏览器立刻还原；因此这里只提供清单与定位，"
-                            "停用请在浏览器扩展页里操作。", "info"))
+        v2.addWidget(notice("扩展状态带哈希校验，外部改动会被浏览器还原；"
+                            "这里只提供清单与定位。", "info"))
         self.tabs.addTab(w2, "浏览器扩展")
 
         # ---------- 页签 3：文件校验 ----------
@@ -169,9 +167,8 @@ class SysToolsPage(Page):
         self.tb_fv.setColumnWidth(2, 300)
         self.tb_fv.setColumnWidth(3, 96)
         v4.addWidget(self.tb_fv, 1)
-        v4.addWidget(notice("哈希在本地计算，文件不会被上传。签名状态来自 Windows 的"
-                            "Authenticode 校验：「签名无效」说明文件在签名后被改动过。",
-                            "info"))
+        v4.addWidget(notice("哈希在本地计算，文件不会被上传；签名状态来自 Authenticode "
+                            "校验，「签名无效」说明文件被改动过。", "info"))
         self.tabs.addTab(w4, "文件校验")
 
         # ---------- 页签 4：驱动包（只读） ----------
@@ -210,9 +207,7 @@ class SysToolsPage(Page):
             sortable=True)
         v5.addWidget(self.tb_drv, 1)
         v5.addWidget(notice(
-            "本页<b>只读</b>：`pnputil /delete-driver` 删到正在用的显卡 / 存储驱动会直接黑屏"
-            "或进不去系统，而收益只是清掉几个用不上的 <code>oemXX.inf</code>。"
-            "要卸载驱动请走<b>设备管理器</b>。", "warn"))
+            "本页<b>只读</b>；卸载驱动请走设备管理器（删到正在用的驱动会黑屏）。", "warn"))
         self.tabs.addTab(w5, "驱动包")
 
         # ---------- 页签 5：Windows 功能（D5） ----------
@@ -236,9 +231,8 @@ class SysToolsPage(Page):
         self.tb_wf.setColumnWidth(3, 70)
         v6.addWidget(self.tb_wf, 1)
         v6.addWidget(notice(
-            "枚举用 PowerShell（信息全、JSON 解析最稳），切换用 DISM。切换后<b>回读复核</b>，"
-            "回读一致才算成功；需重启的功能标「重启后生效」。<b>启用/禁用需管理员</b>；"
-            "SMB 1.0 等风险项禁用走红色按钮 + 输入功能名确认。", "warn"))
+            "切换后会回读复核；需重启的标「重启后生效」。启用 / 禁用需管理员，"
+            "风险项要输入功能名确认。", "warn"))
         self.tabs.addTab(w6, "Windows 功能")
 
         # ---------- 页签 6：系统修复（Windows 更新重置 / SFC / DISM） ----------
@@ -252,10 +246,8 @@ class SysToolsPage(Page):
 
         f_wu, v_wu = card("修复 Windows 更新")
         v_wu.addWidget(notice(
-            "重置 Windows Update 组件：停服务 → 把 SoftwareDistribution / catroot2 "
-            "重命名为 .old（可手动回滚）→ 重置 WinHTTP 代理 → 重新注册更新 DLL → "
-            "恢复并启动服务。适用于「检查更新报错 0x8007xxxx / 一直转圈 / 更新卡住」。"
-            "<b>需管理员</b>，完成后建议<b>重启</b>再检查更新。", "warn"))
+            "重置更新组件（服务 / 缓存目录 / 代理 / DLL 重新注册）。适用于检查更新报错"
+            "或一直转圈。<b>需管理员</b>，完成后建议重启。", "warn"))
         h_wu = QHBoxLayout()
         self.btn_wu_repair = btn("一键修复 Windows 更新", "Primary",
                                  on_click=self._wu_repair)
@@ -270,10 +262,8 @@ class SysToolsPage(Page):
 
         f_sys, v_sys = card("修复 Windows 系统")
         v_sys.addWidget(notice(
-            "DISM 修复组件存储（<code>DISM /Online /Cleanup-Image /RestoreHealth</code>，"
-            "需联网），SFC 扫描修复系统文件（<code>sfc /scannow</code>）。都是<b>长任务</b>"
-            "（几分钟到几十分钟），执行期间顶部显示「正在…」。<b>需管理员</b>；"
-            "建议先跑 DISM 再跑 SFC。", "info"))
+            "DISM 修复组件存储（需联网），SFC 扫描修复系统文件。都是长任务（几分钟到"
+            "几十分钟），需管理员；建议先 DISM 后 SFC。", "info"))
         h_sys = QHBoxLayout()
         self.btn_dism = btn("DISM 修复组件存储", "Primary", on_click=self._dism_restore)
         self.btn_sfc = btn("SFC 扫描系统文件", on_click=self._sfc_scan)

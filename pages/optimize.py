@@ -160,9 +160,7 @@ class OptimizePage(Page):
         self.upd_hint.setVisible(False)
         v_upd.addWidget(self.upd_hint)
         v_upd.addWidget(notice(
-            "「暂停更新」会把 Windows 更新<b>暂停到 2099 年</b>，"
-            "和「设置 → Windows 更新 → 暂停更新」是同一个做法 —— "
-            "<b>不影响更新服务</b>；随时点「恢复更新」立即解除。", "info"))
+            "把更新<b>暂停到 2099 年</b>，不影响更新服务；随时可恢复。", "info"))
         # 两张卡被等高拉伸时，多余空间落到**底部**，别把中间的 notice 撑高
         # （撑高后文字被居中，就和右边那张卡的行距对不齐了）
         v_upd.addStretch(1)
@@ -216,10 +214,7 @@ class OptimizePage(Page):
         #   ② 再写 HKLM 关掉全局电源节流（重启后生效，之后系统不再当限速目标）
         f_eco, v_eco = card("关闭效率模式")
         v_eco.addWidget(notice(
-            "任务管理器里进程名前的<b>绿色叶子</b>就是 Windows 11 的<b>效率模式</b>"
-            "（EcoQoS）：系统给它降频省电，代价是 CPU 优先级被压、响应变慢。<br>"
-            "「解除并彻底关闭」<b>先</b>解进程级（立即生效）、"
-            "<b>再</b>关全局电源节流（重启后生效）。", "info"))
+            "「解除并彻底关闭」先解进程级（立即生效），再关全局节流（重启生效）。", "info"))
         # 一行放完：药丸 + 全局状态 + 动作按钮 —— 竖向省两行，规则列表才露得出来
         hb_eco = QHBoxLayout()
         hb_eco.setSpacing(10)
@@ -255,8 +250,7 @@ class OptimizePage(Page):
         # ---- CPU 软件缓解（#10）----
         f_mit, v_mit = card("CPU 软件缓解（Spectre/Meltdown）")
         v_mit.addWidget(notice(
-            "关闭 CPU 软件缓解可小幅提升性能（游戏/多任务），但会失去对 "
-            "Spectre/Meltdown 类漏洞的软件防护。改后需<b>重启</b>，写前自动备份原值。", "info"))
+            "关闭可小幅提升性能，但失去 Spectre/Meltdown 软件防护。需重启，写前备份。", "info"))
         hb_mit = QHBoxLayout()
         self.mit_pill = pill("读取中…", "")
         hb_mit.addWidget(self.mit_pill)
@@ -276,9 +270,8 @@ class OptimizePage(Page):
         # ---- VBS 基于虚拟化的安全性（#10）----
         f_vbs, v_vbs = card("VBS 基于虚拟化的安全性")
         v_vbs.addWidget(notice(
-            "VBS 会带来约 5-10% 性能损耗（游戏更明显），关闭可释放性能，但会禁用 "
-            "WSL / 内存完整性等安全功能。改后需<b>重启</b>，涉及 bcdedit + 注册表，"
-            "写前自动备份。", "info"))
+            "VBS 有约 5-10% 性能损耗，关闭可释放，但会禁用 WSL / 内存完整性。需重启，写前备份。",
+            "info"))
         hb_vbs = QHBoxLayout()
         self.vbs_pill = pill("读取中…", "")
         hb_vbs.addWidget(self.vbs_pill)
@@ -298,8 +291,7 @@ class OptimizePage(Page):
         # ---- 低延迟音频（MMCSS，#13）----
         f_mm, v_mm = card("低延迟音频（MMCSS）")
         v_mm.addWidget(notice(
-            "把 MMCSS 多媒体调度设为低延迟（SystemResponsiveness=0 + 音频任务高优先级），"
-            "可降低游戏/专业音频的音频延迟。改后需<b>重启音频应用</b>或注销，写前备份。", "info"))
+            "设低延迟可减少游戏 / 音频延迟；改后重启音频应用或注销。写前备份。", "info"))
         hb_mm = QHBoxLayout()
         self.mmcss_pill = pill("读取中…", "")
         hb_mm.addWidget(self.mmcss_pill)
@@ -319,8 +311,7 @@ class OptimizePage(Page):
         # ---- 禁用 NTFS 最后访问更新 ----
         f_nta, v_nta = card("禁用 NTFS 最后访问更新")
         v_nta.addWidget(notice(
-            "NTFS 默认给每个文件记录「最后访问时间」，每次读取都写盘。禁用后减少磁盘"
-            "写入、降低 SSHD/机械盘磨损（Win10 1809+ 系统已部分默认禁用）。写前备份、可还原。", "info"))
+            "禁用「最后访问时间」可减少磁盘写入；写前备份、可还原。", "info"))
         hb_nta = QHBoxLayout()
         self.ntfs_lastaccess_pill = pill("读取中…", "")
         hb_nta.addWidget(self.ntfs_lastaccess_pill)
@@ -335,8 +326,7 @@ class OptimizePage(Page):
         # ---- 禁用 8.3 短文件名 ----
         f_83, v_83 = card("禁用 8.3 短文件名")
         v_83.addWidget(notice(
-            "8.3 短文件名是 DOS 兼容格式（如 PROGRA~1），NTFS 为每个长文件名维护一份，"
-            "文件极多的目录会拖慢枚举。禁用后减少 NTFS 目录开销。写前备份、可还原。", "info"))
+            "禁用 8.3 短名可减少 NTFS 目录开销；写前备份、可还原。", "info"))
         hb_83 = QHBoxLayout()
         self.ntfs_8dot3_pill = pill("读取中…", "")
         hb_83.addWidget(self.ntfs_8dot3_pill)
@@ -351,8 +341,7 @@ class OptimizePage(Page):
         # ---- 音频设备保持唤醒 ----
         f_aw, v_aw = card("音频设备保持唤醒")
         v_aw.addWidget(notice(
-            "笔记本电池模式下，Windows 会让声卡空闲时进入低功耗，唤醒瞬间易出现爆音/延迟。"
-            "保持音频设备唤醒（禁用声卡省电）可减少爆音，代价是略增功耗。写前备份、可还原。", "info"))
+            "保持音频设备唤醒可减少电池模式下的爆音，代价是略增功耗。写前备份、可还原。", "info"))
         hb_aw = QHBoxLayout()
         self.audio_wake_pill = pill("读取中…", "")
         hb_aw.addWidget(self.audio_wake_pill)
@@ -1477,8 +1466,7 @@ class OptimizePage(Page):
         """
         f, v = card("全屏优化（仅选定 exe）")
         v.addWidget(notice(
-            "只对你指定的 exe 关闭「全屏优化」（有些游戏在无边框窗口下更稳、切屏不黑）。"
-            "这是值级写入（一个 exe 一行），可以逐个移除、可以撤销。", "info"))
+            "只对你指定的 exe 关闭全屏优化；可逐个移除、可撤销。", "info"))
         self._fsx_list_box = QVBoxLayout()
         self._fsx_list_box.setSpacing(4)
         v.addLayout(self._fsx_list_box)

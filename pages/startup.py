@@ -63,9 +63,7 @@ class StartupPage(Page):
         w1 = QWidget(); l1 = QVBoxLayout(w1)
         l1.setContentsMargins(14, 14, 14, 14); l1.setSpacing(10)
         l1.addWidget(notice(
-            "「禁用」只关掉自启、不删条目：被禁用的项会留在列表里（状态显示「已禁用」），"
-            "随时可以再启用 —— 与 Windows 任务管理器同一套机制。"
-            "右键任意一项可打开文件所在位置、定位到对应服务或注册表项。", "info"))
+            "「禁用」只关闭自启、不删条目，随时可再启用。", "info"))
         b1 = QHBoxLayout()
         self.btn_su_on = btn("启用所选", on_click=lambda: self.startup_switch(True))
         self.btn_su_off = btn("禁用所选", on_click=lambda: self.startup_switch(False))

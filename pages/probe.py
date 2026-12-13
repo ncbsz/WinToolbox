@@ -61,13 +61,7 @@ class FeatureProbePage(Page):
         self.ver = S.win_version()
 
         root.addWidget(notice(
-            "本页只做<b>只读探测</b>，不会修改任何系统。"
-            "支持 Windows 7 / 8 / 8.1 / 10 / 11 —— 每项功能都保留入口，"
-            "老系统走替代方案（见「替代方案」列）。\n"
-            "本机：<b>%s</b>。「需管理员」= 右键 win系统工具箱 以管理员身份运行；"
-            "「降级可用」= 能用的替代实现（部分信息会少一点）；"
-            "「系统不支持」= 确实需要更高版本，请看替代方案；"
-            "「无操作目标」= 功能正常，只是本机暂时没有可操作的对象。"
+            "只做只读探测，不会修改任何系统。本机：<b>%s</b>。"
             % self.ver.get("label", ""), "info"))
 
         bar = QHBoxLayout(); bar.setSpacing(8)

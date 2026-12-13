@@ -45,9 +45,8 @@ class DriverUninstallPage(Page):
         # 顶部安全闸卡
         f1, v1 = card("安全闸")
         v1.addWidget(notice(
-            "驱动卸载属高危操作：卸载正在使用的显卡 / 存储驱动会导致黑屏甚至无法启动。"
-            "所有删除前都会先备份（.reg / export-driver），删后回读复核；"
-            "建议先创建系统还原点、断网，并以管理员身份运行。", "warn"))
+            "高危：卸载在用的显卡 / 存储驱动会黑屏甚至无法启动。"
+            "删除前自动备份，删后回读复核。", "warn"))
         r1 = QHBoxLayout()
         r1.setSpacing(8)
         self.lb_hint = QLabel("点「刷新」开始只读检测")
@@ -60,8 +59,7 @@ class DriverUninstallPage(Page):
         r1.addWidget(btn("备份所选驱动", on_click=self.backup_selected))
         v1.addLayout(r1)
         v1.addWidget(notice(
-            "安全模式引导（仅提示，不会自动进入安全模式）：若卸载正在使用的驱动失败，"
-            "请重启后在「设置 → 系统 → 恢复 → 高级启动」进入安全模式，再回到本页执行。", "info"))
+            "若卸载正在使用的驱动失败，请重启进入「高级启动」安全模式后再回本页。", "info"))
         root.addWidget(f1)
 
         # 页签
@@ -105,8 +103,8 @@ class DriverUninstallPage(Page):
         h1b.addWidget(btn("从备份还原…", on_click=self.restore_from))
         tv1.addLayout(h1b)
         tv1.addWidget(notice(
-            "系统内置驱动（非 oem*.inf）只读禁勾选；卸载前自动建还原点 + 备份。"
-            "删除不加 /force，驱动正在使用时删除会失败并给出手动命令。", "info"))
+            "系统内置驱动只读禁勾；卸载前自动建还原点 + 备份，正在使用的会失败并给出手动命令。",
+            "info"))
         self.tabs.addTab(tab1, "通用驱动卸载")
 
         # Tab2：厂商深度卸载（DDU 式）
@@ -156,8 +154,8 @@ class DriverUninstallPage(Page):
         self.cb_block.setChecked(False)
         tv2.addWidget(self.cb_block)
         tv2.addWidget(notice(
-            "断网提示：深度卸载前请断开网络，否则 Windows Update 可能在卸载后立刻重新安装驱动。"
-            "清理项默认全选、可单独取消；开始前会强制建还原点 + 备份全部驱动包。", "warn"))
+            "深度卸载前请断网，否则 Windows Update 会立刻重装驱动。"
+            "开始前强制建还原点 + 备份全部驱动包。", "warn"))
         h2c = QHBoxLayout()
         h2c.addWidget(btn("一键卸载全部", "Danger", on_click=self.nv_start))
         h2c.addWidget(btn("中止配套软件卸载", on_click=self._stop_companion))

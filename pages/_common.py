@@ -131,11 +131,8 @@ class LeftoverPanel(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 10, 0, 0)
         lay.addWidget(notice(
-            "扫「程序安装目录」和「应用数据目录」里<b>没有任何已装程序对应</b>的目录。<br>"
-            "• <b>程序目录</b>（Program Files 等）下的孤儿 = 软件卸了没清干净，风险低<br>"
-            "• <b>应用数据</b>（AppData 等）下的可能是你的<b>配置/存档</b>，删前先看清<br>"
-            "本功能<b>只报告、不删除</b> —— 要清理由你在资源管理器里自己操作。",
-            "info"))
+            "只报告、不删除。程序目录下的多是卸载残留；应用数据目录的可能含你的配置，"
+            "删前看清。", "info"))
         bar = QHBoxLayout()
         self.cb_empty = QCheckBox("包含空目录（0 字节）")
         self.cb_empty.setToolTip(
@@ -212,10 +209,8 @@ class UwpPanel(Page):
         root.setSpacing(12)
 
         root.addWidget(notice(
-            "这里列出当前用户已安装的 UWP / 商店 / 系统预置应用。\n"
-            "• 卸载只对**当前用户**生效，之后随时能从 Microsoft Store 重新安装（应用数据会清掉）。\n"
-            "• 勾上「同时从系统预置中移除」后，之后新建的用户账户不会再自动装上这些应用（需管理员）。\n"
-            "• 标【关键】/【框架】的是商店、开始菜单宿主、运行时组件等，删了会出问题，已禁止勾选。", "info"))
+            "卸载只对当前用户生效，之后可从商店重装；勾「从系统预置移除」可让新账户"
+            "不再自动安装。标【关键】的已禁勾。", "info"))
 
         b = QHBoxLayout()
         self.btn_uwp_del = btn("卸载所选", "Danger", on_click=self.remove_sel)
@@ -471,14 +466,8 @@ class InstallMonitorPanel(Page):
         root.setSpacing(12)
 
         root.addWidget(notice(
-            "「事前记录」：装软件<b>前</b>点「开始监视」，装完点「停止并查看」，"
-            "它会列出这次安装<b>新增和改动了什么</b>（文件 + 注册表），新增的可以一键清掉。\n"
-            "• 监视期间<b>别的程序也在写文件</b>（日志、输入法词库、显卡驱动等），"
-            "这类标成灰色的「仅供参考」，默认不勾、也不建议删。\n"
-            "• 默认只盯安装常碰的位置（Program Files / ProgramData / "
-            "%LOCALAPPDATA%\\Programs / 桌面 / 开始菜单）；\n"
-            "  装绿色软件或想把配置也一起记录，勾上「含用户数据目录」把整个 "
-            "%LOCALAPPDATA% 与 %APPDATA% 纳入。", "info"))
+            "装前点「开始监视」，装完点「停止并查看」，列出本次新增与改动的文件 / 注册表。"
+            "灰色项是别的程序写的，默认不勾。", "info"))
 
         bar = QHBoxLayout()
         bar.setSpacing(8)

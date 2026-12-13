@@ -38,10 +38,8 @@ class PoliciesPage(Page):
         root.setSpacing(12)
 
         root.addWidget(notice(
-            "<b>为什么会出现“由你的组织管理”？</b><br>"
-            "优化工具为了禁用 Defender、关闭更新、关掉 SmartScreen，会把设置写进组策略分支 "
-            "SOFTWARE\\Policies\\…。Windows 读到这里有值，就认为“有组织在统一管控本机”，"
-            "于是安全中心 / Windows 更新 / Edge 显示“由你的组织管理”。本页就是清掉这些残留。", "info"))
+            "「由你的组织管理」是组策略分支 SOFTWARE\\Policies 里有值导致的；"
+            "本页清掉这些残留。", "info"))
 
         bar = QHBoxLayout()
         self.btn_pol = btn("扫描策略残留", "Primary")

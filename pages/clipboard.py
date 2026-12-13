@@ -69,9 +69,7 @@ class ClipboardPage(Page):
         v1.addLayout(hint)
         root.addWidget(f1, 1)
         root.addWidget(notice(
-            "历史仅存本机（明文 <code>WinToolbox_Data\\state\\clipboard.json</code>），"
-            "靠用户手动清空；<b>进入本页后开始记录</b>，程序关闭即停止、"
-            "不常驻后台。双击条目即可回填到系统剪贴板。", "warn"))
+            "历史仅存本机、靠手动清空；进入本页才开始记录，关闭程序即停止。", "warn"))
 
         self._fill()
         self._register()

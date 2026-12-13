@@ -91,8 +91,7 @@ class PowerPage(Page):
         tip_row.addWidget(self.btn_tip)
         root.addLayout(tip_row)
         self.tip_full = notice(
-            "计划列表上右键 —— 第一项「删除电源计划」、第二项「修改电源计划」（走控制面板）。"
-            "当前生效的计划不能删除：想删它，先用右键「设为当前计划」切到别的计划。",
+            "右键计划可删除或修改；当前生效的计划不能删除，先切到别的计划。",
             "info")
         self.tip_full.setVisible(False)
         root.addWidget(self.tip_full)
@@ -248,10 +247,8 @@ class PowerPage(Page):
         # ---- 核心停泊 + AC/DC 分离（#6）----
         f_cp, v_cp = card("核心停泊与 AC/DC")
         v_cp.addWidget(notice(
-            "核心停泊最小核心数 CPMINCORES：<b>100 = 完全不停泊</b>（核心常开，"
-            "响应更好），<b>0 = 允许系统按负载停泊核心</b>（最省电）。\n"
-            "AC / DC 两路分别对应<b>插电</b>与<b>电池</b>场景。写前自动备份原值到 "
-            "<code>WinToolbox_Data\\state\\</code>，写后回读复核。", "info"))
+            "100 = 完全不停泊（响应更好），0 = 允许按负载停泊（更省电）。"
+            "AC / DC 分别对应插电与电池。", "info"))
         r_cp = QHBoxLayout()
         r_cp.addWidget(QLabel("AC（插电）"))
         self.spin_park_ac = QSpinBox()
@@ -278,8 +275,7 @@ class PowerPage(Page):
         # ---- 硬盘电源（SUB_DISK DISKIDLE）----
         f_disk, v_disk = card("硬盘电源（空闲关闭时间）")
         v_disk.addWidget(notice(
-            "设置机械硬盘空闲多久后自动停转：<b>从不</b> = 不自动停转（秒开无起转延迟，"
-            "台式机推荐）；SSD 无盘片停转，此项基本无感。改后立即生效，写前自动备份。", "info"))
+            "从不 = 不停转（秒开，台式机推荐）；SSD 无盘片停转，此项无关。", "info"))
         r_disk = QHBoxLayout()
         r_disk.addWidget(QLabel("AC（插电）"))
         self.cb_disk_ac = QComboBox()
@@ -309,9 +305,7 @@ class PowerPage(Page):
         # ---- 处理器空闲（禁用 C-State）----
         f_cstate, v_cstate = card("处理器空闲（禁用 C-State）")
         v_cstate.addWidget(notice(
-            "C-State 是 CPU 的空闲省电状态：核心空闲时降频/断电以省电，但唤醒有延迟。"
-            "<b>禁用 C-State</b> 让核心常开待命，降低游戏/音频突发卡顿，代价是更耗电、"
-            "温度更高（台式机推荐，笔记本慎用）。写前自动备份、写后回读复核、可还原。", "info"))
+            "禁用后核心常开待命，减少突发卡顿；更耗电、温度更高（笔记本慎用）。", "info"))
         r_cs = QHBoxLayout()
         r_cs.addWidget(btn("禁用 C-State", "Primary", on_click=self.apply_cpu_idle,
                            tip="禁用 CPU 空闲省电状态，降低突发卡顿（更耗电、温度更高）"))
@@ -328,9 +322,7 @@ class PowerPage(Page):
         # ---- 处理器性能提升模式（Boost）----
         f_boost, v_boost = card("处理器性能提升模式（Boost）")
         v_boost.addWidget(notice(
-            "控制 CPU 睿频/加速的激进程度：<b>禁用</b>=锁基础频率（最省电最凉快）、"
-            "<b>启用</b>=按需睿频（默认）、<b>激进</b>=尽量维持高频（游戏/渲染，更热更耗电）、"
-            "<b>高效启用/高效激进</b>=偏能效的折中。写前备份、回读复核、可还原。", "info"))
+            "禁用 = 锁基础频率（省电凉快），启用 = 按需睿频，激进 = 尽量维持高频（更热）。", "info"))
         r_bo = QHBoxLayout()
         r_bo.addWidget(QLabel("AC（插电）"))
         self.cb_boost_ac = QComboBox()
@@ -359,9 +351,7 @@ class PowerPage(Page):
         # ---- 处理器空闲阈值（IDLEPROMOTE / IDLEDEMOTE）----
         f_thr, v_thr = card("处理器空闲阈值")
         v_thr.addWidget(notice(
-            "空闲提升/降级阈值（0-100%）决定 CPU 进入深空闲（C-State）的难易："
-            "<b>调高阈值</b>=更难进入深空闲=更快响应、更耗电（比禁用 C-State 温和的中间档）。"
-            "写前备份、回读复核、可还原。", "info"))
+            "调高阈值 = 更难进入深空闲 = 响应更快、更耗电（比禁用 C-State 温和）。", "info"))
         r_thr = QHBoxLayout()
         r_thr.addWidget(QLabel("提升阈值"))
         self.sp_thr_promote = QSpinBox()
@@ -388,8 +378,7 @@ class PowerPage(Page):
         # ---- 保持唤醒（防睡眠）----
         f_wake, v_wake = card("保持唤醒（防睡眠）")
         v_wake.addWidget(notice(
-            "把系统睡眠超时设为<b>从不</b>（AC/DC 都 0），下载大文件 / 渲染 / 挂机时不被睡眠打断。"
-            "写前自动备份原睡眠超时、可一键还原。", "info"))
+            "设为从不让下载 / 渲染 / 挂机不被睡眠打断；写前备份、可还原。", "info"))
         r_wk = QHBoxLayout()
         r_wk.addWidget(btn("保持唤醒（从不睡眠）", "Primary", on_click=self.apply_sleep_timeout,
                            tip="把系统睡眠超时设为从不，下载/渲染/挂机不被睡眠打断"))
@@ -504,12 +493,8 @@ class PowerPage(Page):
         r6b.addStretch(1)
         v6.addLayout(r6b)
         v6.addWidget(notice(
-            "关机/重启到点才发命令（/t 0），取消 = 停止定时 + shutdown /a 兜底；"
-            "<b>睡眠无系统级取消</b>，取消 = 本程序在触发前拦截（不真正调用），"
-            "若已进入睡眠则无法远程唤醒。"
-            "<br>「进程退出后」= 只读轮询该 PID（每 2.5 秒查一次进程快照，不注入不挂钩）；"
-            "进程退出即执行所选动作。若 PID 被系统回收复用（同名进程重开也会换号），"
-            "会如实提示「目标进程已退出」并停止，不自动执行。", "warn"))
+            "关机 / 重启到点才执行，可取消；睡眠无法系统级取消（只在触发前拦截）。"
+            "「进程退出后」= 只轮询该 PID，进程退出即执行。", "warn"))
         self._p1.addWidget(f6)
         self._sched_timer = QTimer(self)
         self._sched_timer.setInterval(1000)

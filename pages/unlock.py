@@ -28,9 +28,8 @@ class UnlockPage(Page):
         root.setSpacing(12)
 
         root.addWidget(notice(
-            "本页用 Windows <b>Restart Manager</b> 查出是谁占用了某个文件 / 目录，"
-            "以便你有依据地处理。<b>查询是纯只读操作</b>，绝不结束任何进程；"
-            "只有你在结果里勾选、并再次确认后，才会结束对应进程。", "info"))
+            "用 Restart Manager 查出是谁占用了文件；查询只读，勾选并确认后才会结束进程。",
+            "info"))
 
         # ---- 卡片 1：指定文件 ----
         f1, v1 = card("指定文件")

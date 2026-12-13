@@ -92,15 +92,13 @@ class HealthCheckPage(Page):
         h2.addWidget(btn("修复所选", "Danger", on_click=self.fix_selected))
         v2.addLayout(h2)
         v2.addWidget(notice(
-            "体检全部为只读检查；修复会写入系统（防火墙 / 更新 / DNS 等），"
-            "执行前会二次确认。Defender 只提示、不自动开启。", "info"))
+            "体检只读；修复会写入系统，执行前二次确认。Defender 只提示、不自动开启。", "info"))
         root.addWidget(f2, 1)
 
         # 深度体检卡（热节流事件 / 内存压缩 / 页面合并，均只读）
         f3, v3 = card("深度体检（热节流 / 内存特性）")
         v3.addWidget(notice(
-            "只读探测：近 7 天 CPU 热节流事件（Event ID 37，固件限制频率）、"
-            "内存压缩、页面合并状态。不做任何修改。", "info"))
+            "近 7 天热节流事件、内存压缩、页面合并状态，只读。", "info"))
         self.lb_deep = QLabel("读取中…")
         self.lb_deep.setObjectName("Muted")
         self.lb_deep.setWordWrap(True)

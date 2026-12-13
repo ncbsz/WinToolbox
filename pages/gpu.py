@@ -45,14 +45,8 @@ class GpuPage(Page):
         # （run_cached 第二次会直接回放旧列表，按了跟没按一样）。
         f1, v1 = card("改写显示名", right=btn("刷新设备", on_click=self.reload))
         v1.addWidget(notice(
-            "改的是注册表里的<b>显示名</b>：设备管理器读的那一项"
-            "（<code>Enum\\设备实例\\DeviceDesc</code>）以及驱动实例里的 "
-            "<code>DriverDesc</code> 等，都会一起改，<b>设备管理器 / 任务管理器</b>才会显示新名字。\n"
-            "<b>只改名字，不改变任何实际性能</b>；部分反作弊 / 跑分软件会做校验，改完可能报错。"
-            "原值会自动备份、可一键还原。\n"
-            "改完点「<b>重启显卡</b>」即可立刻生效（只重新加载这一块显卡的驱动，"
-            "<b>不用重启电脑</b>，也不改动任何设置）。"
-            "GPU-Z 之类<b>直接问显卡驱动</b>的软件不一定跟着变。", "warn"))
+            "只改显示名，不影响性能；反作弊 / 跑分软件可能报错。原值已备份，"
+            "改完点「重启显卡」立刻生效（不用重启电脑，不会改动任何设置）。", "warn"))
 
         # 大号预览块：横贯整卡，「现在叫什么 → 会变成什么」一眼看清
         self.lb_preview = QLabel("—")
@@ -197,9 +191,8 @@ class GpuPage(Page):
         self._gpu_switches = {}
         f3, v3 = card("性能开关")
         v3.addWidget(notice(
-            "这是<b>注册表改动</b>：切换前会改系统状态，本项目会自动备份原值"
-            "（写进 <code>WinToolbox_Data\\state\\gpu_switch.json</code>），可一键还原。"
-            "未设置 = 系统默认，与「关」不同，切换时请留意。", "warn"))
+            "切换会改动系统状态；原值自动备份（gpu_switch.json），可一键还原。"
+            "「未设置」= 系统默认，与「关」不同。", "warn"))
         for key, cfg in self._switch_cfg.items():
             row = QHBoxLayout()
             row.setSpacing(10)
@@ -235,9 +228,7 @@ class GpuPage(Page):
         # ---- GPU 锁频（nvidia-smi -lgc / -rgc）----
         f_clk, v_clk = card("GPU 锁频")
         v_clk.addWidget(notice(
-            "锁定核心频率到指定值（`nvidia-smi -lgc`），可减少游戏时频率波动。"
-            "<b>需管理员</b>，<b>临时生效</b>（重启后自动恢复默认）。"
-            "某些笔记本显卡（Max-Q）可能不支持。", "info"))
+            "需管理员，临时生效（重启恢复默认）；部分笔记本显卡可能不支持。", "info"))
         h_clk = QHBoxLayout()
         self.lb_clk = QLabel("读取中…"); self.lb_clk.setObjectName("Mono")
         h_clk.addWidget(self.lb_clk, 1)
@@ -263,9 +254,7 @@ class GpuPage(Page):
         # ---- GPU 功耗墙（nvidia-smi -pl）----
         f_pw, v_pw = card("GPU 功耗墙")
         v_pw.addWidget(notice(
-            "设置功耗上限（`nvidia-smi -pl`），压低功耗可降温度/风扇噪音。"
-            "<b>需管理员</b>，<b>临时生效</b>（重启后自动恢复默认）。"
-            "部分显卡（笔记本 Max-Q / 低端卡）可能不支持。", "info"))
+            "需管理员，临时生效（重启恢复默认）；部分笔记本 / 低端卡可能不支持。", "info"))
         h_pw = QHBoxLayout()
         self.lb_pw = QLabel("读取中…"); self.lb_pw.setObjectName("Mono")
         h_pw.addWidget(self.lb_pw, 1)
@@ -291,8 +280,7 @@ class GpuPage(Page):
         # ---- 4. GPU 偏好（按程序指定显卡，UserGpuPreferences）----
         f4, v4 = card("GPU 偏好（按程序指定显卡）")
         v4.addWidget(notice(
-            "给指定程序绑定显卡：<b>高性能</b>（独立显卡）/ <b>节能</b>（集成显卡）/"
-            "<b>自动</b>。适合双显卡笔记本强制游戏用独显。写前自动备份、可撤销。", "info"))
+            "给指定程序绑定高性能（独显）/ 节能（核显）/ 自动；写前备份、可撤销。", "info"))
         self._gpu_pref_box = QVBoxLayout()
         self._gpu_pref_box.setSpacing(2)
         v4.addLayout(self._gpu_pref_box)
@@ -306,10 +294,7 @@ class GpuPage(Page):
         # ---- 5. Resizable BAR / VRR / MPO / BypassIO 检测（只读）----
         f5, v5 = card("游戏性能检测（ReBAR / VRR / MPO / BypassIO）")
         v5.addWidget(notice(
-            "ReBAR（AMD 叫 SAM）是 BIOS 层的 PCIe 功能；VRR（可变刷新率 / FreeSync / "
-            "G-SYNC）是显示器 + 驱动层功能；MPO 是多平面覆盖（异常时会导致黑屏/花屏）；"
-            "BypassIO 是 DirectStorage 直通 IO（Win11 游戏加载加速）。本工具只做"
-            "<b>只读检测</b>，开启需去 BIOS / 显示器 OSD / 显卡控制面板。", "info"))
+            "只读检测；ReBAR 要在 BIOS 开，VRR 要在显示器 / 显卡设置里开。", "info"))
         self.lb_rebar = QLabel("读取中…"); self.lb_rebar.setObjectName("Muted")
         self.lb_rebar.setWordWrap(True)
         v5.addWidget(self.lb_rebar)

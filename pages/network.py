@@ -91,8 +91,7 @@ class NetworkPage(Page):
         root.addWidget(f4)
         self.render_quality_hist()   # 首次就把历史画出来（读本地 JSON，很轻）
         f2, v2 = card("一键修复")
-        v2.addWidget(notice("重置 Winsock / 协议栈 / 路由表属于强力修复，会改写系统网络配置，"
-                            "执行后需要重启。修复前建议先创建系统还原点。", "warn"))
+        v2.addWidget(notice("会改写系统网络配置，执行后需重启；建议先建还原点。", "warn"))
         self.boxes = {}
         # 复选框文本长（"名称 —— 描述" 一条 454px），2 列并排就要 900+，
         # 800×600 下横向溢出 158px。窄屏降成 1 列（最长那条 454 < 724 视口）。
@@ -117,8 +116,7 @@ class NetworkPage(Page):
         # ---- 网络 QoS 优化（Nagle + QoS 保留带宽） ----
         f_qos, v_qos = card("网络 QoS 优化")
         v_qos.addWidget(notice(
-            "禁用 Nagle 算法可降低小包延迟（网游更明显）；释放 QoS 保留带宽可把 "
-            "Windows 默认留给 QoS 的 20% 带宽也拿出来用。写前自动备份、可一键还原。",
+            "禁用 Nagle 可降低小包延迟；释放 QoS 可多用 20% 带宽。写前备份、可还原。",
             "info"))
         h_nagle = QHBoxLayout()
         self.nagle_pill = pill("读取中…", "")

@@ -115,9 +115,8 @@ class CpuTunePage(Page):
         # ---- 4. 调度增强（自定义核心 / 强亲和 / 优先级 / 工作集） ----
         f35, v35 = card("调度增强（自定义核心 · 优先级 · 工作集）")
         v35.addWidget(notice(
-            "针对上表**选中的进程**生效：点上方快捷按钮可快速勾选核心组合（P/E 核、"
-            "仅物理核、CCD0），再点「应用到选中进程」绑核；「强亲和」会同时贯穿该"
-            "进程的所有线程；还能单独调内存 / IO 优先级、释放工作集。", "info"))
+            "针对上表选中的进程生效；「强亲和」会贯穿它的所有线程。还能调内存 / IO 优先级。",
+            "info"))
         self.sel_grid = QGridLayout(); self.sel_grid.setSpacing(4)
         v35.addLayout(self.sel_grid)
 
@@ -171,9 +170,8 @@ class CpuTunePage(Page):
         # ---- 5. 前台/后台时间片比例（#8）----
         f_ts, v_ts = card("前台时间片（Win32PrioritySeparation）")
         v_ts.addWidget(notice(
-            "控制前台（活动窗口，如游戏）与后台进程的 CPU 时间片比例。"
-            "短时间片 + 前台 3:1 对游戏最友好；改后需<b>重启</b>生效。"
-            "写前自动备份原值、写后回读复核。", "info"))
+            "控制前台与后台的时间片比例；短时间片 + 前台 3:1 对游戏最友好。需重启生效。",
+            "info"))
         r_ts = QHBoxLayout()
         r_ts.addWidget(QLabel("时间片策略"))
         self.cb_timeslice = QComboBox()

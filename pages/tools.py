@@ -104,10 +104,8 @@ class DiskToolsPage(Page):
         bar.addWidget(self.lb_smart)
         v.addLayout(bar)
         v.addWidget(notice(
-            "SMART 是硬盘自己上报的健康数据。<b>需要管理员权限</b>，普通权限读不到会显示"
-            "「—」—— 读不到不等于健康。<br>重点盯 <b>05 重映射 / C5 待映射 / C6 不可校正</b>："
-            "从 0 变成非 0、或持续增长，说明盘在坏；<b>通电小时</b>和<b>已用寿命</b>看老化程度。",
-            "info"))
+            "需管理员权限；读不到时显示「—」，不代表盘有问题。"
+            "重点看 05 / C5 / C6 是否从 0 变非 0。", "info"))
         self.tb_smart = make_table(["ID", "属性", "当前", "最差", "原始值", "状态"])
         self.tb_smart.set_empty_text("点上面「刷新」读取 SMART（约 1~2 秒，需管理员）")
         self.tb_smart.setColumnWidth(0, 58)
@@ -336,11 +334,8 @@ class DiskToolsPage(Page):
         v2.addLayout(h2)
         v.addWidget(f2, 1)
         v.addWidget(notice(
-            "支持文件与<b>目录改名</b>（勾「重命名目录本身」，只在未开启「递归子目录」时可用）、"
-            "以及<b>只改扩展名</b>（主名一字不动）。执行前自动标红冲突（重名 / 非法字符 / "
-            "超长路径 / 目标已存在）并阻止执行。执行后写映射表 "
-            "WinToolbox_Data\\state\\rename_map.json，文件与目录都可用「撤销上次重命名」还原；"
-            "撤销失败逐条列出、不强行改。", "info"))
+            "支持改名与只改扩展名；执行前自动标红冲突并阻止，"
+            "执行后可「撤销上次重命名」还原。", "info"))
         self._rename_files = []
         self._rename_planned = []
         self._rename_is_dir = False      # True = 本次改的是「目录本身」
@@ -622,9 +617,7 @@ class DiskToolsPage(Page):
         self.tree_view.node_clicked.connect(self.tree_drill)
         self.tree_view.node_menu.connect(self.tree_menu)
         v.addWidget(self.tree_view, 1)
-        v.addWidget(notice(
-            "只读展示，不在树图内删除。单击目录下钻、右键打开资源管理器 / 复制路径。"
-            "下钻直接查已扫描缓存，不重新扫描；面积过小的子项会聚合成「其他」。", "info"))
+        v.addWidget(notice("单击下钻，右键打开资源管理器或复制路径。", "info"))
 
         self._tree_sizes = {}
         self._tree_roots = []
@@ -802,11 +795,7 @@ class DiskToolsPage(Page):
         bar.addWidget(self.pill_empty)
         v.addLayout(bar)
         v.addWidget(notice(
-            "扫描范围：下载 / 文档 / 桌面 / 图片 / 视频 / 音乐（跟随系统的真实位置，"
-            "重定向到其它盘的也能扫到）。<br>"
-            "判定：整棵子树里没有任何文件才算空，且只列<b>最上层</b>那个 —— "
-            "删掉父目录时子目录会一起消失。默认只报空闲超过 30 天的，"
-            "避免删掉软件正在使用的临时目录。", "info"))
+            "只列最上层空目录（删父目录会连带子目录）；默认只看空闲 30 天以上的。", "info"))
         f, box = card("空文件夹")
         self.tb_empty = make_table(["", "文件夹", "层级", "空闲时长"], sortable=True)
         attach_reveal(self.tb_empty, lambda t, r: t.item(r, 1).text())
@@ -962,12 +951,7 @@ class DiskToolsPage(Page):
         row2.addStretch(1)
         v.addLayout(row2)
         v.addWidget(notice(
-            "按「大小分组 → SHA-256 校验」两段判定，确认内容完全一致才算重复。<br>"
-            "<b>每组会自动保留最早修改的那一份（不勾）</b>，只勾其余的 —— "
-            "删重复文件时至少要留一份，这是硬规则。<br>"
-            "范围可选「常用位置 / 指定文件夹 / 整个磁盘」：整盘会遍历该盘所有目录"
-            "（系统保护目录会跳过），文件多时要几分钟，期间可随时点「暂停扫描」。",
-            "info"))
+            "按 SHA-256 校验判定重复；每组自动保留最早修改的一份，只勾其余的。", "info"))
         f, box = card("重复文件")
         self.tb_dup = make_table(["", "文件名", "完整路径", "大小", "修改时间"],
                                  sortable=True)
@@ -1173,10 +1157,6 @@ class DiskToolsPage(Page):
         self.pill_usage = pill("未扫描", "")
         bar.addWidget(self.pill_usage)
         v.addLayout(bar)
-        v.addWidget(notice(
-            "一次遍历把每个文件的大小累加到它的各层上级目录，回答"
-            "「<b>空间到底被谁吃了</b>」。范围：下载 / 文档 / 桌面 / 图片 / 视频 / 音乐。",
-            "info"))
         f, box = card("占用 Top 目录")
         self.tb_usage = make_table(["目录", "占用", "占比", "文件数"], sortable=True)
         attach_reveal(self.tb_usage, lambda t, r: t.item(r, 0).text())
@@ -1284,18 +1264,7 @@ class DiskToolsPage(Page):
         v.addWidget(self.lb_dk_stat)
 
         v.addWidget(notice(
-            "直接遍历目录统计，<b>不依赖 Windows 搜索索引</b>"
-            "（索引对系统盘常是关闭的，也常常没建完）。<br>"
-            "<b>只列主文件夹</b>：点一行（或行首的 ▸）才展开它的子文件夹，"
-            "一层一层往下看 —— 这样整盘几十万个目录也不会把界面淹掉。"
-            "同级按<b>占用大小降序</b>排（树形表格不能全局排序，否则父子会错位）。<br>"
-            "<b>扫描时就在长</b>：每扫到一个文件夹立刻显示，大小随扫描进度实时变大"
-            "（还没扫完的数字是「目前已发现」的，扫完即为准值）。<br>"
-            "<b>搜索</b>：按文件夹名找，也能按名字找 <b>≥%d MB 的大文件</b>"
-            "（整盘每个文件都存下来会撑爆内存，所以只记大文件）。<br>"
-            "右键菜单<b>只给 Windows 自带的项</b>（打开 / 复制 / 剪切 / 重命名 / "
-            "删除到回收站 / 命令行 / 属性…）—— 不拉第三方软件塞进来的那些。<br>"
-            "只读扫描，不删任何东西。中途可以点「暂停扫描」，已扫到的会留着。"
+            "只读扫描，不删任何东西。搜索框可按文件夹名找，也能找 ≥%d MB 的大文件。"
             % (S._BIG_FILE_MIN // 1024 // 1024), "info"))
         f, box = card("文件夹占用（点目录展开子级）")
         # ⚠️ 树形结构下**不能**开表头全局排序：一排序父子行就错位了。
@@ -1653,11 +1622,7 @@ class DiskToolsPage(Page):
         v.setContentsMargins(14, 14, 14, 14)
         v.setSpacing(10)
         v.addWidget(notice(
-            "<b>不可恢复</b>：文件会被多轮随机数据覆写后再删除，"
-            "任何恢复软件都找不回来。<br>"
-            "只处理<b>单个文件</b>（目录请先自行展开）；文件需管理员才能覆写，"
-            "普通权限下会如实报失败。<br>"
-            "敏感文件（证书密钥、密码库等）用完请立即清理，不要留在磁盘上。", "warn"))
+            "不可恢复：多轮随机数据覆写后删除；只处理单个文件，需管理员权限。", "warn"))
         bar = QHBoxLayout()
         bar.addWidget(btn("添加文件…", on_click=self.add_shred))
         bar.addWidget(btn("清空列表", on_click=self.clear_shred))
