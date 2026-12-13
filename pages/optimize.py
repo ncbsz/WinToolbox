@@ -98,9 +98,7 @@ class OptimizePage(Page):
         # ---- 游戏模式（一键预设，编排多个性能开关） ----
         f_gm, v_gm = card("🎮 游戏模式")
         v_gm.addWidget(notice(
-            "一键应用一组高性能设置：Boost 激进 + 前台时间片 3:1 + 核心不停泊 + "
-            "禁 CPU 空闲 + 硬件加速 GPU 调度 + MMCSS 低延迟 + 防睡眠 + 计时器 1ms。"
-            "退出时自动还原到进入前的值。", "info"))
+            "一键套用下面勾选的 8 项高性能设置；退出时自动还原到进入前的值。", "info"))
         hb_gm = QHBoxLayout()
         self.gm_pill = pill("未开启", "")
         hb_gm.addWidget(self.gm_pill)
@@ -366,14 +364,6 @@ class OptimizePage(Page):
         v_aw.addLayout(hb_aw)
         self._blk["aw"] = f_aw
 
-        self.policy_note = notice("", "warn")
-        self._blk["policy"] = self.policy_note
-
-        self.lb_preread = QLabel("")
-        self.lb_preread.setObjectName("Muted3")
-        self.lb_preread.setWordWrap(True)
-        self._blk["preread"] = self.lb_preread
-
         # 二级工具条（包一层 widget 才能整体显隐）
         self.bar2 = QWidget()
         bl2 = QHBoxLayout(self.bar2)
@@ -434,62 +424,34 @@ class OptimizePage(Page):
 
     # ---------- 页面装配（分区标题 + 单项开关收纳） ----------
     def _ub_assemble(self, root):
-        """按「说明 → ① 大类 → ② 一键预设 → ③ 其它单项开关（默认收起）」
-        的顺序把已建好的区块装进页面。
+        """按「① 大类 → ② 一键预设 → ③ 其它单项开关（默认收起）」装配。
 
-        背景（2026-12-11 用户反馈）：原先创建即 addWidget，一进页就是 9 张
-        单项开关卡排在前面，既没有一句「这页是干什么的」，也看不到「按大类
-        挑规则」这个主体（要往下滚很久）。这里补上说明与分区标题，并把
-        9 张单项开关卡收进默认折叠的收纳区。
+        2026-12-13 用户反馈：页面上的介绍性大标题 + 原理长文太多，显得乱。
+        因此删掉整张「这个页面能做什么」说明卡、分区副标题、只读检测长句，
+        只保留三行分区标题，让大类卡片直接成为第一屏主体；
+        原理与风险说明仍留在各功能卡自己的提示里（用户展开到那张卡才看到）。
         """
-        # ① 说明卡（只讲「怎么用」；【策略】的细节交给下面的 policy_note 动态说明，
-        #    两处都说会重复，实测页面上一堆同义提示反而更晕）
-        f_intro, v_intro = card("这个页面能做什么")
-        v_intro.addWidget(notice(
-            "系统优化是本软件的<b>核心页</b>：按主题挑优化项，勾选后点"
-            "「<b>应用所选</b>」写入注册表 / 系统设置；每次写入前自动备份，"
-            "可用「还原所选」退回，或「撤销上次优化」整批撤回。<br>"
-            "用法三步：<b>①</b> 在下面挑一个大类 → <b>②</b> 勾选要改的项 → "
-            "<b>③</b> 点「应用所选」，最后用「验证生效」回读确认。", "info"))
-        self.intro_card = f_intro
-        root.addWidget(f_intro)
-        root.addWidget(self._blk["preread"])
-
-        # ② 大类（主体入口）；策略提示紧跟在小节标题下，说明「这些项会写 Policies」
-        self._sec_cats = self._ub_section(
-            "① 按大类挑优化项",
-            "点卡片进入该大类，逐条勾选要修改的项（主体入口）")
+        # ① 大类（主体入口，进页第一屏）
+        self._sec_cats = self._ub_section("① 按大类挑优化项")
         root.addWidget(self._sec_cats)
-        root.addWidget(self._blk["policy"])
         root.addWidget(self._blk["cats"])
 
-        # ③ 一键预设
-        self._sec_gm = self._ub_section(
-            "② 一键预设（不想逐条挑就用这个）",
-            "整组开关一次改完，退出时自动还原到进入前的值")
+        # ② 一键预设
+        self._sec_gm = self._ub_section("② 一键预设")
         root.addWidget(self._sec_gm)
         root.addWidget(self._blk["gm"])
 
-        # ④ 其它单项开关（收纳，默认收起）
+        # ③ 其它单项开关（收纳，默认收起）
         self._sw_bar = QWidget()
         hb = QHBoxLayout(self._sw_bar)
         hb.setContentsMargins(0, 8, 0, 0)
         hb.setSpacing(8)
         _t = QLabel("③ 其它单项开关")
         _t.setObjectName("CardTitle")
-        _s = QLabel("Windows 更新 / Defender / 效率模式 / CPU 缓解 / VBS / "
-                    "MMCSS / NTFS 最后访问 / 8.3 短名 / 音频唤醒，共 9 张卡")
-        _s.setObjectName("Muted3")
-        _s.setWordWrap(True)
-        _tv = QVBoxLayout()
-        _tv.setContentsMargins(0, 0, 0, 0)
-        _tv.setSpacing(2)
-        _tv.addWidget(_t)
-        _tv.addWidget(_s)
-        hb.addLayout(_tv, 1)
+        hb.addWidget(_t, 1)
         self.btn_sw = btn("展开 ▾", on_click=self._sw_toggle,
                           tip="展开 / 收起下面的单项开关卡片（只是收纳，不影响功能）")
-        hb.addWidget(self.btn_sw, 0, Qt.AlignTop)
+        hb.addWidget(self.btn_sw, 0, Qt.AlignVCenter)
         root.addWidget(self._sw_bar)
 
         self.sw_body = QWidget()
@@ -511,8 +473,7 @@ class OptimizePage(Page):
         # ⚠️ sw_body（收纳区里的 9 张单项开关卡：Windows 更新 / Defender / 效率模式…）
         #    必须一起收 —— 漏掉它时，只要用户展开过一次，进小类后这些「关闭类」卡片
         #    仍排在规则明细前面，看起来就像「小类里全是关闭功能」（2026-12-13 反馈）。
-        self._root_only = [f_intro, self._blk["preread"], self._blk["policy"],
-                           self._sec_cats, self._blk["cats"], self._sec_gm,
+        self._root_only = [self._sec_cats, self._blk["cats"], self._sec_gm,
                            self._blk["gm"], self._sw_bar, self.sw_body]
 
     def _sw_toggle(self):
@@ -520,8 +481,8 @@ class OptimizePage(Page):
         self.sw_body.setVisible(self._sw_open)
         self.btn_sw.setText("收起 ▴" if self._sw_open else "展开 ▾")
 
-    def _ub_section(self, title, sub):
-        """分区标题（一行标题 + 一行小字说明），不加卡片边框。"""
+    def _ub_section(self, title, sub=""):
+        """分区标题（默认只一行标题；sub 为空时不增加任何说明文字）。"""
         w = QWidget()
         v = QVBoxLayout(w)
         v.setContentsMargins(0, 6, 0, 0)
@@ -529,23 +490,18 @@ class OptimizePage(Page):
         t = QLabel(title)
         t.setObjectName("CardTitle")
         t.setWordWrap(True)
-        s = QLabel(sub)
-        s.setObjectName("Muted3")
-        s.setWordWrap(True)
         v.addWidget(t)
-        v.addWidget(s)
+        if sub:
+            s = QLabel(sub)
+            s.setObjectName("Muted3")
+            s.setWordWrap(True)
+            v.addWidget(s)
         return w
 
     def refresh(self):
         def got(rules):
             self.rules = rules
-            # 只读预读取：仅统计系统当前值与优化目标一致的项数用于展示。
-            # 绝不自动勾选、绝不写任何系统设置——软件打开时一切保持原样，
-            # 勾选完全由用户手动进行（也不再持久化上次的勾选）。
-            done = len([r for r in rules if r.get("state") is True])
-            self.lb_preread.setText(
-                "已只读检测：当前有 %d 项的系统值已与优化目标一致"
-                "（本软件未做任何修改，所有项默认不勾选）。" % done)
+            # 绝不自动勾选、绝不写任何系统设置：勾选完全由用户手动进行。
             self._update_safe_hint()
             self.build_root()
         # 每次进页都重算状态：规则状态读的是注册表，用户可能在本软件之外
@@ -1340,17 +1296,6 @@ class OptimizePage(Page):
             _w.setVisible(True)
         self.sw_body.setVisible(getattr(self, "_sw_open", False))
 
-        pol = len([r for r in self.rules if r.get("risk") == "policy"])
-        if pol:
-            self.policy_note.setText(
-                "标有【策略】的 %d 项写的是 SOFTWARE\\Policies —— 应用后 Windows 会提示"
-                "“某些设置由你的组织管理”，属正常现象。" % pol)
-            self.policy_note.setVisible(True)
-        else:
-            # 没有策略项就不占位置（空提示条只会增加噪音）
-            self.policy_note.setText("")
-            self.policy_note.setVisible(False)
-
         while self.cat_grid.count():
             it = self.cat_grid.takeAt(0)
             if it.widget():
@@ -1620,7 +1565,7 @@ class OptimizePage(Page):
         info(self, "已恢复全屏优化", os.path.basename(path))
 
     def _update_safe_hint(self):
-        """提示行：说明所有项都要手动勾选，并标出策略项数量。"""
+        """底部一行提示（大类视图）：怎么生效 + 策略项会写组策略。"""
         lb = getattr(self, "lb_safe_hint", None)
         if lb is None:
             return
@@ -1629,10 +1574,10 @@ class OptimizePage(Page):
             return
         pol = len([r for r in self.rules if r.get("risk") == "policy"])
         if pol:
-            lb.setText("打开软件不会改动任何系统设置；手动勾选你要改的项再点“应用所选”才会生效，"
-                       "其中 %d 项标有【策略】。" % pol)
+            lb.setText("勾选后点「应用所选」才生效；【策略】项写组策略，"
+                       "Windows 提示“由你的组织管理”属正常（共 %d 项）" % pol)
         else:
-            lb.setText("打开软件不会改动任何系统设置；手动勾选你要改的项再点“应用所选”才会生效。")
+            lb.setText("勾选后点「应用所选」才生效")
 
     def clear_sel(self):
         self.sel = {}
