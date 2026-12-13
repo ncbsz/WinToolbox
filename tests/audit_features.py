@@ -5933,6 +5933,84 @@ win.goto("driveruninstall")
 pump(0.5)
 chk("driveruninstall" in getattr(win, "pages", {}), "goto('driveruninstall') 能实例化并切页")
 
+print()
+print("=" * 62)
+print("83 页面净留白：删说明卡后不得残留占位行（防「文字没了还留一大块空白」）")
+print("=" * 62)
+# 遍历每页，量「第一个有内容的可见区块」相对内容容器上边距的净留白。
+# 判据：净留白 = 首个有内容 widget 的 y − layout.contentsMargins.top，
+#       正常恒为 0；若 >24px 说明顶部残留空 QLabel / 空容器 / 未收紧的 margin
+#       （2026-12-13 系统优化页「面包屑空行」就是 57px，靠用户截图才发现）。
+from PySide6.QtCore import QPoint
+from PySide6.QtWidgets import QLabel, QScrollArea, QWidget
+
+
+def _gap_first_widget(it):
+    _w = it.widget()
+    if _w is not None:
+        return _w
+    _sub = it.layout()
+    if _sub is not None:
+        for _j in range(_sub.count()):
+            _x = _gap_first_widget(_sub.itemAt(_j))
+            if _x is not None:
+                return _x
+    return None
+
+
+def _gap_is_empty(wd):
+    if isinstance(wd, QLabel):
+        return not wd.text().strip() and wd.pixmap().isNull()
+    _kids = [c for c in wd.findChildren(QWidget) if not c.isHidden()]
+    return len(_kids) == 0 and wd.height() < 12
+
+
+_gap_bad = []
+for _gk, _gn, _gc in win.NAV:
+    try:
+        win.goto(_gk)
+    except Exception:
+        continue
+    pump(1.0)
+    _gp = win.pages.get(_gk)
+    if _gp is None:
+        continue
+    _body = None
+    _sc = getattr(_gp, "page_scroll", None)
+    if isinstance(_sc, QScrollArea) and _sc.widget() is not None:
+        _body = _sc.widget()
+    if _body is None:
+        _l0 = _gp.layout()
+        if _l0 is not None:
+            for _i in range(_l0.count()):
+                _w = _l0.itemAt(_i).widget()
+                if isinstance(_w, QScrollArea) and _w.widget() is not None:
+                    _body = _w.widget()
+                    break
+    if _body is None:
+        _body = _gp
+    _lay = _body.layout()
+    if _lay is None:
+        continue
+    _mt = _lay.contentsMargins().top()
+    _first = None
+    for _i in range(_lay.count()):
+        _w = _gap_first_widget(_lay.itemAt(_i))
+        if _w is None or _w.isHidden():
+            continue
+        if _w.height() <= 2 and _w.sizeHint().height() <= 2:
+            continue
+        if _gap_is_empty(_w):
+            continue
+        _y = _w.mapTo(_body, QPoint(0, 0)).y()
+        _first = _y if _first is None else min(_first, _y)
+    if _first is None:
+        continue
+    if _first - _mt > 24:
+        _gap_bad.append("%s(%dpx)" % (_gk, _first - _mt))
+chk(not _gap_bad, "每页首个有内容区块无异常留白（>24px 的：%s）" % (_gap_bad or "无"))
+win.goto("overview")
+
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
     for f in FAIL:
