@@ -507,10 +507,13 @@ class OptimizePage(Page):
         root.addWidget(self._blk["safe"])
         root.addWidget(self._blk["items"])
 
-        # 只在大类视图显示的部分：进入大类后收起，把屏幕让给规则明细
+        # 只在大类视图显示的部分：进入大类后收起，把屏幕让给规则明细。
+        # ⚠️ sw_body（收纳区里的 9 张单项开关卡：Windows 更新 / Defender / 效率模式…）
+        #    必须一起收 —— 漏掉它时，只要用户展开过一次，进小类后这些「关闭类」卡片
+        #    仍排在规则明细前面，看起来就像「小类里全是关闭功能」（2026-12-13 反馈）。
         self._root_only = [f_intro, self._blk["preread"], self._blk["policy"],
                            self._sec_cats, self._blk["cats"], self._sec_gm,
-                           self._blk["gm"], self._sw_bar]
+                           self._blk["gm"], self._sw_bar, self.sw_body]
 
     def _sw_toggle(self):
         self._sw_open = not self._sw_open
