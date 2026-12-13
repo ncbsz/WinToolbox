@@ -78,22 +78,27 @@ class OptimizePage(Page):
         self.page_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.page_body = QWidget()
         root = QVBoxLayout(self.page_body)
-        root.setContentsMargins(20, 18, 20, 18)
+        root.setContentsMargins(20, 10, 20, 16)
         root.setSpacing(12)
         self.page_scroll.setWidget(self.page_body)
         outer.addWidget(self.page_scroll)
 
-        # 面包屑：根视图留空（页名顶栏已有「系统优化」，再写一遍「全部大类」多余）；
-        # 进大类后才显示「系统 / 具体设置」路径。样式走 Muted，不抢标题视觉。
-        self.crumb = QHBoxLayout()
+        # 面包屑：**整行做成一个 widget**，根视图直接隐藏。
+        # ⚠️ 之前是「QHBoxLayout + 空 QLabel」直接塞进 root：控件看不见但布局行还在，
+        #    删掉顶部说明卡后，这一行空 QLabel 就变成一整块留白（2026-12-13 用户截图）。
+        #    凡是「条件显示的一行」，都要用容器 widget 整体 setVisible，别靠隐藏子控件。
+        self.crumb_w = QWidget()
+        self.crumb = QHBoxLayout(self.crumb_w)
+        self.crumb.setContentsMargins(0, 0, 0, 0)
+        self.crumb.setSpacing(8)
         self.lb_crumb = QLabel("")
         self.lb_crumb.setObjectName("Muted")
         self.crumb.addWidget(self.lb_crumb)
         self.crumb.addStretch(1)
         self.btn_back = btn("‹ 返回大类", on_click=self.go_root)
-        self.btn_back.setVisible(False)
         self.crumb.addWidget(self.btn_back)
-        root.addLayout(self.crumb)
+        self.crumb_w.setVisible(False)          # 根视图无面包屑
+        root.addWidget(self.crumb_w)
 
         # ---- 游戏模式（一键预设，编排多个性能开关） ----
         f_gm, v_gm = card("🎮 游戏模式")
@@ -474,7 +479,7 @@ class OptimizePage(Page):
         """分区标题（默认只一行标题；sub 为空时不增加任何说明文字）。"""
         w = QWidget()
         v = QVBoxLayout(w)
-        v.setContentsMargins(0, 6, 0, 0)
+        v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(2)
         t = QLabel(title)
         t.setObjectName("CardTitle")
@@ -1275,7 +1280,7 @@ class OptimizePage(Page):
     def build_root(self):
         self.current_cat = None
         self.lb_crumb.setText("")
-        self.btn_back.setVisible(False)
+        self.crumb_w.setVisible(False)
         self.bar2.setVisible(False)
         self.item_scroll.setVisible(False)
         self.cat_scroll.setVisible(True)
@@ -1366,7 +1371,7 @@ class OptimizePage(Page):
         self.current_cat = cat
         self.lb_crumb.setText("%s%s  /  %s" % (CAT_ICON.get(cat, ""), CAT_NAME.get(cat, cat),
                                                "具体设置"))
-        self.btn_back.setVisible(True)
+        self.crumb_w.setVisible(True)
         self.bar2.setVisible(True)
         self.cat_scroll.setVisible(False)
         self.item_scroll.setVisible(True)

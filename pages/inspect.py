@@ -57,6 +57,7 @@ class InspectPage(Page):
         self.verdict_reasons = QLabel("")
         self.verdict_reasons.setObjectName("Muted")
         self.verdict_reasons.setWordWrap(True)
+        self.verdict_reasons.setVisible(False)      # 未检测时不留空行
         vv.addWidget(self.verdict_reasons)
         root.addWidget(fv)
 
@@ -165,6 +166,7 @@ class InspectPage(Page):
             self.verdict_reasons.setText("依据：\n" + "\n".join("· " + r for r in reasons))
         else:
             self.verdict_reasons.setText("本次静态核对未发现异常。")
+        self.verdict_reasons.setVisible(True)
         # 分区
         self._clear_sections()
         sections = (self._data or {}).get("sections") or {}
