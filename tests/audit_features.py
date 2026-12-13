@@ -5433,6 +5433,15 @@ chk(sum(len(v) for v in A.SEARCH_EXTRA.values()) >= 40,
 chk("SearchBox" in _app_src.split("_on_draggable_area")[-1].split("def _apply_qss")[0]
     or '("TitleBtn", "TitleBtnClose", "SearchBox")' in _app_src,
     "「SearchBox」加入标题栏拖动排除元组（点搜索框不拖窗口）")
+# 每页都要能被搜索到：NAV 的 key 必须出现在 PAGE_HINT（页名说明）或
+# SEARCH_EXTRA（功能点）里，否则那个页的功能点搜不到（2026-12-13 实测
+# netinfo/hub/contextmenu/deepclean/driveruninstall/oem 6 页漏登记）。
+_nav_ks = {k for k, _n, _c in win.NAV}
+_covered = set(A.PAGE_HINT) | set(A.SEARCH_EXTRA)
+_miss_nav = sorted(_nav_ks - _covered)
+chk(not _miss_nav,
+    "每个 NAV 页都有 PAGE_HINT 或 SEARCH_EXTRA（漏登记的：%s）"
+    % (_miss_nav or "无"))
 # ④ 文件解锁
 chk("class UnlockPage" in _app_only and 'title = "文件解锁"' in _app_only,
     "pages/unlock.py 有 UnlockPage（title=文件解锁）")

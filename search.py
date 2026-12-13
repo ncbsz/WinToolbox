@@ -14,7 +14,41 @@ from PySide6.QtCore import Qt, QTimer, QEvent
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QLineEdit, QListWidget,
                                QListWidgetItem, QApplication)
 
-Entry = namedtuple("Entry", "key title page desc")
+Entry = namedtuple("Entry", "key title page desc py")
+
+# GB2312 一级汉字按拼音排序，用区段首字码位判断声母（零依赖，覆盖 3500 常用字）。
+# 多音字按 GB2312 排序归到固定一个音，搜索场景可接受（另一个音用中文照搜）。
+_GB_PY_BOUNDS = (
+    (0xB0A1, 'a'), (0xB0C5, 'b'), (0xB2C1, 'c'), (0xB4EE, 'd'),
+    (0xB6EA, 'e'), (0xB7A2, 'f'), (0xB8C1, 'g'), (0xB9FE, 'h'),
+    (0xBBF7, 'j'), (0xBFA6, 'k'), (0xC0AC, 'l'), (0xC2E8, 'm'),
+    (0xC4C3, 'n'), (0xC5B6, 'o'), (0xC5BE, 'p'), (0xC6DA, 'q'),
+    (0xC8BB, 'r'), (0xC8F6, 's'), (0xCBFA, 't'), (0xCDDA, 'w'),
+    (0xCEF4, 'x'), (0xD1B9, 'y'), (0xD4D1, 'z'),
+)
+
+
+def pinyin_initials(text):
+    """标题 → 拼音首字母串（如「电源管理」→「dygl」）。汉字转声母、ASCII 字母
+    保留小写，其余字符（数字 / 符号 / 空格）丢弃，方便纯字母前缀匹配。"""
+    out = []
+    for ch in (text or ""):
+        o = ord(ch)
+        if 0x4E00 <= o <= 0x9FFF:
+            try:
+                gb = ch.encode('gbk')
+                if len(gb) == 2:
+                    idx = (gb[0] << 8) | gb[1]
+                    c = ''
+                    for _b, _l in _GB_PY_BOUNDS:
+                        if idx >= _b:
+                            c = _l
+                    out.append(c)
+            except Exception:
+                pass
+        elif ch.isascii() and ch.isalpha():
+            out.append(ch.lower())
+    return ''.join(out)
 
 # 每个 NAV 页的一句话说明（NAV 只带名字，这里补说明给搜索结果用）。
 PAGE_HINT = {
@@ -39,6 +73,14 @@ PAGE_HINT = {
     "settings": "设置：备份恢复、主题、开机自启等偏好",
     "unlock": "文件解锁：查询并结束占用文件的进程",
     "clipboard": "剪贴板历史：记录工具运行期间复制的文本，可搜索、固定、回填与清空",
+    "netinfo": "网络信息：网卡 IP / 网关 / DNS、路由表与收发统计",
+    "healthcheck": "一键体检：系统健康检查与修复（防火墙 / 更新 / DNS 等）",
+    "contextmenu": "右键菜单：禁用 / 删除右键菜单项，可还原",
+    "deepclean": "深度清理：WinSxS 组件存储与旧驱动深度清理",
+    "driveruninstall": "驱动卸载：卸载显卡等驱动（含备份与还原点）",
+    "oem": "OEM 信息：修改系统属性里的制造商 / 型号等信息",
+    "inspect": "一键验机：硬件核对 + 电池健康 + 三档结论报告",
+    "undocenter": "撤销中心：把做过的改动按批次退回原值",
 }
 
 # 各页功能点补充索引：{页 key: ((功能名, 一句话说明), ...)}。
@@ -64,6 +106,7 @@ SEARCH_EXTRA = {
         ("8.3 短文件名", "禁用 8.3 短文件名，减少 NTFS 目录开销"),
         ("短文件名", "禁用 DOS 8.3 短文件名兼容格式"),
         ("音频唤醒", "保持音频设备唤醒，减少笔记本电池模式爆音"),
+        ("效率模式", "关闭 Windows 11 效率模式（EcoQoS），解除对进程的降频限速"),
     ),
     "cputune": (
         ("大小核调度", "把进程绑定到 P 核 / E 核 / 全核"),
@@ -238,6 +281,37 @@ SEARCH_EXTRA = {
         ("页面合并", "检测内存页面合并是否启用"),
         ("深度体检", "热节流事件 + 内存压缩 + 页面合并只读探测"),
     ),
+    # 1.6 补齐：以下 6 页此前漏登记，搜不到功能点
+    "netinfo": (
+        ("网卡信息", "查看全部网卡及其 IP / 网关 / DNS"),
+        ("路由表", "查看系统路由表"),
+        ("收发统计", "查看网卡收发统计与代理设置"),
+    ),
+    "hub": (
+        ("清理与诊断", "垃圾清理 / 注册表 / 系统组件 / 策略 / 文件解锁入口"),
+        ("垃圾清理", "清理临时文件、缓存、回收站"),
+        ("注册表", "清理无效注册表项、右键菜单、备份还原"),
+        ("系统组件", "程序组件、浏览器扩展、文件校验"),
+        ("文件解锁", "查询并结束占用文件的进程"),
+    ),
+    "contextmenu": (
+        ("右键菜单", "禁用 / 删除右键菜单项，可还原"),
+        ("禁用右键项", "禁用 shell 动词 / shellex 扩展，走影子区可还原"),
+    ),
+    "deepclean": (
+        ("深度清理", "WinSxS 组件存储清理与旧驱动删除"),
+        ("WinSxS", "清理 Windows 组件存储（DISM）"),
+        ("旧驱动", "删除旧版驱动包，先备份可还原"),
+    ),
+    "driveruninstall": (
+        ("驱动卸载", "卸载显卡等驱动，含备份与还原点"),
+        ("卸载显卡驱动", "深度卸载 NVIDIA 显卡驱动"),
+        ("还原点", "卸载前自动创建系统还原点"),
+    ),
+    "oem": (
+        ("OEM 信息", "修改系统属性里的制造商 / 型号等"),
+        ("制造商", "自定义系统属性「关于」里的制造商与型号"),
+    ),
 }
 
 
@@ -249,27 +323,30 @@ def build_index(nav, tools, extra=None):
     nav_keys = {k for k, _n, _c in nav}
     name_by_key = {k: n for k, n, _c in nav}
     for key, name, _cls in nav:
-        idx.append(Entry(key, name, name, PAGE_HINT.get(key, "")))
+        idx.append(Entry(key, name, name, PAGE_HINT.get(key, ""),
+                         pinyin_initials(name)))
     for tool in tools:
         tkey, _icon, tname, tdesc, _foot = tool
         # bsod / evtlog 是弹窗不是页，点击落到它们所属的「清理与诊断」大类
         nav_key = tkey if tkey in nav_keys else "hub"
-        idx.append(Entry(nav_key, tname, name_by_key.get("hub", "清理与诊断"), tdesc))
+        idx.append(Entry(nav_key, tname, name_by_key.get("hub", "清理与诊断"),
+                         tdesc, pinyin_initials(tname)))
     for key, items in extra.items():
         page_name = name_by_key.get(key, key)
         for title, desc in items:
-            idx.append(Entry(key, title, page_name, desc))
+            idx.append(Entry(key, title, page_name, desc, pinyin_initials(title)))
     return idx
 
 
 def match(index, query, limit=12):
-    """小写包含匹配。权重：功能名 < 所在页 < 说明；同权重按索引原序。"""
+    """小写包含匹配 + 拼音首字母前缀匹配。
+    权重：功能名 < 所在页 < 说明；同权重按索引原序。"""
     q = (query or "").strip().lower()
     if not q:
         return []
     scored = []
     for i, e in enumerate(index):
-        if q in e.title.lower():
+        if q in e.title.lower() or (e.py and q in e.py):
             w = 0
         elif q in e.page.lower():
             w = 1

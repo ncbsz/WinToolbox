@@ -9,7 +9,8 @@ from PySide6.QtWidgets import (QGraphicsOpacityEffect, QFrame, QLabel,
                                QApplication, QWidget,
                                QVBoxLayout, QHBoxLayout, QSizePolicy,
                                QTableWidgetItem, QPushButton, QTableWidget,
-                               QHeaderView, QAbstractItemView, QMenu)
+                               QHeaderView, QAbstractItemView, QMenu,
+                               QFileDialog)
 
 import theme as T
 
@@ -781,6 +782,81 @@ def _reset_colfit(table):
         cf.reset_user()
 
 
+# ---------------- 表格导出：CSV / Markdown ----------------
+# （2026-12-13 R10）全软件 55 个表格此前只有 1 个能复制，这里统一提供导出。
+# 挂在**表头右键**（表格级操作），所有 make_table 表格自动获得，无需各页改动。
+
+
+def _cell_text(table, r, c):
+    """取单元格文本：优先 item，其次嵌进去的控件（下拉 / 按钮 / 标签 / 勾选）。"""
+    it = table.item(r, c)
+    if it is not None:
+        return (it.text() or "").replace("\n", " ").strip()
+    w = table.cellWidget(r, c)
+    if w is None:
+        return ""
+    if hasattr(w, "currentText"):
+        return (w.currentText() or "").strip()
+    if hasattr(w, "text"):
+        return (w.text() or "").strip()
+    if hasattr(w, "isChecked"):
+        return "已勾选" if w.isChecked() else ""
+    return ""
+
+
+def table_to_rows(table):
+    """表头 + 数据行（纯文本），CSV 与 Markdown 共用。"""
+    headers = []
+    for c in range(table.columnCount()):
+        h = table.horizontalHeaderItem(c)
+        headers.append(h.text() if h is not None else "列%d" % (c + 1))
+    rows = []
+    for r in range(table.rowCount()):
+        rows.append([_cell_text(table, r, c) for c in range(table.columnCount())])
+    return headers, rows
+
+
+def table_to_markdown(table):
+    headers, rows = table_to_rows(table)
+    lines = ["| " + " | ".join(h.replace("|", "\\|") for h in headers) + " |",
+             "| " + " | ".join("---" for _ in headers) + " |"]
+    for row in rows:
+        lines.append("| " + " | ".join(c.replace("|", "\\|") for c in row) + " |")
+    return "\n".join(lines)
+
+
+def export_table_csv(table, path):
+    import csv
+    headers, rows = table_to_rows(table)
+    with open(path, "w", newline="", encoding="utf-8-sig") as f:
+        w = csv.writer(f)
+        w.writerow(headers)
+        w.writerows(rows)
+    return path
+
+
+def _menu_export_csv(table):
+    from ui_base import info, warn
+    default = "表格.csv"
+    path, _ = QFileDialog.getSaveFileName(table, "导出为 CSV", default,
+                                          "CSV 文件 (*.csv)")
+    if not path:
+        return
+    if not path.lower().endswith(".csv"):
+        path += ".csv"
+    try:
+        export_table_csv(table, path)
+        info(table.window(), "已导出到：\n%s" % path)
+    except OSError as e:
+        warn(table.window(), "导出失败", str(e))
+
+
+def _menu_copy_markdown(table):
+    from ui_base import copy_text, info
+    copy_text(table_to_markdown(table))
+    info(table.window(), "已复制 Markdown 表格到剪贴板")
+
+
 def _column_menu(table, pos):
     """表头右键：只放列调整项。
     """
@@ -804,6 +880,11 @@ def _column_menu(table, pos):
     a_stretch = m.addAction("末列自动填满剩余空间")
     a_stretch.setCheckable(True)
     a_stretch.setChecked(hh.stretchLastSection())
+    m.addSeparator()
+    a_csv = m.addAction("导出为 CSV…")
+    a_csv.setEnabled(table.rowCount() > 0)
+    a_md = m.addAction("复制为 Markdown")
+    a_md.setEnabled(table.rowCount() > 0)
 
     act = m.exec(spot)
     if act is None:
@@ -820,6 +901,10 @@ def _column_menu(table, pos):
         hh.setSectionsMovable(a_movable.isChecked())
     elif act is a_stretch:
         hh.setStretchLastSection(a_stretch.isChecked())
+    elif act is a_csv:
+        _menu_export_csv(table)
+    elif act is a_md:
+        _menu_copy_markdown(table)
 
 
 class _ColFit(QObject):
