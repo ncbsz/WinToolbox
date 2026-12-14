@@ -7615,6 +7615,98 @@ def _nvidia_smi_bin():
     return None
 
 
+# ---- NVIDIA 显存 / 功耗（悬浮窗用；独立函数，不动 _nvidia_smi 的既有字段）----
+_NV_EXTRA = {"t": 0.0, "v": None}
+_NV_EXTRA_TTL = 5.0
+
+
+def gpu_nv_extra():
+    """NVIDIA 显存占用 / 功耗：{mem_used_mb, mem_total_mb, power_w, power_limit_w}。
+
+    非 N 卡 / 无 nvidia-smi / 驱动不报 → 返回 None（**不是 0**，让 UI 显示「—」）。
+    5 秒缓存：nvidia-smi 单次约 100ms，没必要每秒拉。
+    """
+    now = time.time()
+    if _NV_EXTRA["v"] is not None and now - _NV_EXTRA["t"] < _NV_EXTRA_TTL:
+        return _NV_EXTRA["v"]
+    p = _nvidia_smi_bin()
+    out_v = None
+    if p:
+        rc, out = run([p, "--query-gpu=memory.used,memory.total,power.draw,power.limit",
+                       "--format=csv,noheader,nounits"], timeout=8)
+        if rc == 0 and out.strip():
+            parts = [x.strip() for x in out.strip().splitlines()[0].split(",")]
+
+            def _num(s):
+                s = (s or "").strip()
+                if not s or s.upper() in ("[N/A]", "N/A", "[NOT SUPPORTED]"):
+                    return None
+                try:
+                    return float(s)
+                except (TypeError, ValueError):
+                    return None
+
+            vals = [_num(x) for x in parts] + [None] * 4
+            out_v = {"mem_used_mb": vals[0], "mem_total_mb": vals[1],
+                     "power_w": vals[2], "power_limit_w": vals[3]}
+    _NV_EXTRA.update(t=now, v=out_v)
+    return out_v
+
+
+# ---- CPU 当前主频（任务管理器同款口径：标称基础频率 × % Processor Performance）----
+_CPU_BASE = {"mhz": None}
+_CPU_FREQ = {"q": None, "t": 0.0, "mhz": None}
+_CPU_FREQ_TTL = 1.0
+
+
+def _cpu_base_mhz():
+    """注册表里的标称基础频率（静态，读一次缓存）。"""
+    if _CPU_BASE["mhz"] is not None:
+        return _CPU_BASE["mhz"]
+    val = None
+    try:
+        with winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE,
+                r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as k:
+            mhz, _t = winreg.QueryValueEx(k, "~MHz")
+            val = int(mhz) or None
+    except Exception:
+        val = None
+    _CPU_BASE["mhz"] = val
+    return val
+
+
+def cpu_freq_mhz():
+    """当前主频（MHz）。读不到返回 None。
+
+    `% Processor Performance` 是相对标称频率的百分比（睿频时 >100），
+    与任务管理器「速度」列同口径。PDH 首样本无效 → 首次调用多半返回 None，
+    1 秒后正常（UI 显示「—」再变数字，不用报错）。
+    """
+    now = time.time()
+    if _CPU_FREQ["t"] > 0 and now - _CPU_FREQ["t"] < _CPU_FREQ_TTL:
+        return _CPU_FREQ["mhz"]
+    base = _cpu_base_mhz()
+    if not base:
+        return None
+    if _CPU_FREQ["q"] is None:
+        q = _PdhQuery(["\\Processor Information(_Total)\\% Processor Performance"])
+        if not q.open():
+            _CPU_FREQ.update(t=now, mhz=None)
+            return None
+        _CPU_FREQ["q"] = q
+    mhz = None
+    try:
+        vals = _CPU_FREQ["q"].collect_and_read() or {}
+        pct = vals.get("\\Processor Information(_Total)\\% Processor Performance")
+        if pct is not None:
+            mhz = int(round(base * pct / 100.0))
+    except Exception:
+        mhz = None
+    _CPU_FREQ.update(t=now, mhz=mhz)
+    return mhz
+
+
 def gpu_clk_lock_get():
     """读当前/最大核心频率（NVIDIA，nvidia-smi）。非 N 卡或无 nvidia-smi 返回 ok=False。"""
     p = _nvidia_smi_bin()

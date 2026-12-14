@@ -6049,6 +6049,15 @@ try:
     chk("S.cpu_percent" in _fwsrc and "S.mem_status" in _fwsrc
         and "S.perf_stats" in _fwsrc and "S.net_info" in _fwsrc,
         "四项数据源齐全（不新起采样线程，复用 server 缓存）")
+    chk("S.cpu_freq_mhz" in _fwsrc and "S.gpu_nv_extra" in _fwsrc,
+        "主频 / 显存已接入悬浮窗")
+    chk(callable(getattr(S, "cpu_freq_mhz", None)),
+        "server.cpu_freq_mhz 存在（标称频率 × % Processor Performance）")
+    chk(callable(getattr(S, "gpu_nv_extra", None)),
+        "server.gpu_nv_extra 存在（显存/功耗，5s 缓存）")
+    for _rk in ('("cpu"', '("mhz"', '("mem"', '("gpu"', '("vram"',
+                '("disk"', '("net"'):
+        chk(_rk in _fwsrc, "7 行指标含 %s" % _rk.strip('("'))
     # 主窗口集成
     chk("_toggle_float" in _app_src and "_act_float" in _app_src,
         "托盘菜单有「显示悬浮窗」入口")
