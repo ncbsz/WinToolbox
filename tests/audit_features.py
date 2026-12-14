@@ -6030,6 +6030,46 @@ for _gk, _gn, _gc in win.NAV:
 chk(not _gap_bad, "每页首个有内容区块无异常留白（>24px 的：%s）" % (_gap_bad or "无"))
 win.goto("overview")
 
+print()
+print("=" * 62)
+print("84 悬浮状态窗（CPU/内存/网速/温度；无边框置顶可拖动，隐藏即停）")
+print("=" * 62)
+try:
+    from PySide6.QtCore import Qt as _QtFW
+    import floatwin as _FW
+
+    chk(hasattr(_FW, "FloatMonitor"), "floatwin.FloatMonitor 存在")
+    _fwsrc = io.open(os.path.join(_root, "floatwin.py"), encoding="utf-8").read()
+    chk("Qt.WindowStaysOnTopHint" in _fwsrc, "窗口置顶（WindowStaysOnTopHint）")
+    chk("Qt.FramelessWindowHint" in _fwsrc and "Qt.Tool" in _fwsrc,
+        "无边框 + Tool 窗口（不占任务栏）")
+    chk("self.timer.stop()" in _fwsrc, "隐藏时停掉定时器（不常驻空转）")
+    chk('"float_pos"' in _fwsrc and "settings_save" in _fwsrc,
+        "位置持久化到 settings（float_pos）")
+    chk("S.cpu_percent" in _fwsrc and "S.mem_status" in _fwsrc
+        and "S.perf_stats" in _fwsrc and "S.net_info" in _fwsrc,
+        "四项数据源齐全（不新起采样线程，复用 server 缓存）")
+    # 主窗口集成
+    chk("_toggle_float" in _app_src and "_act_float" in _app_src,
+        "托盘菜单有「显示悬浮窗」入口")
+    chk("_fw is not None and _fw.isVisible()" in _app_src,
+        "悬浮窗可见时不暂停监测（数字不会冻住）")
+    chk("_maybe_show_float" in _app_src and '"float_on"' in _app_src,
+        "启动时按上次状态恢复（float_on）")
+    # 行为：show → 定时器启动；hide → 停止
+    _fw = _FW.FloatMonitor(win)
+    _fw.setAttribute(_QtFW.WA_DontShowOnScreen, True)
+    _fw.refresh = lambda: None          # 不真取数（首次 PDH 冷启动 2.7s），只验显隐
+    _fw.show()
+    pump(0.3)
+    chk(_fw.timer.isActive(), "show 后 1s 定时器启动")
+    _fw.hide()
+    pump(0.2)
+    chk(not _fw.timer.isActive(), "hide 后定时器停止")
+    _fw.deleteLater()
+except Exception as _e:
+    chk(False, "悬浮窗检查异常：%r" % _e)
+
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
     for f in FAIL:

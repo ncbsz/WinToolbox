@@ -145,6 +145,7 @@ def _pi_static_imports():
     import pages.undocenter        # noqa: F401
     import pages.clipboard         # noqa: F401
     import pages.settings          # noqa: F401
+    import floatwin                # noqa: F401  1.7 悬浮窗（app 里是函数内 import）
 
 
 
@@ -407,7 +408,11 @@ class MainWindow(FramelessWindow):
         self._closing = False
         self._mon_paused = None   # None=未判定；窗口不可见时 True（后台监测已停）
         self._is_max = False
+        self._float = None        # 悬浮状态窗（首次打开或托盘勾选时惰性创建）
+        self._act_float = None
         self._init_tray()
+        # 悬浮窗延迟 1.8s 再建：不拖慢启动；上次开着就自动打开
+        QTimer.singleShot(1800, self._maybe_show_float)
         # 快捷键：F5 = 真重读当前页（on_refresh → reload，不回放缓存）；
         # Ctrl+F = 聚焦本页第一个可见搜索框；Esc = 二级页返回大类（其它页不抢 Esc，
         # 免得和对话框 / 编辑框的 Esc 语义打架）
@@ -840,6 +845,10 @@ class MainWindow(FramelessWindow):
         self.tray.setToolTip("%s v%s" % (APP_NAME, APP_VER))
         menu = QMenu()
         menu.addAction("设置", self._open_settings)
+        self._act_float = menu.addAction("显示悬浮窗")
+        self._act_float.setCheckable(True)
+        self._act_float.setChecked(bool((self.settings or {}).get("float_on")))
+        self._act_float.toggled.connect(self._toggle_float)
         menu.addSeparator()
         menu.addAction("退出", self._real_close)
         # 菜单文字/背景跟随主题（否则深色主题下白字白底看不见）
@@ -847,6 +856,36 @@ class MainWindow(FramelessWindow):
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(self._tray_activated)
         self.tray.show()
+
+    # ---------- 悬浮状态窗（桌面小窗：CPU / 内存 / 网络 / 温度）----------
+    def _maybe_show_float(self):
+        """启动时按上次状态恢复（默认不弹）。"""
+        try:
+            if (self.settings or {}).get("float_on"):
+                self._toggle_float(True)
+        except Exception:
+            pass
+
+    def _toggle_float(self, checked):
+        """托盘菜单勾选走这里：True 显示、False 隐藏。"""
+        if getattr(self, "_closing", False):
+            return
+        if self._float is None:
+            from floatwin import FloatMonitor      # 惰性 import：不拖慢启动
+            self._float = FloatMonitor(self)
+        if checked:
+            self._float.show_monitor()
+        else:
+            self._float.hide_monitor()
+
+    def _sync_float_act(self):
+        """悬浮窗里右键隐藏后，把托盘勾选状态同步回来。"""
+        act = getattr(self, "_act_float", None)
+        if act is None:
+            return
+        on = bool((self.settings or {}).get("float_on"))
+        if act.isChecked() != on:
+            act.setChecked(on)
 
     def _open_settings(self):
         self.showNormal()
@@ -984,6 +1023,13 @@ class MainWindow(FramelessWindow):
         for _k, b, _nm in self._nav_btns:
             _d = b.property("domain")
             b.setIcon(self._nav_icon(_k, _d))
+        # 悬浮窗是独立顶层窗口，不在 pages 里，单独重取颜色
+        _fw = getattr(self, "_float", None)
+        if _fw is not None:
+            try:
+                _fw.apply_theme()
+            except Exception:
+                pass
 
     def _sync_theme_controls(self):
         """标题栏按钮与设置页下拉同步到当前模式。"""
@@ -1627,6 +1673,10 @@ class MainWindow(FramelessWindow):
             paused = bool(self.isMinimized() or self.isHidden())
         except Exception:
             return
+        # 悬浮窗还在显示 → 不能停采样，否则窗里的数字冻住
+        _fw = getattr(self, "_float", None)
+        if _fw is not None and _fw.isVisible():
+            paused = False
         prev = getattr(self, "_mon_paused", None)
         if paused == prev:
             return
