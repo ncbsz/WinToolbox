@@ -43,6 +43,7 @@ TARGETS = (
 
 AUDIT_TIMEOUT = 900
 REGRESS_TIMEOUT = 1800
+SMOKE_BTN_TIMEOUT = 600
 BUILD_TIMEOUT = 1800
 MAX_EXE_MB = 40
 
@@ -175,6 +176,26 @@ def run_regress():
     return ""
 
 
+def run_smoke_buttons():
+    """全功能穷举冒烟：遍历每页每个按钮 click 一遍，报错数必须为 0。
+
+    与回归互补：回归验「关键路径有没有坏」，穷举验「每个按钮点了会不会炸」
+    （缺属性 / None 解引用 / 参数错这类点击即抛的问题）。
+    判据：输出含「报错 0」，且无 [FAIL]。
+    """
+    import re
+    rc, out = _run_cmd([PY, "-u", os.path.join("tests", "smoke_all_buttons.py")],
+                       SMOKE_BTN_TIMEOUT)
+    m = re.search(r"报错 (\d+)", out)
+    bad = (rc != 0) or ("[FAIL]" in out) or (not m) or (int(m.group(1)) != 0)
+    if bad:
+        _log("按钮穷举输出尾部：\n" + out[-1600:])
+        raise RuntimeError("按钮穷举冒烟未通过（rc=%d，%s）"
+                           % (rc, m.group(0) if m else "未找到汇总行"))
+    _log("按钮穷举冒烟通过（%s）" % m.group(0))
+    return m.group(0)
+
+
 def run_build(tmp):
     upx = build_exe.ensure_upx()
     _log("UPX：%s" % upx)
@@ -265,10 +286,11 @@ def main():
         return
 
     if args.skip_tests:
-        _log("\n⚠️  --skip-tests：跳过代码审计与回归测试 —— 本交付物未跑测试！")
+        _log("\n⚠️  --skip-tests：跳过代码审计 / 回归 / 按钮穷举 —— 本交付物未跑测试！")
     else:
         _step("代码审计", run_audit)
         _step("回归测试", run_regress)
+        _step("按钮穷举冒烟", run_smoke_buttons)
 
     tmp = tempfile.mkdtemp(prefix="wtb_ci_")
     _log("临时构建目录：%s" % tmp)
@@ -298,7 +320,7 @@ def main():
     if args.skip_tests:
         _log("  测试：已跳过（--skip-tests）")
     else:
-        _log("  测试：审计 + 回归 均已通过")
+        _log("  测试：审计 + 回归 + 按钮穷举 均已通过")
     _log("交付完成")
 
 
