@@ -6143,6 +6143,37 @@ try:
 except Exception as _e:
     chk(False, "系统快照检查异常：%r" % _e)
 
+print()
+print("=" * 62)
+print("86 自定义清理项（用户目录纳入一键清理）")
+print("=" * 62)
+try:
+    chk(callable(getattr(S, "custom_junk_load", None)), "server.custom_junk_load 存在")
+    chk(callable(getattr(S, "custom_junk_add", None)), "server.custom_junk_add 存在")
+    chk(callable(getattr(S, "custom_junk_del", None)), "server.custom_junk_del 存在")
+    _jsrc = io.open(os.path.join(_root, "server.py"), encoding="utf-8").read()
+    chk("for t in custom_junk_load():" in _jsrc and "out.append(t2)" in _jsrc,
+        "junk_targets 末尾合并自定义项（group=自定义）")
+    import pages.cleanup as _CLP
+    chk(hasattr(_CLP.CleanupPage, "_custom_add"), "清理页提供 _custom_add")
+    chk(hasattr(_CLP.CleanupPage, "_custom_refresh"), "清理页提供 _custom_refresh")
+    # 行为：add → junk_targets 含它 → 重复拒 → del
+    _tp = r"C:\Windows\Temp"
+    _ok, _mid = S.custom_junk_add("", _tp, "ok")
+    chk(_ok is True, "添加成功")
+    chk(any(t.get("path") == _tp and t.get("group") == "自定义"
+            for t in (S.junk_targets() or [])),
+        "junk_targets 合并了自定义项")
+    _ok2, _m2 = S.custom_junk_add("", _tp, "ok")
+    chk(_ok2 is False and "已存在" in _m2, "重复路径被拒")
+    for _i in S.custom_junk_load():
+        if (_i.get("path") or "").rstrip("\\/") == _tp:
+            S.custom_junk_del(_i["id"])
+    chk(not any((i.get("path") or "").rstrip("\\/") == _tp
+                for i in S.custom_junk_load()), "删除后不再残留")
+except Exception as _e:
+    chk(False, "自定义清理项检查异常：%r" % _e)
+
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
     for f in FAIL:

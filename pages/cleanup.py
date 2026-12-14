@@ -129,9 +129,74 @@ class CleanupPage(Page):
         v_sh.addLayout(r_sh)
         root.addWidget(f_sh)
 
+        # ---- 自定义清理项（用户自己的目录，纳进一键清理） ----
+        f_cu, v_cu = card("自定义清理项")
+        v_cu.addWidget(notice(
+            "添加你自己的缓存 / 日志目录，纳入上面的扫描与清理。清理会递归删目录内文件、"
+            "跳过被占用的。", "info"))
+        r_cu = QHBoxLayout()
+        self.ed_custom = QLineEdit()
+        self.ed_custom.setPlaceholderText("要清理的目录路径，例如 D:\\某软件\\Cache")
+        r_cu.addWidget(self.ed_custom, 1)
+        self.btn_custom_add = btn("添加", "Primary", on_click=self._custom_add)
+        r_cu.addWidget(self.btn_custom_add)
+        v_cu.addLayout(r_cu)
+        self.custom_box = QVBoxLayout()
+        self.custom_box.setSpacing(6)
+        v_cu.addLayout(self.custom_box)
+        root.addWidget(f_cu)
+        self._custom_refresh()
+
         # 全选 / 全不选（挂在顶部工具条「清理所选」右侧）
         self.btn_all = select_all_button(self.table, on_changed=self.update_sum)
         bar.insertWidget(bar.indexOf(self.btn_clean) + 1, self.btn_all)
+
+    # ---------- 自定义清理项 ----------
+    def _custom_refresh(self):
+        while self.custom_box.count():
+            it = self.custom_box.takeAt(0)
+            w = it.widget()
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
+        items = S.custom_junk_load()
+        if not items:
+            lb = QLabel("还没有自定义项。上面输入目录路径点「添加」即可纳入一键清理。")
+            lb.setObjectName("Muted3")
+            lb.setWordWrap(True)
+            self.custom_box.addWidget(lb)
+            return
+        for it in items:
+            row = QWidget()
+            h = QHBoxLayout(row)
+            h.setContentsMargins(0, 0, 0, 0)
+            h.setSpacing(8)
+            nm = QLabel(it.get("name") or "")
+            nm.setToolTip(it.get("path") or "")
+            h.addWidget(nm, 1)
+            pth = QLabel(it.get("path") or "")
+            pth.setObjectName("Muted3")
+            pth.setToolTip(it.get("path") or "")
+            h.addWidget(pth, 2)
+            h.addWidget(btn("删除", on_click=lambda _c=False, cid=it["id"]:
+                            self._custom_del(cid)))
+            self.custom_box.addWidget(row)
+
+    def _custom_add(self):
+        path = (self.ed_custom.text() or "").strip()
+        if not path:
+            return warn(self, "请输入目录路径")
+        ok, msg = S.custom_junk_add("", path, "ok")
+        if ok:
+            self.ed_custom.clear()
+            info(self, "已添加，重新扫描后即可见体积")
+            self._custom_refresh()
+        else:
+            warn(self, msg or "添加失败")
+
+    def _custom_del(self, cid):
+        S.custom_junk_del(cid)
+        self._custom_refresh()
 
     def first_show(self):
         """首次进入**自动扫一遍最新的**：扫描期间显示「扫描中…」+ 进度条，

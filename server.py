@@ -4334,8 +4334,57 @@ def net_port_kill(pid):
 
 
 
+_CUSTOM_JUNK = os.path.join(DATA, "custom_junk.json")
+
+
+def custom_junk_load():
+    """用户自定义清理项（只读；文件缺失 / 损坏返回 []）。"""
+    try:
+        with open(_CUSTOM_JUNK, "r", encoding="utf-8") as f:
+            d = json.load(f)
+        if isinstance(d, list):
+            return [x for x in d if isinstance(x, dict) and x.get("path")]
+    except (OSError, ValueError):
+        pass
+    return []
+
+
+def custom_junk_save(items):
+    try:
+        with open(_CUSTOM_JUNK, "w", encoding="utf-8") as f:
+            json.dump(items, f, ensure_ascii=False, indent=1)
+        return True
+    except OSError:
+        return False
+
+
+def custom_junk_add(name, path, level="ok"):
+    """新增自定义清理项（递归清理该目录内文件）。返回 (ok, msg)。"""
+    path = (path or "").strip().strip('"').rstrip("\\/")
+    if not path:
+        return False, "路径不能为空"
+    items = custom_junk_load()
+    if any((i.get("path") or "").rstrip("\\/") == path for i in items):
+        return False, "该路径已存在"
+    import uuid
+    item = {
+        "id": "custom_" + uuid.uuid4().hex[:8],
+        "name": (name or "").strip() or os.path.basename(path) or path,
+        "path": path, "kind": "clear", "group": "自定义",
+        "level": level if level in ("ok", "caution") else "ok",
+        "what": "用户自定义清理项",
+    }
+    items.append(item)
+    return (True, "") if custom_junk_save(items) else (False, "保存失败")
+
+
+def custom_junk_del(cid):
+    items = [i for i in custom_junk_load() if i.get("id") != cid]
+    return custom_junk_save(items)
+
+
 def junk_targets(age_scale=1.0):
-    """可清理项清单（分类：常规清理 / 浏览器缓存 / 系统缓存）。
+    """可清理项清单（分类：常规清理 / 浏览器缓存 / 系统缓存 + 用户自定义）。
     """
     win = os.environ.get("SystemRoot", r"C:\Windows")
     lad = os.environ.get("LOCALAPPDATA", "")
@@ -4553,6 +4602,11 @@ def junk_targets(age_scale=1.0):
     for t in out:
         base = t.get("age") or 0
         t["min_age_hours"] = int(round(float(base) * sc))
+    # 用户自定义清理项：结构与内置项一致（group=自定义，无年龄阈值）
+    for t in custom_junk_load():
+        t2 = dict(t)
+        t2.setdefault("min_age_hours", 0)
+        out.append(t2)
     return out
 
 
