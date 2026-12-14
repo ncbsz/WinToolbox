@@ -756,6 +756,13 @@ from services.snapshot import (
     snapshot_restore,
     snapshot_delete,
 )
+from services.fps import (
+    presentmon_path,
+    fps_available,
+    fps_start,
+    fps_stop,
+    fps_snapshot,
+)
 
 
 

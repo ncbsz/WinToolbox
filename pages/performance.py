@@ -227,6 +227,47 @@ class PerfPage(Page):
         v5.addWidget(self.lb_leak)
         root.addWidget(f5)
 
+        # ---- FPS / 1%Low 监测（捆绑 Intel PresentMon，按需启动不常驻）----
+        f_fps, v_fps = card("FPS / 1%Low 监测")
+        v_fps.addWidget(notice(
+            "捆绑 Intel PresentMon（需管理员）实时采集帧时间；填游戏进程名后开始，"
+            "停止即关闭采集，不常驻。", "info"))
+        b_fps = QHBoxLayout()
+        b_fps.addWidget(QLabel("进程名"))
+        self.ed_fps = QLineEdit()
+        self.ed_fps.setPlaceholderText("例如 game.exe（不带路径）")
+        self.ed_fps.setMaximumWidth(260)
+        b_fps.addWidget(self.ed_fps)
+        self.btn_fps = btn("开始监测", "Primary", on_click=self._fps_toggle)
+        self.btn_fps.setEnabled(self.win.admin_mode)
+        b_fps.addWidget(self.btn_fps)
+        b_fps.addStretch(1)
+        self.lb_fps_stat = QLabel("")
+        self.lb_fps_stat.setObjectName("Muted")
+        b_fps.addWidget(self.lb_fps_stat)
+        v_fps.addLayout(b_fps)
+        g_fps = QHBoxLayout()
+        g_fps.setSpacing(24)
+        self._fps_vals = {}
+        for key, lab in (("fps", "FPS"), ("avg", "平均"),
+                         ("p1", "1% Low"), ("p01", "0.1% Low")):
+            col = QVBoxLayout()
+            k = QLabel(lab)
+            k.setObjectName("StatK")
+            vv = QLabel("—")
+            vv.setObjectName("StatV")
+            col.addWidget(k)
+            col.addWidget(vv)
+            g_fps.addLayout(col)
+            self._fps_vals[key] = vv
+        g_fps.addStretch(1)
+        v_fps.addLayout(g_fps)
+        root.addWidget(f_fps)
+
+        self._fps_timer = QTimer(self)
+        self._fps_timer.setInterval(500)
+        self._fps_timer.timeout.connect(self._fps_tick)
+
         self._leak_samples = []          # 主进程（第一个）的采样点，保留给外部兼容
         self._leak_pid = None
         self._leak_targets = []          # [(pid, name, color_key)]
@@ -322,6 +363,47 @@ class PerfPage(Page):
                 self.bars["net"][2].setValue(pct)
         Tasks.run(self, S.net_info, got,
                   on_fail=lambda *_: None)  # 刻意静默：1 秒轮询，不能弹框
+
+    # ---------- FPS / 1%Low 监测 ----------
+    def _fps_toggle(self):
+        if S.fps_snapshot().get("running"):
+            S.fps_stop()
+            self._fps_timer.stop()
+            self.btn_fps.setText("开始监测")
+            self.lb_fps_stat.setText("已停止")
+            return
+        name = (self.ed_fps.text() or "").strip()
+        ok, msg = S.fps_start(name)
+        if ok:
+            self.btn_fps.setText("停止")
+            self._fps_timer.start()
+            self.lb_fps_stat.setText(msg)
+        else:
+            warn(self, msg)
+
+    def _fps_tick(self):
+        s = S.fps_snapshot()
+        if not s.get("running"):
+            self._fps_timer.stop()
+            self.btn_fps.setText("开始监测")
+            self.lb_fps_stat.setText("采集已结束（游戏进程退出了？）")
+            return
+
+        def _fmt(v):
+            return "%.1f" % v if v and v > 0 else "—"
+
+        self._fps_vals["fps"].setText(_fmt(s.get("fps")))
+        self._fps_vals["avg"].setText(_fmt(s.get("avg")))
+        self._fps_vals["p1"].setText(_fmt(s.get("p1")))
+        self._fps_vals["p01"].setText(_fmt(s.get("p01")))
+        self.lb_fps_stat.setText("已采集 %d 帧" % s.get("frames", 0))
+
+    def on_exit(self):
+        """退出时停掉 PresentMon 子进程，别留孤儿进程。"""
+        try:
+            S.fps_stop()
+        except Exception:
+            pass
 
     def refresh(self):
         self.load_procs()
