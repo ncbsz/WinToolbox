@@ -6069,12 +6069,41 @@ try:
     _fw = _FW.FloatMonitor(win)
     _fw.setAttribute(_QtFW.WA_DontShowOnScreen, True)
     _fw.refresh = lambda: None          # 不真取数（首次 PDH 冷启动 2.7s），只验显隐
+    _fw._save_settings = lambda: None   # 别真写用户 settings.json
     _fw.show()
     pump(0.3)
     chk(_fw.timer.isActive(), "show 后 1s 定时器启动")
     _fw.hide()
     pump(0.2)
     chk(not _fw.timer.isActive(), "hide 后定时器停止")
+
+    # 纵向/横向布局 + 指标开关 + 透明度（1.7 增强）
+    chk("set_mode" in _fwsrc and '"float_mode"' in _fwsrc, "布局切换并持久化（float_mode）")
+    chk("set_row_on" in _fwsrc and '"float_rows"' in _fwsrc, "指标开关并持久化（float_rows）")
+    chk("set_opacity" in _fwsrc and '"float_opacity"' in _fwsrc,
+        "透明度并持久化（float_opacity）")
+    chk("ControlModifier" in _fwsrc and "wheelEvent" in _fwsrc, "Ctrl+滚轮调透明度")
+    _fw.show()
+    pump(0.2)
+    _fw.set_mode("h")
+    chk(_fw._mode == "h" and len(_fw.vals) == 7, "切横向后仍是 7 格")
+    _fw.set_mode("v")
+    chk(_fw._mode == "v" and len(_fw.vals) == 7, "切回纵向 7 行")
+    _fw.set_row_on("mhz", False)
+    chk(len(_fw.vals) == 6 and "mhz" not in _fw.vals, "关掉「主频」后剩 6 项")
+    _fw.set_row_on("mhz", True)
+    chk(len(_fw.vals) == 7, "重新打开后恢复 7 项")
+    for _k in _FW.FloatMonitor._ALL_KEYS:
+        _fw.set_row_on(_k, False)
+    chk(len(_fw.vals) >= 1, "不允许全部关闭（剩 %d 项）" % len(_fw.vals))
+    for _k in _FW.FloatMonitor._ALL_KEYS:
+        _fw.set_row_on(_k, True)
+    _fw.set_opacity(0.7)
+    chk(abs(_fw.windowOpacity() - 0.7) < 0.02,
+        "透明度 70%% 生效（%.2f）" % _fw.windowOpacity())
+    _fw.set_opacity(0.05)
+    chk(_fw.windowOpacity() >= 0.4, "透明度下限夹到 0.4（%.2f）" % _fw.windowOpacity())
+    _fw.hide()
     _fw.deleteLater()
 except Exception as _e:
     chk(False, "悬浮窗检查异常：%r" % _e)

@@ -6,15 +6,16 @@
   （cpu_percent / cpu_freq_mhz / mem_status / perf_stats / gpu_nv_extra / net_info），
   与主界面同一条节奏；
 - **隐藏即停**：窗口不可见时 QTimer 停掉，不留常驻空转；
-- 分层节奏：主指标 1s；网络 / 磁盘 2s；显存/功耗走 server 侧 5s 缓存；
+- 分层节奏：主指标 1s；网络 2s；显存/功耗走 server 侧 5s 缓存；
 - 逐项独立 try：某一项读不到只影响自己（显示「—」），不影响其它行；
-- 开关与位置存 `win.settings`（float_on / float_pos）。
+- 开关与位置存 `win.settings`（float_on / float_pos / float_mode /
+  float_rows / float_opacity）。
 
 口径参考 PerfOverlay（桌面性能检测）：读不到返回 None 而不是 0、单项失败不整体降级。
 """
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QMenu,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QFrame, QGridLayout, QHBoxLayout,
+                               QLabel, QMenu, QVBoxLayout, QWidget)
 
 import server as S
 import theme as T
@@ -35,6 +36,7 @@ class FloatMonitor(QWidget):
              ("vram", "显存", "已用 / 总量（NVIDIA）"),
              ("disk", "磁盘", "全盘读 / 写 MB/s"),
              ("net", "网络", "下行 / 上行 Mbps"))
+    _ALL_KEYS = tuple(k for k, _t, _p in _ROWS)
 
     def __init__(self, win):
         super().__init__(None, Qt.FramelessWindowHint | Qt.Tool
@@ -43,50 +45,146 @@ class FloatMonitor(QWidget):
         self._drag = None
         self._busy = False
         self._tick_i = 0
+        st = win.settings or {}
+        self._mode = st.get("float_mode") or "v"        # v=纵向 h=横向
+        rows = st.get("float_rows")
+        self._on = set(rows) & set(self._ALL_KEYS) if rows else set(self._ALL_KEYS)
+        if not self._on:                                 # 全关会只剩空框，强制留一项
+            self._on = {"cpu"}
+        self._shown = {}
+        self._last = {}
+        self._labels = {k: t for k, t, _p in self._ROWS}
+
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setWindowTitle("悬浮监控")
-        self.setToolTip("双击打开主界面 · 右键更多")
-        self.setFixedWidth(226)
+        self.setToolTip("双击打开主界面 · Ctrl+滚轮调透明度 · 右键更多")
 
-        body = QFrame(self)
-        body.setObjectName("FloatBody")
+        self._body = QFrame(self)
+        self._body.setObjectName("FloatBody")
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        outer.addWidget(body)
-        lay = QVBoxLayout(body)
-        lay.setContentsMargins(12, 8, 12, 8)
-        lay.setSpacing(3)
+        outer.addWidget(self._body)
+        self._body_lay = QVBoxLayout(self._body)
+        self._body_lay.setContentsMargins(12, 8, 12, 8)
+        self._body_lay.setSpacing(3)
 
         self.vals = {}
         self.subs = {}
-        for key, text, tip in self._ROWS:
-            row = QHBoxLayout()
-            row.setSpacing(6)
-            lb_k = QLabel(text)
-            lb_k.setObjectName("FloatKey")
-            lb_k.setToolTip(tip)
-            lb_v = QLabel("…")          # 首帧要 2~3 秒（PDH 冷启动），先占位
-            lb_v.setObjectName("FloatVal")
-            lb_v.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            lb_v.setMinimumWidth(84)
-            lb_s = QLabel("")
-            lb_s.setObjectName("FloatSub")
-            lb_s.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            lb_s.setMinimumWidth(54)
-            row.addWidget(lb_k)
-            row.addStretch(1)
-            row.addWidget(lb_v)
-            row.addWidget(lb_s)
-            lay.addLayout(row)
-            self.vals[key] = lb_v
-            self.subs[key] = lb_s
+        self._rebuild()
 
         self.timer = QTimer(self)
         self.timer.setInterval(1000)
         self.timer.timeout.connect(self.refresh)
 
         self.apply_theme()
+        try:
+            op = float((win.settings or {}).get("float_opacity") or 0.96)
+        except Exception:
+            op = 0.96
+        self.setWindowOpacity(max(0.4, min(1.0, op)))
         self._restore_pos()
+
+    # ---------------------------------------------------------------- 布局
+    def _clear_layout(self, lay):
+        while lay.count():
+            it = lay.takeAt(0)
+            w = it.widget()
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
+                continue
+            sub = it.layout()
+            if sub is not None:
+                self._clear_layout(sub)
+
+    def _rebuild(self):
+        """按当前模式（纵向/横向）与可见项重建内容区。"""
+        self._clear_layout(self._body_lay)
+        self.vals, self.subs = {}, {}
+        visible = [r for r in self._ROWS if r[0] in self._on]
+
+        if self._mode == "h":
+            grid = QGridLayout()
+            grid.setContentsMargins(0, 0, 0, 0)
+            grid.setHorizontalSpacing(14)
+            grid.setVerticalSpacing(6)
+            for i, (key, text, tip) in enumerate(visible):
+                cell = QWidget()
+                cv = QVBoxLayout(cell)
+                cv.setContentsMargins(0, 0, 0, 0)
+                cv.setSpacing(1)
+                lb_v = QLabel("…")
+                lb_v.setObjectName("FloatVal")
+                lb_v.setToolTip(tip)
+                lb_s = QLabel(text)
+                lb_s.setObjectName("FloatSub")
+                lb_s.setToolTip(tip)
+                cv.addWidget(lb_v)
+                cv.addWidget(lb_s)
+                # 奇数项时最后一项跨两列，右下角不留半格空白
+                if i == len(visible) - 1 and len(visible) % 2 == 1:
+                    grid.addWidget(cell, i // 2, 0, 1, 2)
+                else:
+                    grid.addWidget(cell, i // 2, i % 2)
+                self.vals[key] = lb_v
+                self.subs[key] = lb_s
+            self._body_lay.addLayout(grid)
+            self.setFixedWidth(272)
+        else:
+            for key, text, tip in visible:
+                row_w = QWidget()
+                row = QHBoxLayout(row_w)
+                row.setContentsMargins(0, 0, 0, 0)
+                row.setSpacing(6)
+                lb_k = QLabel(text)
+                lb_k.setObjectName("FloatKey")
+                lb_k.setToolTip(tip)
+                lb_v = QLabel("…")
+                lb_v.setObjectName("FloatVal")
+                lb_v.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                lb_v.setMinimumWidth(84)
+                lb_s = QLabel("")
+                lb_s.setObjectName("FloatSub")
+                lb_s.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                lb_s.setMinimumWidth(54)
+                row.addWidget(lb_k)
+                row.addStretch(1)
+                row.addWidget(lb_v)
+                row.addWidget(lb_s)
+                self._body_lay.addWidget(row_w)
+                self.vals[key] = lb_v
+                self.subs[key] = lb_s
+            self.setFixedWidth(226)
+        # 重建后立刻把上一拍数据铺上，别变回「…」
+        if self._last:
+            self._render(self._last, raw=True)
+
+    def set_mode(self, mode):
+        if mode not in ("v", "h") or mode == self._mode:
+            return
+        self._mode = mode
+        self.win.settings["float_mode"] = mode
+        self._save_settings()
+        self._rebuild()
+        self.apply_theme()
+
+    def set_row_on(self, key, on):
+        if on:
+            self._on.add(key)
+        else:
+            if len(self._on) <= 1:
+                return                                    # 至少留一项
+            self._on.discard(key)
+        self.win.settings["float_rows"] = [k for k in self._ALL_KEYS if k in self._on]
+        self._save_settings()
+        self._rebuild()
+        self.apply_theme()
+
+    def set_opacity(self, v):
+        v = max(0.4, min(1.0, float(v)))
+        self.setWindowOpacity(v)
+        self.win.settings["float_opacity"] = round(v, 2)
+        self._save_settings()
 
     # ---------------------------------------------------------------- 外观
     def apply_theme(self):
@@ -121,6 +219,12 @@ class FloatMonitor(QWidget):
     def _save_pos(self):
         try:
             self.win.settings["float_pos"] = [self.x(), self.y()]
+            self._save_settings()
+        except Exception:
+            pass
+
+    def _save_settings(self):
+        try:
             settings_save(self.win.settings)
         except Exception:
             pass
@@ -131,7 +235,7 @@ class FloatMonitor(QWidget):
             return
         self._busy = True
         self._tick_i += 1
-        slow = (self._tick_i % 2 == 1)          # 网络 / 磁盘 2 秒一次
+        slow = (self._tick_i % 2 == 1)          # 网络 2 秒一次
 
         def work():
             out = {}
@@ -184,61 +288,82 @@ class FloatMonitor(QWidget):
 
     def _got(self, d):
         self._busy = False
-        d = d or {}
+        self._last = d or {}
+        self._render(self._last)
 
-        def g(key):
-            return d.get(key)
+    @staticmethod
+    def _mbs(v):
+        if v is None:
+            return "—"
+        if v >= 1024.0:
+            return "%.1fG" % (v / 1024.0)
+        if v >= 100.0:
+            return "%.0f" % v
+        return "%.1f" % v
 
-        def pct(v):
-            return "—" if v is None else "%.0f%%" % v
-
-        # CPU 占用 + 温度
-        self.vals["cpu"].setText(pct(g("cpu")))
-        ct = g("cpu_temp")
-        self.subs["cpu"].setText("—" if ct is None else "%.0f°" % ct)
-
-        # 主频
-        mhz = g("mhz")
-        self.vals["mhz"].setText("—" if mhz is None else "%.2f GHz" % (mhz / 1000.0))
-
-        # 内存占用 + 已用/总量
-        self.vals["mem"].setText(pct(g("mem")))
-        mu, mt = g("mem_used_gb"), g("mem_total_gb")
-        self.subs["mem"].setText("—" if (mu is None or mt is None)
-                                 else "%.0f/%.0fG" % (mu, mt))
-
-        # GPU 占用 + 温度
-        self.vals["gpu"].setText(pct(g("gpu")))
-        gt = g("gpu_temp")
-        self.subs["gpu"].setText("—" if gt is None else "%.0f°" % gt)
-
-        # 显存（N 卡；非 N 卡显示 —）
-        vu, vt = g("vram_used_mb"), g("vram_total_mb")
-        self.vals["vram"].setText("—" if (vu is None or vt is None)
-                                  else "%.1f/%.1fG" % (vu / 1024.0, vt / 1024.0))
-
-        # 磁盘读写（全盘求和，MB/s）。某拍没取到就保留上一次的值，别闪成「—」
-        def _mbs(v):
-            if v is None:
-                return "—"
-            if v >= 1024.0:
-                return "%.1fG" % (v / 1024.0)
-            if v >= 100.0:
-                return "%.0f" % v
-            return "%.1f" % v
-
-        dr, dw = g("disk_r"), g("disk_w")
-        if not (dr is None and dw is None):
-            self.vals["disk"].setText("R%s W%s" % (_mbs(dr), _mbs(dw)))
-
-        # 网络（2 秒一拍；没取到也保留上一次）
-        net = g("net")
-        if net is not None:
+    def _fmt(self, key, d):
+        """返回 (主值, 副值)；这一拍没有该项数据时返回 (None, None)。"""
+        g = d.get
+        if key == "cpu":
+            c = g("cpu")
+            if c is None:
+                return None, None
+            ct = g("cpu_temp")
+            return "%.0f%%" % c, ("—" if ct is None else "%.0f°" % ct)
+        if key == "mhz":
+            m = g("mhz")
+            return (None, None) if m is None else ("%.2f GHz" % (m / 1000.0), "")
+        if key == "mem":
+            m = g("mem")
+            if m is None:
+                return None, None
+            mu, mt = g("mem_used_gb"), g("mem_total_gb")
+            return ("%.0f%%" % m,
+                    "—" if (mu is None or mt is None) else "%.0f/%.0fG" % (mu, mt))
+        if key == "gpu":
+            u = g("gpu")
+            if u is None:
+                return None, None
+            gt = g("gpu_temp")
+            return "%.0f%%" % u, ("—" if gt is None else "%.0f°" % gt)
+        if key == "vram":
+            vu, vt = g("vram_used_mb"), g("vram_total_mb")
+            if vu is None or vt is None:
+                return None, None
+            return "%.1f/%.1fG" % (vu / 1024.0, vt / 1024.0), ""
+        if key == "disk":
+            dr, dw = g("disk_r"), g("disk_w")
+            if dr is None and dw is None:
+                return None, None
+            return "R%s W%s" % (self._mbs(dr), self._mbs(dw)), ""
+        if key == "net":
+            net = g("net")
+            if net is None:
+                return None, None
             rx, tx = net.get("rx_mbps"), net.get("tx_mbps")
-            if not (rx is None and tx is None):
-                self.vals["net"].setText("↓%.1f ↑%.1f" % (rx or 0.0, tx or 0.0))
-        elif self.vals["net"].text() == "…":
-            self.vals["net"].setText("—")
+            if rx is None and tx is None:
+                return None, None
+            return "↓%.1f ↑%.1f" % (rx or 0.0, tx or 0.0), ""
+        return None, None
+
+    def _render(self, d, raw=False):
+        """把数据铺到当前布局。某拍没取到该项 → 保留上一次显示的值（不闪「—」）。"""
+        for key in list(self.vals):
+            main, sub = self._fmt(key, d)
+            if main is not None:
+                self._shown[key] = (main, sub)
+            elif raw and key in self._shown:
+                main = None
+            main2, sub2 = self._shown.get(key, ("…", ""))
+            self.vals[key].setText(main2)
+            if self._mode == "h":
+                # 横向：标签 + 副值 合并成一行小字
+                txt = self._labels.get(key, "")
+                if sub2:
+                    txt = "%s %s" % (txt, sub2)
+                self.subs[key].setText(txt)
+            else:
+                self.subs[key].setText(sub2)
 
     # ---------------------------------------------------------------- 显隐
     def showEvent(self, e):
@@ -255,10 +380,7 @@ class FloatMonitor(QWidget):
         self.raise_()
         if remember:
             self.win.settings["float_on"] = True
-            try:
-                settings_save(self.win.settings)
-            except Exception:
-                pass
+            self._save_settings()
             sync = getattr(self.win, "_sync_float_act", None)
             if callable(sync):
                 sync()
@@ -267,10 +389,7 @@ class FloatMonitor(QWidget):
         self.hide()
         if remember:
             self.win.settings["float_on"] = False
-            try:
-                settings_save(self.win.settings)
-            except Exception:
-                pass
+            self._save_settings()
             sync = getattr(self.win, "_sync_float_act", None)
             if callable(sync):
                 sync()
@@ -311,10 +430,40 @@ class FloatMonitor(QWidget):
             return
         super().mouseDoubleClickEvent(e)
 
+    def wheelEvent(self, e):
+        # Ctrl + 滚轮 = 调透明度（不打字、不误触）
+        if e.modifiers() & Qt.ControlModifier:
+            step = 0.05 if e.angleDelta().y() > 0 else -0.05
+            self.set_opacity(self.windowOpacity() + step)
+            e.accept()
+            return
+        super().wheelEvent(e)
+
     def contextMenuEvent(self, e):
         m = QMenu(self)
         m.addAction("打开主界面", self._open_main)
         m.addAction("立即刷新", self.refresh)
+        m.addSeparator()
+
+        sub_lay = m.addMenu("布局")
+        for mode, label in (("v", "纵向（每行一项）"), ("h", "横向（两列网格）")):
+            a = sub_lay.addAction(label)
+            a.setCheckable(True)
+            a.setChecked(self._mode == mode)
+            a.triggered.connect(lambda _c=False, mm=mode: self.set_mode(mm))
+
+        sub_row = m.addMenu("显示项")
+        for key, text, _tip in self._ROWS:
+            a = sub_row.addAction(text)
+            a.setCheckable(True)
+            a.setChecked(key in self._on)
+            a.triggered.connect(lambda chk, kk=key: self.set_row_on(kk, bool(chk)))
+
+        sub_op = m.addMenu("透明度")
+        for pct in (100, 90, 80, 70, 55):
+            sub_op.addAction("%d%%" % pct,
+                             lambda _c=False, p=pct: self.set_opacity(p / 100.0))
+
         m.addSeparator()
         m.addAction("隐藏（托盘菜单可再打开）", self.hide_monitor)
         try:
