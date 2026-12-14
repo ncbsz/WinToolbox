@@ -777,6 +777,64 @@ _LEFTOVER_EXTRA_SKIP = {
 }
 
 
+# ---- 残留忽略列表（B7）：用户点「忽略所选」标记为「没问题」，扫描不再列出 ----
+_IGNORE_FILE = os.path.join(DATA, "ignore.json")
+
+
+def ignore_load():
+    """已忽略的残留项（[{kind, key}]）。损坏 / 缺失返回 []。"""
+    try:
+        with open(_IGNORE_FILE, "r", encoding="utf-8") as f:
+            d = json.load(f)
+        if isinstance(d, list):
+            return [x for x in d if isinstance(x, dict) and x.get("kind") and x.get("key")]
+    except (OSError, ValueError):
+        pass
+    return []
+
+
+def _ignore_save(items):
+    try:
+        with open(_IGNORE_FILE, "w", encoding="utf-8") as f:
+            json.dump(items, f, ensure_ascii=False, indent=1)
+        return True
+    except OSError:
+        return False
+
+
+def ignore_add(kind, key):
+    k = str(key or "").strip()
+    if not k:
+        return False
+    items = ignore_load()
+    if any(i.get("kind") == kind and i.get("key") == k for i in items):
+        return True
+    items.append({"kind": str(kind or ""), "key": k})
+    return _ignore_save(items)
+
+
+def ignore_remove(kind, key):
+    items = [i for i in ignore_load()
+             if not (i.get("kind") == kind and i.get("key") == key)]
+    return _ignore_save(items)
+
+
+def ignore_add_item(d):
+    """按扫描项 dict 加入忽略（与 orphan_scan 的 _ignore_key 同口径）。"""
+    p = str(d.get("path") or d.get("key") or "")
+    if not p and d.get("hive"):
+        p = "%s\\%s" % (d.get("hive"), d.get("path") or "")
+    return ignore_add(d.get("kind") or "", p)
+
+
+def _ignore_key(d):
+    """扫描项 → 忽略键（kind:path）。"""
+    p = str(d.get("path") or d.get("key") or "")
+    if not p and d.get("hive"):
+        p = "%s\\%s" % (d.get("hive"), d.get("path") or "")
+    return "%s:%s" % (d.get("kind") or "", p)
+
+
 def orphan_scan(cap=120, should_stop=None):
     """全机卸载残留扫描（不需要选中程序）。
     """
@@ -816,6 +874,11 @@ def orphan_scan(cap=120, should_stop=None):
     for _d in files + regs:
         _d.setdefault("app", _guess_app(_d))
 
+    # 忽略列表过滤（B7）：用户标记过「没问题」的项不再列出
+    _ig = {"%s:%s" % (i.get("kind"), i.get("key")) for i in ignore_load()}
+    if _ig:
+        files = [x for x in files if _ignore_key(x) not in _ig]
+        regs = [x for x in regs if _ignore_key(x) not in _ig]
     return {"files": files[:cap], "reg": regs[:cap], "tokens": []}
 
 

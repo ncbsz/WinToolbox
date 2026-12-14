@@ -474,10 +474,8 @@ class PerfPage(Page):
     def trim_all(self):
         """一键整理：对所有占用 >8MB 的进程释放工作集（同概览页「一键整理内存」）。"""
         if not confirm(self, "一键整理内存",
-                       "将对所有占用 >8MB 的进程执行 SetProcessWorkingSetSize(-1,-1)，"
-                       "把工作集换出到页面文件。\n\n"
-                       "说明：内存占用数字会立刻下降，但被换出的数据下次访问要从磁盘读回，"
-                       "可能反而变慢。系统本身会按需管理内存。"):
+                       "将对所有占用 >8MB 的进程执行 SetProcessWorkingSetSize(-1,-1)，把工作集换出。\n\n"
+                       "说明：内存数字会立刻下降，但换出的数据下次访问要从磁盘读回，可能反而变慢。"):
             return
 
         def done(r):

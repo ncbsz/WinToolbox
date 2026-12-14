@@ -797,11 +797,8 @@ class OverviewPage(Page):
         先 tick() 刷新数字再弹模态 —— 模态会阻塞事件循环，反过来就看不到新数值。
         """
         if not confirm(self, "一键释放内存",
-                       "将释放后台进程的工作集。\n\n"
-                       "会跳过：你正在使用的前台程序、系统关键进程、8MB 以下的小进程"
-                       "—— 手上的操作不受影响。\n\n"
-                       "说明：内存占用数字会立刻下降，但被换出的数据下次访问要从磁盘读回，"
-                       "后台程序可能短暂变慢。系统本身会按需管理内存。"):
+                       "将释放后台进程的工作集，跳过前台程序、系统关键进程和 8MB 以下的小进程。\n\n"
+                       "说明：内存数字会立刻下降，但换出的数据下次访问要从磁盘读回，可能短暂变慢。"):
             return
         self.win.busy("正在释放内存…")
 
@@ -2173,10 +2170,8 @@ footer{color:#9CA3AF;font-size:11px;margin-top:22px;text-align:center}
 
     def do_trim(self):
         if not confirm(self, "整理内存",
-                       "将对所有占用 >8MB 的进程执行 SetProcessWorkingSetSize(-1,-1)，"
-                       "把工作集换出到页面文件。\n\n"
-                       "说明：内存占用数字会立刻下降，但被换出的数据下次访问要从磁盘读回，"
-                       "可能反而变慢。系统本身会按需管理内存。"):
+                       "将对所有占用 >8MB 的进程执行 SetProcessWorkingSetSize(-1,-1)，把工作集换出。\n\n"
+                       "说明：内存数字会立刻下降，但换出的数据下次访问要从磁盘读回，可能反而变慢。"):
             return
         Tasks.run(self, S.trim_all,
                   lambda r: info(self, "已整理 %d / %d 个进程。\n\n"

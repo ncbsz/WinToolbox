@@ -248,6 +248,9 @@ class ResidualDialog(QDialog):
         self.cmb_kind.addItems(["全部类型", "文件/目录", "注册表", "凭据/任务"])
         self.cmb_kind.currentIndexChanged.connect(self._refilter)
         bar.addWidget(self.cmb_kind)
+        bar.addWidget(btn("忽略所选", on_click=self._ignore_selected,
+                          tip="标记为「没问题」：以后全机扫描不再列出这些项 "
+                              "（存在 WinToolbox_Data\\state\\ignore.json，可手动找回）"))
         root.addLayout(bar)
 
         # --- 清单：单张表，勾选状态跟行走 ---
@@ -352,6 +355,30 @@ class ResidualDialog(QDialog):
         self._sync_sel()
 
     # ---------- 清单填充 / 过滤 / 选择 ----------
+
+    def _ignore_selected(self):
+        """把勾选的行加入忽略列表（下次全机扫描不再列出）。"""
+        picked = [r for r in self._rows if r.get("checked")]
+        if not picked:
+            return info(self, "先勾选要忽略的项。")
+        n = 0
+        for r in picked:
+            item = dict(r.get("payload") or {})
+            item["kind"] = r.get("kind") or ""
+            try:
+                if S.ignore_add_item(item):
+                    n += 1
+            except Exception:
+                pass
+        if not n:
+            return warn(self, "忽略失败（配置目录不可写？）")
+        info(self, "已忽略 %d 项，之后扫描不会再列出。" % n)
+        # 从当前视图移除已忽略项（不重扫；下次扫描自然不再出现）
+        keep = [r for r in self._rows if not r.get("checked")]
+        self._rows = keep
+        for i, row in enumerate(self._rows):
+            row["rid"] = i
+        self._fill_table()
 
     def _fill_table(self):
         """按当前搜索词与类型筛选重建表格（过滤后看不见的行不会被删除）。"""
@@ -1053,9 +1080,7 @@ class BsodDialog(QDialog):
         ev = list(self._data.get("events") or [])
         if not ev:
             return info(self, "没有可导出的蓝屏记录",
-                        "这次分析没有读到蓝屏事件（事件日志里没有 1001 记录），"
-                        "报告里只会有一句「没查到」—— 本机确实没有蓝屏时，"
-                        "没有必要导出。\n\n"
+                        "这次分析没有读到蓝屏事件（事件日志里没有 1001 记录），没必要导出。\n\n"
                         "如果确认发生过蓝屏却读不到，请以管理员身份重新运行后再分析。")
         picked = ev
         if len(ev) > 5:

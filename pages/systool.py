@@ -438,10 +438,10 @@ class SysToolsPage(Page):
             return self.win._warn_readonly()
         if not confirm(self, "修复 Windows 更新",
                        "将重置 Windows Update 组件：\n"
-                       "· 停止更新相关服务\n"
-                       "· 把 SoftwareDistribution / catroot2 重命名为 .old（可手动回滚）\n"
-                       "· 重置 WinHTTP 代理、重新注册更新 DLL、恢复并启动服务\n\n"
-                       "完成后建议重启电脑。确认执行？", danger=True):
+                       "· 停止更新服务\n"
+                       "· SoftwareDistribution / catroot2 重命名为 .old（可回滚）\n"
+                       "· 重置 WinHTTP、重注册更新 DLL、恢复服务\n\n"
+                       "完成后建议重启。确认执行？", danger=True):
             return
         self.win.busy("正在修复 Windows 更新…")
         self.tb_wu.setPlainText("开始修复 Windows 更新…")
@@ -484,8 +484,7 @@ class SysToolsPage(Page):
             return self.win._warn_readonly()
         if not confirm(self, "DISM 组件存储修复",
                        "将运行 DISM /Online /Cleanup-Image /RestoreHealth 修复组件存储。\n\n"
-                       "这是长任务（几分钟到几十分钟），需要联网，期间顶部显示「正在修复」。"
-                       "确认执行？", danger=True):
+                       "长任务（几分钟到几十分钟），需要联网。确认执行？", danger=True):
             return
         self.win.busy("正在修复组件存储（DISM，可能几十分钟）…")
         self.tb_sys.setPlainText("DISM 修复中，请耐心等待（可能几十分钟）…")

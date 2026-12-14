@@ -1245,8 +1245,7 @@ class MainWindow(FramelessWindow):
 
     def _warn_readonly(self):
         warn(self, "当前没有管理员权限（UAC 提权被拒绝），写入系统设置的选项不可用。\n\n"
-                  "关闭软件后重新打开，在系统弹出的 UAC 询问里点「是」即可。\n"
-                  "（权限已统一为管理员，不再有「普通 / 管理员」可选。）")
+                  "关闭软件后重新打开，在 UAC 询问里点「是」即可。")
 
     # ---------- 检查更新（功能已按用户要求整体停用：UI 入口与启动检查都关） ----------
     def _startup_update_check(self):

@@ -7,11 +7,13 @@ AddClipboardFormatListener（Win32 标准窗口消息，非 hook / 非注入）+
 
 import ctypes
 import ctypes.wintypes as wt
+import re
 import time
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QSpinBox,
+                               QComboBox,
                                QApplication)
 
 import theme as T
@@ -19,6 +21,20 @@ from ui_base import Page, warn, info, confirm
 from ui_kit import btn, card, notice
 from services.clipboard import (add_format_listener, remove_format_listener,
                                 ClipboardStore, WM_CLIPBOARDUPDATE)
+
+
+def _clip_kind(text):
+    """剪贴板条目类型（C8 筛选口径）：url / path / long / text。"""
+    t = (text or "").strip()
+    if not t:
+        return ""
+    if re.match(r"^(https?|ftp)://", t, re.I):
+        return "url"
+    if re.match(r"^[A-Za-z]:[\\/]", t) or t.startswith("\\\\"):
+        return "path"
+    if len(t) > 160 or "\n" in t:
+        return "long"
+    return "text"
 
 
 class ClipboardPage(Page):
@@ -45,6 +61,13 @@ class ClipboardPage(Page):
         self.ed_search.setPlaceholderText("搜索历史内容…")
         self.ed_search.textChanged.connect(self._fill)
         bar.addWidget(self.ed_search, 1)
+        bar.addWidget(QLabel("类型"))
+        self.cmb_type = QComboBox()
+        for _lab, _key in (("全部", ""), ("网址", "url"), ("路径", "path"),
+                           ("长文本", "long")):
+            self.cmb_type.addItem(_lab, _key)
+        self.cmb_type.currentIndexChanged.connect(self._fill)
+        bar.addWidget(self.cmb_type)
         bar.addWidget(QLabel("条数上限"))
         self.sp_limit = QSpinBox()
         self.sp_limit.setRange(10, 1000)
@@ -120,6 +143,10 @@ class ClipboardPage(Page):
             return
         q = (self.ed_search.text() or "").strip().lower()
         entries = list(self.store.entries)
+        kind = self.cmb_type.currentData() if hasattr(self, "cmb_type") else ""
+        if kind:
+            entries = [e for e in entries
+                       if _clip_kind(e.get("text") or "") == kind]
         pinned = [e for e in entries if e.get("pin")]
         unpinned = [e for e in entries if not e.get("pin")]
         if q:

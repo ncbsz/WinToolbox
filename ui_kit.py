@@ -1194,6 +1194,9 @@ def mono_digits(label):
         return False
 
 
+_EMPTY_HINT = "暂无数据 —— 点上方按钮扫描 / 刷新"
+
+
 def make_table(headers, stretch_first=True, wrap=True, sortable=False, multi=False,
                fit_cols=True, min_widths=None):
     t = QTableWidget(0, len(headers))
@@ -1250,7 +1253,10 @@ def make_table(headers, stretch_first=True, wrap=True, sortable=False, multi=Fal
     _empty.setObjectName("Muted")
     _empty.setAlignment(Qt.AlignCenter)
     _empty.setWordWrap(True)
-    _empty.setText("暂无数据")
+    # D14：默认空态带引导（46 张没专门写引导的表一键受益）——
+    # 光写「暂无数据」容易被当成排版 bug / 数据坏了；页面可用
+    # set_empty_text() 覆盖成更贴切的说明。
+    _empty.setText(_EMPTY_HINT)
     _empty.hide()
     t._empty_lb = _empty
 
@@ -1265,7 +1271,7 @@ def make_table(headers, stretch_first=True, wrap=True, sortable=False, multi=Fal
 
     def _set_empty_text(txt, tb=t, lb=_empty):
         try:
-            lb.setText(txt or "暂无数据")
+            lb.setText(txt or _EMPTY_HINT)
             _sync_empty()
         except RuntimeError:
             pass
