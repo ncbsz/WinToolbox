@@ -138,6 +138,11 @@ class CleanupPage(Page):
         self.ed_custom = QLineEdit()
         self.ed_custom.setPlaceholderText("要清理的目录路径，例如 D:\\某软件\\Cache")
         r_cu.addWidget(self.ed_custom, 1)
+        self.cb_custom_caution = QCheckBox("谨慎项")
+        self.cb_custom_caution.setToolTip(
+            "谨慎项默认不勾选清理（和内置「谨慎（橙）」同口径）——"
+            "涉及可能影响软件的目录时勾上更安全")
+        r_cu.addWidget(self.cb_custom_caution)
         self.btn_custom_add = btn("添加", "Primary", on_click=self._custom_add)
         r_cu.addWidget(self.btn_custom_add)
         v_cu.addLayout(r_cu)
@@ -171,7 +176,8 @@ class CleanupPage(Page):
             h = QHBoxLayout(row)
             h.setContentsMargins(0, 0, 0, 0)
             h.setSpacing(8)
-            nm = QLabel(it.get("name") or "")
+            lv = "谨慎" if it.get("level") == "caution" else "可以"
+            nm = QLabel("[%s] %s" % (lv, it.get("name") or ""))
             nm.setToolTip(it.get("path") or "")
             h.addWidget(nm, 1)
             pth = QLabel(it.get("path") or "")
@@ -186,10 +192,13 @@ class CleanupPage(Page):
         path = (self.ed_custom.text() or "").strip()
         if not path:
             return warn(self, "请输入目录路径")
-        ok, msg = S.custom_junk_add("", path, "ok")
+        level = "caution" if self.cb_custom_caution.isChecked() else "ok"
+        ok, msg = S.custom_junk_add("", path, level)
         if ok:
             self.ed_custom.clear()
-            info(self, "已添加，重新扫描后即可见体积")
+            self.cb_custom_caution.setChecked(False)
+            info(self, "已添加（%s），重新扫描后即可见体积"
+                 % ("谨慎项，默认不勾选清理" if level == "caution" else "可以清理"))
             self._custom_refresh()
         else:
             warn(self, msg or "添加失败")

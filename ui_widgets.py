@@ -933,8 +933,17 @@ class TreemapView(QWidget):
                 p.setPen(textc)
                 name = node.get("name") or os.path.basename(node.get("path") or "")
                 txt = _elide_name(name or "", p.fontMetrics(), int(rw) - 6)
-                p.drawText(QRectF(x + 3, y + 3, max(0, rw - 6), max(0, rh - 6)),
-                           Qt.AlignLeft | Qt.AlignTop, txt)
+                if rh >= 32:                    # 两行：名称 + 大小（小一号、淡一点）
+                    p.drawText(QRectF(x + 3, y + 2, max(0, rw - 6), 14),
+                               Qt.AlignLeft | Qt.AlignTop, txt)
+                    f2 = QFont(); f2.setPointSizeF(7.5); p.setFont(f2)
+                    p.setPen(QColor(T.get_color("TEXT2", self._dark)))
+                    p.drawText(QRectF(x + 3, y + 15, max(0, rw - 6), 13),
+                               Qt.AlignLeft | Qt.AlignTop,
+                               _treemap_fmt(node.get("bytes")))
+                else:
+                    p.drawText(QRectF(x + 3, y + 3, max(0, rw - 6), max(0, rh - 6)),
+                               Qt.AlignLeft | Qt.AlignTop, txt)
 
     def mouseMoveEvent(self, e):
         if not self._rects:
