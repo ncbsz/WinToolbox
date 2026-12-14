@@ -27,6 +27,7 @@ from ui_base import (Page, Tasks, ScanCtl, warn, info, confirm, confirm_ex,
                      fit_kv_text, elide_keep_words, copy_text, attach_reveal,
                      attach_row_menu, reveal_in_explorer, file_icon,
                      open_with_default, exe_from_cmd, _row_menu, _table_tsv,
+                     _center_dialog,
                      HELP_CPU, DETAIL_ROWS, notice_html)
 from ui_kit import (btn, card, notice, pill, make_table, fill_table, picked_key,
                     picked_keys, fmt_bytes, fmt_pct, fmt_mbps, fmt_rate,
@@ -38,6 +39,86 @@ from ui_widgets import (NumberTween, BarTween, Sparkline, HueBar, page_active,
                         restyle, _cls, _set, _rich_text_lines,
                         _rich_text_height, fit_label)
 from ui_base import settings_save
+
+
+class NewItemDialog(QDialog):
+    """新建 服务 / 开机启动项 / 计划任务 的通用表单（字段按 kind 切换）。
+
+    只收集参数，不做任何写入 —— 写入由页面调 server 的对应函数并回读复核。
+    """
+
+    _TITLE = {"service": "新建服务", "startup": "新建开机启动项",
+              "task": "新建计划任务"}
+
+    def __init__(self, parent, kind):
+        super().__init__(parent)
+        self.kind = kind
+        self.setWindowTitle(self._TITLE.get(kind, "新建"))
+        self.setModal(True)
+        self._w = {}
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(9)
+
+        def add_text(key, label, placeholder=""):
+            row = QHBoxLayout()
+            lb = QLabel(label)
+            lb.setMinimumWidth(88)
+            row.addWidget(lb)
+            ed = QLineEdit()
+            ed.setPlaceholderText(placeholder)
+            ed.setMinimumWidth(320)
+            row.addWidget(ed, 1)
+            lay.addLayout(row)
+            self._w[key] = ed
+
+        def add_combo(key, label, items):
+            row = QHBoxLayout()
+            lb = QLabel(label)
+            lb.setMinimumWidth(88)
+            row.addWidget(lb)
+            cb = QComboBox()
+            for text, val in items:
+                cb.addItem(text, val)
+            row.addWidget(cb, 1)
+            lay.addLayout(row)
+            self._w[key] = cb
+
+        if kind == "service":
+            add_text("name", "服务名", "英文、无空格，例如 MyAgent")
+            add_text("display", "显示名", "留空则与服务名相同")
+            add_text("path", "程序路径", r"C:\Program Files\App\agent.exe")
+            add_combo("start", "启动类型", [("手动", "manual"), ("自动", "auto"),
+                                            ("禁用", "disabled")])
+            add_text("desc", "描述", "可选")
+        elif kind == "startup":
+            add_text("name", "名称", "例如 MyTool")
+            add_text("cmd", "命令", r"C:\Program Files\App\app.exe")
+            add_combo("scope", "范围", [("当前用户", "user"),
+                                        ("所有用户（需管理员）", "all")])
+        else:
+            add_text("name", "任务名", "例如 每日清理")
+            add_text("program", "程序路径", r"C:\Program Files\App\app.exe")
+            add_text("args", "参数", "可选")
+            add_combo("trigger", "触发时机", [("登录时", "logon"),
+                                              ("开机时", "startup"),
+                                              ("每天 9:00", "daily")])
+
+        lay.addWidget(notice("创建后会在列表里回读确认；名称 / 路径不合法会直接拒绝。",
+                             "info"))
+        row = QHBoxLayout()
+        row.addStretch(1)
+        row.addWidget(btn("取消", on_click=self.reject))
+        row.addWidget(btn("创建", "Primary", on_click=self.accept))
+        lay.addLayout(row)
+        _center_dialog(self)
+
+    def values(self):
+        out = {}
+        for k, w in self._w.items():
+            out[k] = w.currentData() if isinstance(w, QComboBox) else w.text().strip()
+        return out
+
 
 class StartupPage(Page):
     title = "启动与服务"
@@ -72,6 +153,8 @@ class StartupPage(Page):
             _b.setEnabled(self.win.admin_mode)
             _b.setToolTip("禁用只关闭自启，条目保留在列表里；移除才是彻底删除注册表项")
             b1.addWidget(_b)
+        b1.addWidget(btn("新建启动项", "Primary",
+                         on_click=lambda _c=False: self._new_item("startup")))
         b1.addWidget(btn("刷新", on_click=self.reload))
         b1.addStretch(1)
         b1.addWidget(QLabel("显示："))
@@ -107,6 +190,10 @@ class StartupPage(Page):
             b.setEnabled(self.win.admin_mode)
             self.svc_btns.append(b)
             b2.addWidget(b)
+        self.btn_new_svc = btn("新建服务", "Primary",
+                               on_click=lambda _c=False: self._new_item("service"))
+        self.btn_new_svc.setEnabled(self.win.admin_mode)
+        b2.addWidget(self.btn_new_svc)
         l2.addLayout(b2)
         self.t2 = make_table(["服务名", "显示名", "状态", "启动类型"], sortable=True, multi=True)
         attach_reveal(self.t2, self._reveal_service)
@@ -131,6 +218,10 @@ class StartupPage(Page):
             b.setEnabled(self.win.admin_mode)
             self.task_btns.append(b)
             b3.addWidget(b)
+        self.btn_new_task = btn("新建任务", "Primary",
+                                on_click=lambda _c=False: self._new_item("task"))
+        self.btn_new_task.setEnabled(self.win.admin_mode)
+        b3.addWidget(self.btn_new_task)
         l3.addLayout(b3)
         self.t3 = make_table(["任务名", "路径", "状态"], sortable=True, multi=True)
         attach_reveal(self.t3, self._reveal_task)
@@ -141,6 +232,40 @@ class StartupPage(Page):
         Tasks.run_cached(self, "su", S.list_startup, self._got_startup)
         Tasks.run_cached(self, "svc", S.list_services, self._got_services)
         Tasks.run_cached(self, "task", S.list_tasks, self._got_tasks)
+
+    # ==================== 新建项（服务 / 启动项 / 计划任务） ====================
+    def _new_item(self, kind):
+        """弹表单 → 调 server 对应函数（服务端回读复核）→ 刷新列表。"""
+        dlg = NewItemDialog(self.win, kind)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        v = dlg.values()
+        if kind == "service":
+            call = lambda: S.service_create(v.get("name"), v.get("path"),
+                                            v.get("display"), v.get("start"),
+                                            v.get("desc"))
+            label = "服务"
+        elif kind == "startup":
+            call = lambda: S.startup_create(v.get("name"), v.get("cmd"),
+                                            v.get("scope"))
+            label = "启动项"
+        else:
+            call = lambda: S.task_create(v.get("name"), v.get("program"),
+                                         v.get("args"), v.get("trigger"))
+            label = "计划任务"
+        self.win.busy("正在创建%s…" % label)
+
+        def done(r):
+            self.win.idle()
+            ok, msg = (r if isinstance(r, tuple) and len(r) == 2 else (False, str(r)))
+            if ok:
+                info(self, msg)
+                self.reload()
+            else:
+                warn(self, msg or "创建失败")
+
+        Tasks.run(self, call, done,
+                  on_fail=lambda m: (self.win.idle(), warn(self, m))[1])
 
     # ==================== 通用：行 → 数据 ====================
     def _row_item(self, table, row):

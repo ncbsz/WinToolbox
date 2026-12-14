@@ -314,6 +314,137 @@ def _svc_set_start_scm(name, start):
     return True, "Start=%d（经 SCM）" % int(start)
 
 
+# ---- 新建项（1.7）：服务 / 开机启动项 / 计划任务 ----
+_SC_MANAGER_CREATE_SERVICE = 0x0002
+_SERVICE_ALL_ACCESS = 0xF01FF
+_SVC_WIN32_OWN_PROCESS = 0x00000010
+_SVC_ERROR_NORMAL = 0x00000001
+_SVC_START_TYPES = {"auto": 2, "manual": 3, "disabled": 4}
+
+
+class _SERVICE_DESCRIPTIONW(ctypes.Structure):
+    _fields_ = [("lpDescription", wt.LPWSTR)]
+
+
+def service_create(name, bin_path, display="", start="manual", desc=""):
+    """新建 Windows 服务（SCM `CreateServiceW`，不写注册表、不碰 ACL）。
+
+    已存在 / 找不到可执行文件 / 无管理员 → 如实返回 (False, 原因)。
+    """
+    name = (name or "").strip()
+    bin_path = (bin_path or "").strip().strip('"')
+    if not name:
+        return False, "服务名不能为空"
+    if not bin_path:
+        return False, "可执行文件路径不能为空"
+    if not os.path.isfile(bin_path):
+        return False, "找不到可执行文件：%s" % bin_path
+    start_type = _SVC_START_TYPES.get(start, 3)
+    d = _advapi()
+    hscm = d.OpenSCManagerW(None, None, _SC_MANAGER_CREATE_SERVICE)
+    if _bad_handle(hscm):
+        return False, "打不开服务控制管理器（需要管理员权限）"
+    try:
+        from services._win import _SERVICE_QUERY_STATUS
+        hs0 = d.OpenServiceW(hscm, name, _SERVICE_QUERY_STATUS)
+        if not _bad_handle(hs0):
+            d.CloseServiceHandle(hs0)
+            return False, "服务已存在：%s" % name
+        cmd = bin_path if " " not in bin_path else '"%s"' % bin_path
+        hs = d.CreateServiceW(hscm, name, (display or name), _SERVICE_ALL_ACCESS,
+                             _SVC_WIN32_OWN_PROCESS, start_type, _SVC_ERROR_NORMAL,
+                             cmd, None, None, None, None, None)
+        if _bad_handle(hs):
+            return False, "创建失败（WinError %s）" % ctypes.get_last_error()
+        try:
+            if desc:
+                sd = _SERVICE_DESCRIPTIONW(desc)
+                d.ChangeServiceConfig2W(hs, 1, ctypes.byref(sd))
+        finally:
+            d.CloseServiceHandle(hs)
+        # 回读复核：SCM 里能打开它才算真的建成了
+        hs1 = d.OpenServiceW(hscm, name, _SERVICE_QUERY_STATUS)
+        if _bad_handle(hs1):
+            return False, "命令成功但回读不到该服务（可能被策略拦下）"
+        d.CloseServiceHandle(hs1)
+        return True, "已创建服务 %s（启动类型 %s）" % (name, start)
+    finally:
+        d.CloseServiceHandle(hscm)
+
+
+def startup_create(name, cmd, scope="user"):
+    """新建开机启动项（写 Run 键）。scope=user → HKCU，all → HKLM（需管理员）。"""
+    name = (name or "").strip()
+    cmd = (cmd or "").strip()
+    if not name:
+        return False, "名称不能为空"
+    if not cmd:
+        return False, "命令不能为空"
+    sub = ("HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+           if scope != "all" else
+           "HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run")
+    hive, key = sub.split("\\", 1)
+    try:
+        names = {nm for nm, _t, _d in _reg_values(hive, key)}
+        if name in names:
+            return False, "同名启动项已存在：%s" % name
+        reg_write(sub, name, "REG_SZ", cmd)
+        got = {nm: d for nm, _t, d in _reg_values(hive, key)}
+        if str(got.get(name, "")) != cmd:
+            return False, "写入后回读不一致（可能被策略拦下）"
+        return True, "已添加启动项：%s" % name
+    except (OSError, ValueError) as e:
+        return False, "写入失败：%s" % e
+
+
+def task_create(name, program, args="", trigger="logon", path="\\WinToolbox\\"):
+    """新建计划任务（PowerShell Register-ScheduledTask，已存在则覆盖）。"""
+    name = (name or "").strip()
+    program = (program or "").strip().strip('"')
+    if not name:
+        return False, "任务名不能为空"
+    if not program:
+        return False, "程序路径不能为空"
+    if not os.path.isfile(program):
+        return False, "找不到程序：%s" % program
+    trig = {"logon": "New-ScheduledTaskTrigger -AtLogOn",
+            "startup": "New-ScheduledTaskTrigger -AtStartup",
+            "daily": "New-ScheduledTaskTrigger -Daily -At 9am"}.get(
+                trigger, "New-ScheduledTaskTrigger -AtLogOn")
+    arg = (" -Argument '%s'" % args.replace("'", "''")) if args else ""
+    if not path.startswith("\\"):
+        path = "\\" + path
+    if not path.endswith("\\"):
+        path += "\\"
+    script = (
+        "$ErrorActionPreference='Stop';"
+        "try {"
+        "  $a = New-ScheduledTaskAction -Execute '%s'%s;"
+        "  $t = %s;"
+        "  Register-ScheduledTask -TaskName '%s' -TaskPath '%s' -Action $a "
+        "    -Trigger $t -Description '由 WinToolbox 创建' -Force | Out-Null;"
+        "  'SRP_OK'"
+        "} catch { 'SRP_ERR:' + $_.Exception.Message }"
+        % (program.replace("'", "''"), arg, trig,
+           name.replace("'", "''"), path.replace("'", "''")))
+    rc, out = ps(script, timeout=90)
+    got = (out or "").strip().splitlines()
+    got = got[0].strip() if got else ""
+    if got != "SRP_OK":
+        return False, ("创建失败：%s" % got[7:]) if got.startswith("SRP_ERR:") \
+                      else "创建失败（无输出）"
+    # 回读：任务列表里真有这个 full name 才算成功
+    full = path.rstrip("\\") + "\\" + name
+    try:
+        hit = any((t.get("path") or "").rstrip("\\") + "\\" + (t.get("name") or "") == full
+                  for t in (list_tasks() or []))
+    except Exception:
+        hit = False
+    if not hit:
+        return False, "命令成功但任务列表里查不到（可能被策略拦下）"
+    return True, "已创建计划任务：%s" % full
+
+
 def _svc_set_start(name, start):
     """写服务 Start 值（0/1/2=自动 3=手动 4=禁用）。返回 (ok, 说明)。
 

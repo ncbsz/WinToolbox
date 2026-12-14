@@ -22,6 +22,16 @@ import time
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+# 段错误定位：默认日志只能看到崩溃前最后一行 [OK]，看不出崩在哪一层 C++。
+# faulthandler 在 SIGSEGV 时把**所有线程**的 Python 栈写进 _crash.log，
+# 重跑复现后直接看最后那个栈即可（append 模式，别覆盖上一轮的现场）。
+try:
+    import faulthandler as _fh
+    _fh.enable(open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "_crash_audit.log"), "a"), all_threads=True)
+except Exception:
+    pass
+
 from PySide6.QtWidgets import (QApplication, QMessageBox, QLabel, QLineEdit)
 from PySide6.QtCore import QTimer, QEventLoop
 
@@ -6174,9 +6184,50 @@ try:
 except Exception as _e:
     chk(False, "自定义清理项检查异常：%r" % _e)
 
+print()
+print("=" * 62)
+print("87 新建项（服务 / 开机启动项 / 计划任务）")
+print("=" * 62)
+try:
+    import pages.startup as _STP
+
+    chk(callable(getattr(S, "service_create", None)), "server.service_create 存在")
+    chk(callable(getattr(S, "startup_create", None)), "server.startup_create 存在")
+    chk(callable(getattr(S, "task_create", None)), "server.task_create 存在")
+    _sysctl_src = io.open(os.path.join(_root, "services", "sysctl.py"),
+                          encoding="utf-8").read()
+    chk("CreateServiceW" in _sysctl_src and '"sc", "create"' not in _sysctl_src,
+        "服务创建走 SCM CreateServiceW（不起 sc.exe）")
+    chk("回读" in _sysctl_src, "新建项都做了回读复核")
+    chk("Register-ScheduledTask" in _sysctl_src, "计划任务走 Register-ScheduledTask")
+    chk("CurrentVersion\\\\Run" in _sysctl_src, "启动项写 Run 键")
+    chk(hasattr(_STP, "NewItemDialog"), "NewItemDialog 存在")
+    chk(hasattr(_STP.StartupPage, "_new_item"), "StartupPage._new_item 存在")
+    # 参数校验（不真写；非法输入必须拒绝）
+    chk(S.service_create("", "x")[0] is False, "服务空名被拒")
+    chk(S.service_create("t_x", r"C:\不存在.exe")[0] is False, "服务 exe 不存在被拒")
+    chk(S.startup_create("", "")[0] is False, "启动项空值被拒")
+    chk(S.task_create("t", r"C:\不存在.exe")[0] is False, "任务 exe 不存在被拒")
+    chk(S.task_create("", r"C:\Windows\System32\cmd.exe")[0] is False, "任务空名被拒")
+    # 采样线程可优雅退出（段错误根因修复的护栏）
+    chk(callable(getattr(S, "stop_samplers", None)), "server.stop_samplers 存在")
+    _netsrc = io.open(os.path.join(_root, "services", "net.py"),
+                      encoding="utf-8").read()
+    chk("_PDH_LOCK" in _netsrc and "with _PDH_LOCK:" in _netsrc,
+        "PDH 操作全局串行（防多线程 access violation）")
+except Exception as _e:
+    chk(False, "新建项检查异常：%r" % _e)
+
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
     for f in FAIL:
         print("   -", f)
+# 退出前先暂停后台采样线程（温度 _temp_loop / 网络 _net_loop）：
+# os._exit 强杀时它们若正在 PDH / 温度 C 调用中，会 access violation（实测栈）。
+try:
+    import server as _sv
+    _sv.stop_samplers(6.0)   # 让温度/网络采样线程真正退出（daemon 被 os._exit 硬杀会 access violation）
+except Exception:
+    pass
 sys.stdout.flush()
 os._exit(0 if not FAIL else 1)

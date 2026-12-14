@@ -516,6 +516,9 @@ from services.software import (
 from services.sysctl import (
     _task_split,
     set_startup_enabled,
+    service_create,
+    startup_create,
+    task_create,
     remove_uwp_apps,
     set_service,
     set_task,
@@ -10940,11 +10943,12 @@ def _slow_fetch():
 
 
 def _temp_loop():
-    while True:
+    _stop = _sampler.get("stop_ev")
+    while _stop is None or not _stop.is_set():
         if _MON_PAUSED.is_set():
             # 窗口最小化 / 收进托盘：温度与 GPU 采样整体停掉 —— 不读热区、
             # 不起 nvidia-smi。恢复窗口时 UI 会立刻补一次，不必等下一轮。
-            time.sleep(0.5)
+            time.sleep(0.2)
             continue
         idle = (time.time() - _sampler["last_read"]) > 20
         try:
@@ -10973,9 +10977,45 @@ def temp_sampler_start():
     if th is not None and th.is_alive():
         return
     import threading
+    if _sampler.get("stop_ev") is None:
+        _sampler["stop_ev"] = threading.Event()
+    _sampler["stop_ev"].clear()
     th = threading.Thread(target=_temp_loop, name="wtb-temp-sampler", daemon=True)
     th.start()
     _sampler["thread"] = th
+
+
+def temp_sampler_stop(wait=6.0):
+    """让温度采样线程**真正退出**（不是只暂停）。
+
+    ⚠️ 为什么需要：它是 daemon 线程，测试/退出时 `os._exit` 会硬杀进程 ——
+    若当时正在 `cpu_temp()`（PDH / WMI 的 C 调用）里，会 access violation
+    （实测崩溃栈：`_temp_loop` + `os._exit`）。先 set + join 再退出才干净。
+    """
+    ev = _sampler.get("stop_ev")
+    if ev is not None:
+        ev.set()
+    th = _sampler.get("thread")
+    if th is not None and th.is_alive():
+        try:
+            th.join(timeout=wait)
+        except RuntimeError:
+            pass
+    if th is None or not th.is_alive():
+        _sampler["thread"] = None
+
+
+def stop_samplers(wait=6.0):
+    """退出前停掉全部后台采样线程（温度 + 网络），供测试脚本 / 收尾流程调用。"""
+    try:
+        temp_sampler_stop(wait)
+    except Exception:
+        pass
+    try:
+        from services.net import net_sampler_stop
+        net_sampler_stop(wait)
+    except Exception:
+        pass
 
 
 def uac_status():

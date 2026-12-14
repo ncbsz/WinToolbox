@@ -13,6 +13,14 @@ import sys
 import time
 
 os.environ["WTB_NO_BROWSER"] = "1"
+
+# 段错误定位：faulthandler 在 SIGSEGV 时把所有线程的 Python 栈写进 _crash_regress.log
+try:
+    import faulthandler as _fh
+    _fh.enable(open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "_crash_regress.log"), "a"), all_threads=True)
+except Exception:
+    pass
 # ⚠️ 平台：默认走**真实平台但不闪窗**（`WA_DontShowOnScreen`）。
 #    不用 offscreen：字体家族为空 → 布局回归量到的全是错的字体度量。
 #    （2026-10-12 以前写死 offscreen 时，Windows 上 ①~⑨ 段之后连切主题色
@@ -921,5 +929,13 @@ if fail:
     for n, _s, m in fail:
         print("  - %s  ->  %s" % (n, m))
 print("=" * 62)
+sys.stdout.flush()
+# 退出前先暂停后台采样线程（温度 _temp_loop / 网络 _net_loop）：
+# os._exit 强杀时它们若正在 PDH / 温度 C 调用中，会 access violation（实测栈）。
+try:
+    import server as _sv
+    _sv.stop_samplers(6.0)   # 让温度/网络采样线程真正退出（daemon 被 os._exit 硬杀会 access violation）
+except Exception:
+    pass
 sys.stdout.flush()
 os._exit(0)

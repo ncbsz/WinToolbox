@@ -16,6 +16,14 @@ import sys
 import time
 
 os.environ["WTB_NO_BROWSER"] = "1"
+
+# 段错误定位：faulthandler 在 SIGSEGV 时把所有线程的 Python 栈写进 _crash_smoke.log
+try:
+    import faulthandler as _fh
+    _fh.enable(open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "_crash_smoke.log"), "a"), all_threads=True)
+except Exception:
+    pass
 if not os.environ.get("QT_QPA_PLATFORM"):
     os.environ["QT_QPA_PLATFORM"] = "windows" if os.name == "nt" else "offscreen"
 PLATFORM = os.environ["QT_QPA_PLATFORM"]
@@ -297,4 +305,12 @@ if n_fail:
             print("  [FAIL] %s / %s -> %s" % (r[0], r[1], r[3]))
 print("\n写操作打桩拦截：%d 次 | 对话框拦截：%d 次" % (len(WRITE_CALLS), len(DIALOG)))
 w.hide()
+# 退出前先暂停后台采样线程（温度 _temp_loop / 网络 _net_loop）：
+# os._exit 强杀时它们若正在 PDH / 温度 C 调用中，会 access violation（实测栈）。
+try:
+    import server as _sv
+    _sv.stop_samplers(6.0)   # 让温度/网络采样线程真正退出（daemon 被 os._exit 硬杀会 access violation）
+except Exception:
+    pass
+sys.stdout.flush()
 os._exit(0)

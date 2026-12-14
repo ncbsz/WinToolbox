@@ -609,6 +609,17 @@ def _advapi():
             wt.LPCWSTR, wt.LPCWSTR, ctypes.POINTER(wt.DWORD),
             wt.LPCWSTR, wt.LPCWSTR, wt.LPCWSTR, wt.LPCWSTR]
         d.ChangeServiceConfigW.restype = wt.BOOL
+        # 新建服务（1.7）：CreateServiceW 13 个参数，漏声明会让 64 位句柄按 int 截断
+        d.CreateServiceW.argtypes = [
+            ctypes.c_void_p, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD,
+            wt.DWORD, wt.DWORD, wt.DWORD,
+            wt.LPCWSTR, wt.LPCWSTR, ctypes.POINTER(wt.DWORD),
+            wt.LPCWSTR, wt.LPCWSTR, wt.LPCWSTR]
+        d.CreateServiceW.restype = ctypes.c_void_p
+        # 改服务描述（dwInfoLevel=1 时 lpInfo 指向 SERVICE_DESCRIPTIONW）
+        d.ChangeServiceConfig2W.argtypes = [ctypes.c_void_p, wt.DWORD,
+                                            ctypes.c_void_p]
+        d.ChangeServiceConfig2W.restype = wt.BOOL
         _ADVAPI32 = d
     return _ADVAPI32
 

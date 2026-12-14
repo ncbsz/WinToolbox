@@ -1026,8 +1026,17 @@ def net_ports(only_listen=False):
     return rows
 
 
+# PDH（性能计数器）**全局**不是线程安全的：即便两个查询是不同句柄，
+# 并发 `PdhCollectQueryData` / `PdhGetFormattedCounterValue` 也可能
+# access violation（实测：温度线程的 GPU 引擎采集 与 网络线程的网卡采集撞车）。
+# 所有 PDH 操作共用这一把锁，串行执行。
+_PDH_LOCK = threading.Lock()
+
+
 class _PdhQuery:
     """一组性能计数器的常驻查询句柄。
+
+    ⚠️ **PDH 不是线程安全的**（见 `_PDH_LOCK` 注释）：所有读写都串行。
     """
 
     def __init__(self, paths):
@@ -1039,50 +1048,60 @@ class _PdhQuery:
     def open(self):
         if _pdh is None:
             return False
-        try:
-            q = ctypes.c_void_p()
-            if _pdh.PdhOpenQueryW(None, None, ctypes.byref(q)) != 0:
+        with _PDH_LOCK:
+            try:
+                q = ctypes.c_void_p()
+                if _pdh.PdhOpenQueryW(None, None, ctypes.byref(q)) != 0:
+                    return False
+                self.q = q
+                hs = []
+                for p in self.paths:
+                    h = ctypes.c_void_p()
+                    if _pdh.PdhAddEnglishCounterW(q, p, None, ctypes.byref(h)) == 0:
+                        hs.append((p, h))
+                self.handles = hs
+                # 首个样本无效（无基线），先 collect 一次预热
+                _pdh.PdhCollectQueryData(q)
+                return len(hs) > 0
+            except Exception:
+                # 已在 _PDH_LOCK 内，不能调 self.close()（不可重入会死锁）→ 就地关句柄
+                try:
+                    if self.q is not None:
+                        _pdh.PdhCloseQuery(self.q)
+                except Exception:
+                    pass
+                self.q = None
+                self.handles = []
                 return False
-            self.q = q
-            hs = []
-            for p in self.paths:
-                h = ctypes.c_void_p()
-                if _pdh.PdhAddEnglishCounterW(q, p, None, ctypes.byref(h)) == 0:
-                    hs.append((p, h))
-            self.handles = hs
-            # 首个样本无效（无基线），先 collect 一次预热
-            _pdh.PdhCollectQueryData(q)
-            return len(hs) > 0
-        except Exception:
-            self.close()
-            return False
 
     def collect_and_read(self):
-        """collect 一次并返回 {path: value}（无效项为 None）。"""
+        """collect 一次并返回 {path: value}（无效项为 None）。**全局串行**（见 _PDH_LOCK）。"""
         if _pdh is None or self.q is None:
             return {}
-        try:
-            _pdh.PdhCollectQueryData(self.q)
-            out = {}
-            for p, h in self.handles:
-                typ = wt.DWORD(0)
-                cv = PDH_FMT_COUNTERVALUE()
-                rc = _pdh.PdhGetFormattedCounterValue(
-                    h, _PDH_FMT_DOUBLE, ctypes.byref(typ), ctypes.byref(cv))
-                # CStatus: 0 = VALID_DATA, 1 = NEW_DATA，其余视为无效
-                out[p] = cv.doubleValue if (rc == 0 and cv.CStatus <= 1) else None
-            return out
-        except Exception:
-            return {}
+        with _PDH_LOCK:
+            try:
+                _pdh.PdhCollectQueryData(self.q)
+                out = {}
+                for p, h in self.handles:
+                    typ = wt.DWORD(0)
+                    cv = PDH_FMT_COUNTERVALUE()
+                    rc = _pdh.PdhGetFormattedCounterValue(
+                        h, _PDH_FMT_DOUBLE, ctypes.byref(typ), ctypes.byref(cv))
+                    # CStatus: 0 = VALID_DATA, 1 = NEW_DATA，其余视为无效
+                    out[p] = cv.doubleValue if (rc == 0 and cv.CStatus <= 1) else None
+                return out
+            except Exception:
+                return {}
 
     def close(self):
-        try:
-            if _pdh is not None and self.q is not None:
-                _pdh.PdhCloseQuery(self.q)
-        except Exception:
-            pass
-        self.q = None
-        self.handles = []
+        with _PDH_LOCK:
+            try:
+                if _pdh is not None and self.q is not None:
+                    _pdh.PdhCloseQuery(self.q)
+            except Exception:
+                pass
+            self.q = None
+            self.handles = []
 
 
 def pdh_instances(obj):
@@ -1321,6 +1340,21 @@ def net_sampler_start():
         th = threading.Thread(target=_net_loop, name="netsampler", daemon=True)
         _net_state["thread"] = th
     th.start()
+
+
+def net_sampler_stop(wait=6.0):
+    """让网络采样线程真正退出（daemon 线程在 os._exit 时硬杀会 access violation）。"""
+    with _net_lock:
+        _net_state["stop"] = True
+        th = _net_state.get("thread")
+    if th is not None and th.is_alive():
+        try:
+            th.join(timeout=wait)
+        except RuntimeError:
+            pass
+    with _net_lock:
+        if th is None or not th.is_alive():
+            _net_state["thread"] = None
 
 
 def _net_ensure_async():
