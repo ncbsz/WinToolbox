@@ -6218,6 +6218,29 @@ try:
 except Exception as _e:
     chk(False, "新建项检查异常：%r" % _e)
 
+print()
+print("=" * 62)
+print("88 notice 字数护栏（字面量 >80 字报红，防长文案反复返工）")
+print("=" * 62)
+try:
+    import glob as _glob
+    _long = []
+    for _pf in _glob.glob(os.path.join(_root, "pages", "*.py")):
+        try:
+            _tree = ast.parse(io.open(_pf, encoding="utf-8").read())
+        except Exception:
+            continue
+        for _node in ast.walk(_tree):
+            if (isinstance(_node, ast.Call) and isinstance(_node.func, ast.Name)
+                    and _node.func.id == "notice" and _node.args
+                    and isinstance(_node.args[0], ast.Constant)
+                    and isinstance(_node.args[0].value, str)
+                    and len(_node.args[0].value) > 80):
+                _long.append("%s:%d" % (os.path.basename(_pf), _node.lineno))
+    chk(not _long, "notice 字面量 ≤80 字（超长 %d 处：%s）" % (len(_long), _long[:3]))
+except Exception as _e:
+    chk(False, "notice 护栏检查异常：%r" % _e)
+
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
     for f in FAIL:

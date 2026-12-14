@@ -621,6 +621,35 @@ def _table_tsv(table, rows=None, header=False):
     return "\n".join(lines)
 
 
+def export_table_csv(table, default_name="table.csv"):
+    """通用「导出 CSV」：表头 + 全部行 → CSV（utf-8-sig，Excel 双击直开）。
+
+    挂在右键菜单上，所有 make_table 的表格都自动获得导出能力（B6）。
+    """
+    from PySide6.QtWidgets import QFileDialog
+    if table.rowCount() == 0:
+        info(table.window(), "表格还没有数据，先扫描 / 刷新再导出。")
+        return
+    path, _ = QFileDialog.getSaveFileName(
+        table.window(), "导出 CSV", default_name, "CSV 文件 (*.csv)")
+    if not path:
+        return
+    import csv as _csv
+    try:
+        with open(path, "w", newline="", encoding="utf-8-sig") as f:
+            w = _csv.writer(f)
+            w.writerow([table.horizontalHeaderItem(c).text()
+                        if table.horizontalHeaderItem(c) else ""
+                        for c in range(table.columnCount())])
+            for r in range(table.rowCount()):
+                w.writerow([(table.item(r, c).text() if table.item(r, c) else "")
+                            .replace("\n", " ")
+                            for c in range(table.columnCount())])
+        info(table.window(), "已导出 %d 行到：\n%s" % (table.rowCount(), path))
+    except OSError as e:
+        warn(table.window(), "导出失败：%s" % e)
+
+
 def _show_row_detail(table, row):
     """通用「本行全部字段」窗口：列名 → 文本，外加 UserRole 里藏的原始数据。
 
@@ -744,6 +773,8 @@ def _row_menu(table, pos):
     a_row.setEnabled(bool(_sel and _sel.selectedRows()))
     a_all = m.addAction("复制整表（含表头）")
     a_all.setEnabled(table.rowCount() > 0)
+    a_export = m.addAction("导出 CSV…")
+    a_export.setEnabled(table.rowCount() > 0)
     # 通用「本行全部字段」：任何表格都能看这一行到底有哪些值（含隐藏的 UserRole 数据）。
     # 一次覆盖全部 34 个表 —— 各页不必再自己写详情窗。
     a_det = m.addAction("查看本行全部字段…")
@@ -761,6 +792,8 @@ def _row_menu(table, pos):
         copy_text(_table_tsv(table, sorted({i.row() for i in _sel.selectedRows()})))
     elif act is a_all:
         copy_text(_table_tsv(table, header=True))
+    elif act is a_export:
+        export_table_csv(table)
     elif act is a_rev:
         reveal = _row_reveal_path(table, pos)
         if not reveal_in_explorer(reveal):

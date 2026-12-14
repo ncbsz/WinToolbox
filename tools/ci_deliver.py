@@ -235,6 +235,15 @@ def run_build(tmp):
     return exe
 
 
+def _exe_in_use(path):
+    """文件是否被占用（Windows 上运行中的 exe 无法以写模式打开）。"""
+    try:
+        with open(path, "rb+"):
+            return False
+    except (PermissionError, OSError):
+        return True
+
+
 def run_distribute(exe):
     for rel in TARGETS:
         dst = os.path.join(BASE, rel)
@@ -242,7 +251,11 @@ def run_distribute(exe):
             try:
                 os.remove(dst)                 # 覆盖前先删，防占用/假成功
             except OSError as e:
-                raise RuntimeError("覆盖前删除失败：%s（%s）" % (dst, e))
+                # 被占用 → 给明确指引（历史连续 3 次 trash-failed 都是根目录
+                # exe 正在运行，笼统的"删除失败"让用户摸不着头脑）
+                _hint = ("—— 该文件很可能正在运行，请先关闭 win系统工具箱.exe "
+                         "再重试" if _exe_in_use(dst) else "")
+                raise RuntimeError("覆盖前删除失败：%s（%s）%s" % (dst, e, _hint))
         shutil.copy2(exe, dst)
         _log("已分发：%s" % dst)
     return ""
