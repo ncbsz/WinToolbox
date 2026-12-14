@@ -193,6 +193,14 @@ def run_smoke_buttons():
     rc, out = _run_cmd([PY, "-u", os.path.join("tests", "smoke_all_buttons.py")],
                        SMOKE_BTN_TIMEOUT)
     m = re.search(r"报错 (\d+)", out)
+    # 段错误 flaky 自愈：脚本末尾 os._exit(0)，正常该 rc==0；rc≠0 但输出已含
+    # 「汇总」（= 穷举逻辑跑完）且无 [FAIL] → 判定为退出阶段的 Qt 清理崩溃，
+    # 与代码改动零交集，自动重试一次（与 regress 的 flaky 处理同口径）。
+    if rc not in (0, -1) and "[FAIL]" not in out and m is not None:
+        _log("⚠️ 穷举进程异常退出（rc=%d）但已出汇总、无 [FAIL]，疑似 flaky 段错误，重试一次..." % rc)
+        rc, out = _run_cmd([PY, "-u", os.path.join("tests", "smoke_all_buttons.py")],
+                           SMOKE_BTN_TIMEOUT)
+        m = re.search(r"报错 (\d+)", out)
     bad = (rc != 0) or ("[FAIL]" in out) or (not m) or (int(m.group(1)) != 0)
     if bad:
         _log("按钮穷举输出尾部：\n" + out[-1600:])

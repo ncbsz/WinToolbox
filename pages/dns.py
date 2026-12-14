@@ -29,6 +29,26 @@ from ui_kit import style_menu
 
 from pages._common import PingWorker
 
+def _shrink_when_empty(t, h=96):
+    """空表收缩到 h（有数据时放开到默认 sizeHint），避免空表占一大片空白。
+
+    make_table 给 QTableWidget 的 sizeHint 恒 192px（表头 + 预留行），
+    仅 setMinimumHeight 压不住 —— 空态必须额外压 maxHeight，有数据再放开。
+    """
+    def _sync(*_a):
+        try:
+            empty = t.rowCount() == 0
+            # 空态把 min 也压下来（make_table 默认 min=160，只压 max 会被 min 顶回来）
+            t.setMinimumHeight(h if empty else 160)
+            t.setMaximumHeight(h if empty else 16777215)
+        except RuntimeError:
+            pass
+    t.model().rowsInserted.connect(_sync)
+    t.model().rowsRemoved.connect(_sync)
+    t.model().modelReset.connect(_sync)
+    _sync()
+
+
 class DNSPage(Page):
     title = "DNS 检测"
 
@@ -38,65 +58,75 @@ class DNSPage(Page):
     def __init__(self, win):
         super().__init__(win)
         root = QVBoxLayout(self)
-        root.setContentsMargins(20, 18, 20, 18)
+        root.setContentsMargins(20, 16, 20, 16)
         root.setSpacing(12)
 
-        # ---------- 1. Ping 测试（调用 Windows cmd，隐藏窗口） ----------
-        f_ping, vp = card("Ping 测试（网络连通性）")
-        vp.addWidget(notice(
-            "调用 ping 检查连通性与丢包率；可固定包数或持续 Ping。", "info"))
+        # ---------- 1. Ping 测试 ----------
+        f_ping, vp = card("Ping 测试")
         bar_p = QHBoxLayout()
+        bar_p.setSpacing(8)
         bar_p.addWidget(QLabel("目标："))
         self.ping_host = QLineEdit("www.baidu.com")
-        self.ping_host.setPlaceholderText("例如 www.baidu.com 或 114.114.114.114")
+        self.ping_host.setPlaceholderText("www.baidu.com 或 114.114.114.114")
         bar_p.addWidget(self.ping_host, 1)
         bar_p.addWidget(QLabel("包数："))
         self.ping_count = QSpinBox()
         self.ping_count.setRange(1, 100)
         self.ping_count.setValue(4)
         bar_p.addWidget(self.ping_count)
-        self.ping_cont = QCheckBox("持续 Ping（直到停止）")
-        self.ping_cont.toggled.connect(self._on_cont)
-        bar_p.addWidget(self.ping_cont)
-        self.ping_btn = btn("开始 Ping", "Primary", on_click=self.do_ping)
-        bar_p.addWidget(self.ping_btn)
         vp.addLayout(bar_p)
-        self.ping_status = QLabel("尚未测试"); self.ping_status.setObjectName("Muted")
-        self.ping_status.setWordWrap(True)
-        vp.addWidget(self.ping_status)
-        self.ping_table = make_table(["目标", "IP 地址", "发送/接收", "丢失率", "最短 / 最长 / 平均", "状态"])
+
+        bar_p2 = QHBoxLayout()
+        bar_p2.setSpacing(8)
+        self.ping_cont = QCheckBox("持续 Ping")
+        self.ping_cont.toggled.connect(self._on_cont)
+        bar_p2.addWidget(self.ping_cont)
+        self.ping_btn = btn("开始 Ping", "Primary", on_click=self.do_ping)
+        bar_p2.addWidget(self.ping_btn)
+        bar_p2.addStretch(1)
+        self.ping_status = QLabel("尚未测试")
+        self.ping_status.setObjectName("Muted")
+        bar_p2.addWidget(self.ping_status)
+        vp.addLayout(bar_p2)
+
+        self.ping_table = make_table(["目标", "IP 地址", "发送/接收", "丢失率",
+                                      "最短 / 最长 / 平均", "状态"])
+        _shrink_when_empty(self.ping_table, 96)
         vp.addWidget(self.ping_table)
-        # 持续 Ping 延迟明细：每次结果一行，新的在最上，向下依次是历史
-        vd_hint = QLabel("延迟明细（新结果在上，向下为历史）：")
-        vd_hint.setObjectName("Muted3")
-        vp.addWidget(vd_hint)
+        # 延迟明细只在持续 Ping 时有意义，默认收起
         self.ping_detail = make_table(["序号", "时间", "延迟", "状态"])
-        self.ping_detail.setMinimumHeight(140)
+        self.ping_detail.setMinimumHeight(120)
         self.ping_detail.setMaximumHeight(240)
+        self.ping_detail.setVisible(False)
         vp.addWidget(self.ping_detail)
         root.addWidget(f_ping)
 
-        # ---------- 2. DNS 测试（解析速度） ----------
-        f_dns, vd = card("DNS 测试（解析速度）")
-        vd.addWidget(notice(
-            "用 ping 测各 DNS 的延迟，并做一次解析；禁 ping 但能解析的会标注。", "info"))
-        bar = QHBoxLayout()
+        # ---------- 2. DNS 测试 ----------
+        f_dns, vd = card("DNS 测试")
         self.combo = QComboBox()
         for name, key in self.MODES:
             self.combo.addItem(name, key)
         self.combo.setCurrentIndex(2)
         self.domain = QLineEdit("www.baidu.com")
         self.domain.setPlaceholderText("要解析的域名，例如 www.baidu.com")
-        self.status = QLabel("尚未测试"); self.status.setObjectName("Muted")
-        self.status.setWordWrap(True)
+        bar = QHBoxLayout()
+        bar.setSpacing(8)
         bar.addWidget(QLabel("模式："))
         bar.addWidget(self.combo)
         bar.addWidget(QLabel("域名："))
         bar.addWidget(self.domain, 1)
-        self.test_btn = btn("开始测试", "Primary", on_click=self.test)
-        bar.addWidget(self.test_btn)
         vd.addLayout(bar)
-        vd.addWidget(self.status)
+
+        bar2 = QHBoxLayout()
+        bar2.setSpacing(8)
+        self.test_btn = btn("开始测试", "Primary", on_click=self.test)
+        bar2.addWidget(self.test_btn)
+        bar2.addStretch(1)
+        self.status = QLabel("尚未测试")
+        self.status.setObjectName("Muted")
+        bar2.addWidget(self.status)
+        vd.addLayout(bar2)
+
         # 模式提示：随下拉框切换更新（本机 DNS 模式说明它的特殊之处）
         self.mode_hint = QLabel("")
         self.mode_hint.setObjectName("Muted3")
@@ -104,7 +134,10 @@ class DNSPage(Page):
         vd.addWidget(self.mode_hint)
         self.combo.currentIndexChanged.connect(self._on_mode)
         self._on_mode(self.combo.currentIndex())
-        self.table = make_table(["DNS 服务器", "分类", "解析结果", "Ping 延迟", "状态"], sortable=True)
+
+        self.table = make_table(["DNS 服务器", "分类", "解析结果", "Ping 延迟", "状态"],
+                                sortable=True)
+        _shrink_when_empty(self.table, 120)
         # 固定列宽（结果到位前就摆好，避免边测边跳）
         self.table.setColumnWidth(0, 200)
         self.table.setColumnWidth(1, 56)
@@ -115,10 +148,9 @@ class DNSPage(Page):
 
         # ---- 一键切换 DNS ----
         f_switch, vs = card("一键切换 DNS")
-        vs.addWidget(notice(
-            "选网卡 + 预设公共 DNS 一键切换；写前自动备份，可还原。", "info"))
         h_ad = QHBoxLayout()
-        h_ad.addWidget(QLabel("网卡"))
+        h_ad.setSpacing(8)
+        h_ad.addWidget(QLabel("网卡："))
         self.cb_dns_adapter = QComboBox()
         self.cb_dns_adapter.setMinimumWidth(180)
         h_ad.addWidget(self.cb_dns_adapter)
@@ -127,6 +159,7 @@ class DNSPage(Page):
         h_ad.addStretch(1)
         vs.addLayout(h_ad)
         h_pre = QHBoxLayout()
+        h_pre.setSpacing(8)
         for _key, _name, _d1, _d2 in S._DNS_PRESETS:
             h_pre.addWidget(btn(_name, on_click=lambda _c=False, k=_key: self._dns_set(k),
                                 tip="切换到 %s（%s / %s）" % (_name, _d1, _d2)))
@@ -156,6 +189,9 @@ class DNSPage(Page):
 
     def _on_cont(self, v):
         self.ping_count.setEnabled(not v)
+        self.ping_detail.setVisible(v)
+        if not v:
+            self.ping_detail.setRowCount(0)
 
     # ---------- 一键切换 DNS ----------
     def _dns_refresh_adapters(self):
