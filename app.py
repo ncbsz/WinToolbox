@@ -144,6 +144,7 @@ def _pi_static_imports():
     import pages.inspect           # noqa: F401
     import pages.undocenter        # noqa: F401
     import pages.clipboard         # noqa: F401
+    import pages.snapshot          # noqa: F401  1.7 系统快照
     import pages.settings          # noqa: F401
     import floatwin                # noqa: F401  1.7 悬浮窗（app 里是函数内 import）
 
@@ -267,6 +268,9 @@ class MainWindow(FramelessWindow):
            # 1.7 / D4：剪贴板历史。与撤销中心一样**追加在 settings 之前**，前面
            # 28 项下标一个不动（audit/regress 有 NAV 长度与尾部顺序断言）。
            ("clipboard", "剪贴板历史", "pages.clipboard:ClipboardPage"),
+           # 1.7 / 系统快照：时间点快照（服务/任务/启动项禁用状态 + 电源计划）。
+           # 同样追加在 settings 之前，前面下标不动。
+           ("snapshot", "系统快照", "pages.snapshot:SnapshotPage"),
            ("settings", "设置", "pages.settings:SettingsPage")]
 
 
@@ -288,6 +292,7 @@ class MainWindow(FramelessWindow):
         "healthcheck": "系统", "contextmenu": "系统", "deepclean": "系统",
         "driveruninstall": "系统", "oem": "系统", "inspect": "系统", "undocenter": "系统",
         "clipboard": "系统",
+        "snapshot": "系统",
         "tools": "工具", "hub": "工具", "probe": "工具",
         "settings": "",            # 设置单独置底
     }
@@ -309,6 +314,7 @@ class MainWindow(FramelessWindow):
         "healthcheck": "体检", "contextmenu": "右键", "deepclean": "深清",
         "driveruninstall": "驱动", "oem": "OEM", "inspect": "验机", "undocenter": "撤销",
         "clipboard": "剪贴",
+        "snapshot": "快照",
     }
 
     # 侧栏域色（v1.6 阶段 B）：每项**选中时**左侧竖条与淡底用本域专属色。
@@ -325,6 +331,7 @@ class MainWindow(FramelessWindow):
         "deepclean": "ACCENT_DISK", "driveruninstall": "ACCENT_GPU", "oem": "ACCENT_GPU",
         "inspect": "OK", "undocenter": "WARN",
         "clipboard": "OK",
+        "snapshot": "OK",
         "tools": "ACCENT_DISK", "hub": "OK", "probe": "OK",
         "settings": "",
     }
@@ -345,6 +352,7 @@ class MainWindow(FramelessWindow):
         "inspect": "goal",          # 目标/体检语义
         "undocenter": "update",     # 环形箭头：正好的"还原"语义，不新画图标
         "clipboard": "clipboard",
+        "snapshot": "goal",         # 目标/存档语义
     }
 
     def __init__(self, settings=None, admin_mode=False, dark=False, sysinfo=None):

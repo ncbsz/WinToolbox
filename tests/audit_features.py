@@ -1751,11 +1751,11 @@ chk(not hasattr(ct, "gpu_combo") and not hasattr(ct, "gpu_name"),
     "CPU 调试页不再承载显卡控件（已拆为独立大类）")
 _gp = win.pages.get("gpu")
 chk(_gp is not None and _gp.title == "显卡伪装", "存在「显卡伪装」独立大类页面")
-chk(len(win.NAV) == 29 and [k for k, _, _ in win.NAV][4] == "gpu",
-    "NAV 共 29 项（26 + 1.6「撤销中心」「一键验机」+ 1.7「剪贴板历史」；[4] 仍是 gpu —— "
+chk(len(win.NAV) == 30 and [k for k, _, _ in win.NAV][4] == "gpu",
+    "NAV 共 30 项（26 + 1.6「撤销中心」「一键验机」+ 1.7「剪贴板历史」「系统快照」；[4] 仍是 gpu —— "
     "新页都插在 oem 与 settings 之间，前面 25 项下标一个没动）")
-chk([k for k, _, _ in win.NAV][24:29] == ["oem", "inspect", "undocenter", "clipboard", "settings"],
-    "NAV 尾部顺序 oem → inspect → undocenter → clipboard → settings（下标 24/25/26/27/28）")
+chk([k for k, _, _ in win.NAV][24:30] == ["oem", "inspect", "undocenter", "clipboard", "snapshot", "settings"],
+    "NAV 尾部顺序 oem → inspect → undocenter → clipboard → snapshot → settings（下标 24~29）")
 # 「清理与诊断」：5 个页收进大类，不再单独占侧栏
 _keys = [k for k, _, _ in win.NAV]
 chk("hub" in _keys, "NAV 里有 hub")
@@ -6107,6 +6107,41 @@ try:
     _fw.deleteLater()
 except Exception as _e:
     chk(False, "悬浮窗检查异常：%r" % _e)
+
+print()
+print("=" * 62)
+print("85 系统快照（时间点回滚：服务/任务/启动项禁用状态 + 电源计划）")
+print("=" * 62)
+try:
+    import pages.snapshot as _SNP
+
+    chk(callable(getattr(S, "snapshot_capture", None)), "server.snapshot_capture 存在")
+    chk(callable(getattr(S, "snapshot_restore", None)), "server.snapshot_restore 存在")
+    chk(callable(getattr(S, "snapshot_list", None)), "server.snapshot_list 存在")
+    chk(callable(getattr(S, "snapshot_delete", None)), "server.snapshot_delete 存在")
+    chk(hasattr(_SNP, "SnapshotPage"), "pages.snapshot.SnapshotPage 存在")
+    chk(issubclass(_SNP.SnapshotPage, _UB2.Page), "SnapshotPage 继承 Page")
+    _snpsrc = io.open(os.path.join(_root, "services", "snapshot.py"),
+                      encoding="utf-8").read()
+    chk("disabled_records" in _snpsrc and "cpu_set_plan" in _snpsrc,
+        "快照捕获禁用记录 + 电源计划")
+    chk("_apply_enable" in _snpsrc and "_apply_disable" in _snpsrc,
+        "回滚双向同步（补禁用 + 取消禁用）")
+    chk("safety_confirm" in io.open(os.path.join(_root, "pages", "snapshot.py"),
+                                    encoding="utf-8").read(),
+        "回滚走 safety_confirm 二次确认")
+    # 行为：捕获 → 列表含它 → 删除（回滚会动系统，不在这里跑）
+    _ok, _sid, _err = S.snapshot_capture("审计自测")
+    chk(_ok and bool(_sid), "捕获成功（%s）" % (_sid or _err))
+    chk(any(d.get("id") == _sid for d in (S.snapshot_list() or [])),
+        "列表含新快照")
+    _ok2, _err2 = S.snapshot_delete(_sid)
+    chk(_ok2, "删除成功（%s）" % _err2)
+    _r0 = S.snapshot_restore("不存在的快照")
+    chk(_r0.get("ok") is False and "不存在" in (_r0.get("msg") or ""),
+        "回滚不存在的快照如实报错")
+except Exception as _e:
+    chk(False, "系统快照检查异常：%r" % _e)
 
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:

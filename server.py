@@ -747,6 +747,12 @@ from services.oem import (
     OEM_JSON,
     oem_apply,
 )
+from services.snapshot import (
+    snapshot_capture,
+    snapshot_list,
+    snapshot_restore,
+    snapshot_delete,
+)
 
 
 
