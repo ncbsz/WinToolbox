@@ -7,4 +7,4 @@ build_exe / rules.json 校验）都必须 `from version import APP_VER`，
 
 零依赖：本模块不 import 任何东西，谁都可以安全地 import 它。
 """
-APP_VER = "1.6"
+APP_VER = "1.7"

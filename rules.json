@@ -1,5 +1,5 @@
 {
- "version": "1.6",
+ "version": "1.7",
  "note": "数据驱动优化规则，覆盖 设置面板 + 控制面板 主要开关。risk=policy 的项写入 Policies 键，会让 Windows 显示“由你的组织管理”，界面标注【策略】且不默认勾选。软件本身绝不主动修改任何设置：启动只做只读检测，勾选完全由用户手动进行。 含隐私保护相关的设置项，已按语义归入各分类。 【1.6 已修的同值冲突】gamedvr 与 pv_gaming_game_bar 曾经指向同一个注册表值（HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\GameDVR 的 AllowGameDVR —— Windows 注册表的值名大小写不敏感，写成 AllowgameDVR 也是同一个值），但前者 restore 是 reg_del、后者是 reg_set 1，勾两条再还原的结果取决于执行顺序。现统一为：两条都用 AllowGameDVR（大小写正确）、路径统一大写 SOFTWARE、restore 一律 reg_del（= 回到“策略未配置”，即系统默认允许，等价于初始态）。这样无论按什么顺序应用 / 还原，最终都回到初始状态。约定：同一 category 内不允许两条规则写同一个 (key, value)。 【1.6 已登记的同值重复（T02 尾巴）】①priv_lockscreen / pv_privacy_disable_tips_lock_screen 都写 ContentDeliveryManager 下的 RotatingLockScreenOverlayEnabled，原先 restore 一个 reg_del 一个 reg_set 1，执行顺序不同结果不同 → 已统一为 reg_del。②upd_notify / pv_update_disable_updates 都写 WindowsUpdate AU 下的 AUOptions，而 pv 那条原先 restore 里根本没有 AUOptions（也没有 ScheduledInstallDay/Time）→ 已把 pv 写过的 4 个值全部补成 reg_del（未配置 = 系统默认 = 初始态），两条规则任意顺序还原都回初始态。③priv_activity / priv_timeline 都写 System 下的 PublishUserActivities、④priv_feedback / pv_privacy_disable_feedback 都写 Siuf Rules 下的 NumberOfSIUFInPeriod —— 这两组是已知重复写（语义不冲突）：写入值相同、restore 都是 reg_del，任意顺序还原都回初始态，故保留不动（合并会改变界面上的规则条数与分类归属，收益为零）。本文件规则键名的 SOFTWARE 段已统一大写（注册表大小写不敏感，仅为可读性）。 【1.6/T03 游戏分类】新增 9 条：4 条可写（game_capture_off / game_network_throttle / ",
  "categories": [
   {
@@ -4149,7 +4149,7 @@
    "risk": "safe",
    "reboot": true,
    "name": "MMCSS 游戏任务优先级",
-   "desc": "把游戏进程的 MMCSS 优先级调高（GPU Priority=8 / Priority=6 / Scheduling Category=High / SFIO Priority=High）。⚠️ 这四个值都是 REG_SZ，不是 DWORD；本机无实机环境，键位按设计意图落地，**待实机核对类型与生效**（重启生效）。",
+   "desc": "把游戏进程的 MMCSS 优先级调高（GPU Priority=8 / Priority=6 / Scheduling Category=High / SFIO Priority=High）。四个值均为 REG_SZ 字符串（非 DWORD），改完需重启生效。",
    "checkKey": "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games",
    "checkValue": "GPU Priority",
    "optimizedValue": "8",

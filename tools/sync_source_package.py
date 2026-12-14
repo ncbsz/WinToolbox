@@ -19,7 +19,11 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 HERE = os.path.dirname(os.path.abspath(__file__))   # tools/
 ROOT = os.path.dirname(HERE)                        # WinToolbox 项目根
 BASE = os.path.dirname(ROOT)                        # D:\桌面\电脑调试软件
-DST = os.path.join(BASE, r"1.6\github上传1.6")
+
+sys.path.insert(0, ROOT)
+from version import APP_VER as _VER                 # noqa: E402  版本目录名唯一真源
+
+DST = os.path.join(BASE, _VER, "github上传%s" % _VER)
 EXE_SRC = os.path.join(ROOT, "win系统工具箱.exe")
 
 # 顶层单文件（1.5 包里的全部单文件 + 1.6 拆分新增模块）

@@ -32,14 +32,9 @@ ROOT = os.path.dirname(HERE)                        # WinToolbox 项目根
 BASE = os.path.dirname(ROOT)                        # D:\\桌面\\电脑调试软件
 
 # 6 处分发位置（相对 BASE）。目录不存在时 preflight 直接失败，绝不静默 makedirs。
-TARGETS = (
-    r"WinToolbox\win系统工具箱.exe",
-    r"WinToolbox\dist\win系统工具箱.exe",
-    r"1.6\win系统工具箱.exe",
-    r"1.6\win系统工具箱1.6\win系统工具箱.exe",
-    r"1.6\github上传1.6\win系统工具箱.exe",
-    r"win系统工具箱.exe",
-)
+# ⚠️ 版本目录名从 version.py 动态取（2026-12-14 改造）—— 升版只改 version.py 一处，
+#    不会再出现「升了版本号、TARGETS 还写死旧目录」把新 exe 覆盖进旧版本备份的事故。
+#    （原实现硬编码 r"1.6\win系统工具箱.exe" 等 3 条，每次升版必须手改，漏改即事故。）
 
 AUDIT_TIMEOUT = 900
 REGRESS_TIMEOUT = 1800
@@ -74,6 +69,17 @@ def _resolve_version():
 
 
 VERSION = _resolve_version()
+
+# 版本目录名 / 绿色版目录名 / GitHub 上传目录名，全部由 VERSION 派生
+_SLUG = "win系统工具箱%s" % VERSION
+TARGETS = (
+    r"WinToolbox\win系统工具箱.exe",
+    r"WinToolbox\dist\win系统工具箱.exe",
+    os.path.join(VERSION, "win系统工具箱.exe"),
+    os.path.join(VERSION, _SLUG, "win系统工具箱.exe"),
+    os.path.join(VERSION, "github上传%s" % VERSION, "win系统工具箱.exe"),
+    r"win系统工具箱.exe",
+)
 
 _STEPS = []          # [(步骤名, 耗时秒, 备注)]
 

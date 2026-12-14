@@ -15,9 +15,14 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 HERE = os.path.dirname(os.path.abspath(__file__))   # tools/
 ROOT = os.path.dirname(HERE)                        # WinToolbox 项目根
 BASE = os.path.dirname(ROOT)                        # D:\桌面\电脑调试软件
-SRC = os.path.join(BASE, "1.6", "win系统工具箱1.6")
-OUT = os.path.join(BASE, "1.6", "win系统工具箱1.6.zip")
-ROOTDIR = "win系统工具箱1.6"
+
+sys.path.insert(0, ROOT)
+from version import APP_VER as _VER                 # noqa: E402  版本目录名唯一真源
+
+_SLUG = "win系统工具箱%s" % _VER
+SRC = os.path.join(BASE, _VER, _SLUG)
+OUT = os.path.join(BASE, _VER, _SLUG + ".zip")
+ROOTDIR = _SLUG
 EXE = "win系统工具箱.exe"
 
 

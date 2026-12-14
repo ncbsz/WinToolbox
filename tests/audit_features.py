@@ -2106,7 +2106,15 @@ win.goto("overview")
 
 # 系统优化的大类也改成「一行三个横排」（用户要求，与 hub 卡片同款写法）
 win.goto("optimize")
-pump(2.5)
+# ⚠️ 用条件轮询而不是固定 pump(2.5)：高负载下 rules 加载超过 2.5s 会让下面的
+#    「卡片已构建」断言假红（2026-12-14 实测偶发，cat_grid 为空但数据本身正常）。
+_og_deadline = time.time() + 20
+while time.time() < _og_deadline:
+    pump(0.05)
+    _op = win.pages.get("optimize")
+    if _op is not None and _op.cat_grid.count() > 0:
+        break
+pump(0.3)
 _og = win.pages["optimize"].cat_grid
 _oitems = []
 for _k in range(_og.count()):
@@ -4096,7 +4104,7 @@ try:
     _vsrc = io.open(_vp, encoding="utf-8").read()
     # version.py 里的 APP_VER 字面量唯一且非空（它就是真源）
     _v_lits = _re.findall(r'^APP_VER\s*=\s*["\']([^"\']+)["\']', _vsrc, _re.M)
-    chk(_v_lits == ["1.6"], "version.py 是唯一字面量源 APP_VER = %r" % (_v_lits,))
+    chk(_v_lits == ["1.7"], "version.py 是唯一字面量源 APP_VER = %r" % (_v_lits,))
     # 三个消费方都必须 `from version import APP_VER`，且不再各自硬编码版本字面量
     _ver_consumers = (
         ("ui_base", "ui_base.py"),
@@ -4155,7 +4163,7 @@ print()
 print("㊸ README 版本段篇幅")
 try:
     _rd = io.open(os.path.join(_root, "README.md"), encoding="utf-8").read()
-    for _v in ("v1.6", "v1.5"):
+    for _v in ("v1.7", "v1.6"):
         _i = _rd.index("## " + _v)
         _j = _rd.index("## ", _i + 5)          # 下一个版本标题
         _n = len(re.sub(r"\s", "", _rd[_i:_j].replace("## " + _v, "", 1)))
@@ -5437,7 +5445,9 @@ chk("SearchBox" in _app_src.split("_on_draggable_area")[-1].split("def _apply_qs
 # SEARCH_EXTRA（功能点）里，否则那个页的功能点搜不到（2026-12-13 实测
 # netinfo/hub/contextmenu/deepclean/driveruninstall/oem 6 页漏登记）。
 _nav_ks = {k for k, _n, _c in win.NAV}
-_covered = set(A.PAGE_HINT) | set(A.SEARCH_EXTRA)
+# PAGE_HINT 定义在 search.py（app 只 re-export 了 SEARCH_EXTRA），别从 A 取
+import search as _SRCH
+_covered = set(_SRCH.PAGE_HINT) | set(A.SEARCH_EXTRA)
 _miss_nav = sorted(_nav_ks - _covered)
 chk(not _miss_nav,
     "每个 NAV 页都有 PAGE_HINT 或 SEARCH_EXTRA（漏登记的：%s）"
