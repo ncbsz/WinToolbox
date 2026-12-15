@@ -6381,21 +6381,30 @@ print("89 侧栏折叠为图标栏（≡ 切换，类似任务管理器）")
 print("=" * 62)
 try:
     chk(hasattr(win, "_nav_toggle_rail") and hasattr(win, "_nav_apply_mode")
-        and hasattr(win, "btn_nav_toggle"),
-        "侧栏图标栏方法齐全 + 顶部 ≡ 按钮存在")
+        and hasattr(win, "btn_nav_toggle")
+        and getattr(win, "_nav_top_w", None) is not None
+        and win.btn_nav_toggle.parent() is win._nav_top_w,
+        "侧栏图标栏方法齐全 + ≡ 按钮在侧栏顶部（任务管理器风格）")
     win._nav_toggle_rail()
     chk(win._nav_mode == "rail" and win._nav.width() == win._nav_w_rail
         and win._nav_btn_by_key["overview"].text() == ""
         and win._nav_btn_by_key["overview"].toolTip() == "概览",
         "点 ≡ → rail 模式（只留图标 / tooltip=页名 / 宽度=图标栏）")
-    chk(win._nav_group_lbs[0].isHidden(),
-        "rail 模式隐藏分组标题")
+    chk(win._nav_group_lbs[0].isHidden() and win._brand_w.isHidden()
+        and win._nav_top_row.stretch(0) == 1,
+        "rail 模式隐藏分组标题与品牌行、≡ 居中")
     chk(win.settings.get("nav_rail") is True,
         "rail 状态写入 settings[\"nav_rail\"]")
     win._nav_toggle_rail()
     chk(win._nav_mode != "rail"
-        and win._nav_btn_by_key["overview"].text() != "",
-        "再点 ≡ → 恢复非 rail 模式（文字回来）")
+        and win._nav_btn_by_key["overview"].text() != ""
+        and not win._brand_w.isHidden(),
+        "再点 ≡ → 恢复非 rail 模式（文字与品牌行回来）")
+    import ui_icons as _UIx
+    _pm = _UIx.icon("menu", "#888888", 16).pixmap(16, 16)
+    _d = float(_pm.devicePixelRatio() or 1)
+    chk(_d > 0 and abs(_pm.width() - 16 * _d) <= 1.5,
+        "ui_icons 按真实 DPR 生成（dpr=%.2f physical=%d）" % (_d, _pm.width()))
 except Exception as _e:
     chk(False, "图标栏断言异常：%r" % _e)
 

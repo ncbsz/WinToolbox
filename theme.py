@@ -317,11 +317,23 @@ def _draw_indicator(path, size, border, fill=None, check=None):
     return path
 
 
+def _qss_dpr():
+    """QSS 位图资源用的设备像素比（高 DPI 下按物理像素生成，避免放大发虚）。"""
+    try:
+        from PySide6.QtGui import QGuiApplication
+        s = QGuiApplication.primaryScreen()
+        d = float(s.devicePixelRatio()) if s is not None else 1.0
+        return d if d > 0.5 else 1.0
+    except Exception:
+        return 1.0
+
+
 def indicator_icons(dark=False, scale=1.0, accent=None):
-    """返回 {'off','off_hover','on'} 三个 PNG 的绝对路径（按主题色+缩放缓存）。"""
+    """返回 {'off','off_hover','on'} 三个 PNG 的绝对路径（按主题色+缩放+DPR 缓存）。"""
     import os
     import tempfile
-    size = max(14, int(round(16 * max(1.0, scale))))
+    dpr = _qss_dpr()
+    size = max(14, int(round(16 * max(1.0, scale) * dpr)))   # 物理像素：16 逻辑 × dpr
     acc = accent if is_valid_hex(accent) else get_accent()
     key = (bool(dark), size, acc)
     if key in _ICON_CACHE:
@@ -607,6 +619,12 @@ QPushButton#NavGroupBtn {{
     min-height: {s(15)};
 }}
 QPushButton#NavGroupBtn:hover {{ color: {P["TEXT"]}; }}
+/* 侧栏折叠按钮（≡）：放在侧栏顶部（任务管理器风格），透明底 + 悬停淡底 */
+QPushButton#NavToggleBtn {{
+    background: transparent; border: none; border-radius: {s(6)};
+    padding: {s(4)};
+}}
+QPushButton#NavToggleBtn:hover {{ background: {bg("CARD2")}; }}
 /* nav buttons：选中态 = 左侧高亮竖条 + 主题色淡底（Fluent / 效果图写法） */
 QPushButton#NavItem {{
     text-align: left; padding: {s(9)} {s(12)} {s(9)} {s(13)};

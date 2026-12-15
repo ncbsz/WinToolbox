@@ -548,8 +548,27 @@ class MainWindow(FramelessWindow):
         bw = QWidget(); bw.setLayout(brand)
         self._brand_w = bw
         self._brand_texts = (t1, t2)
-        nv.addWidget(bw)
-        nv.addSpacing(12)
+        # 顶部行：≡ 折叠/展开（任务管理器风格：按钮在这一栏的头上，而不是标题栏）
+        self._nav_top_row = QHBoxLayout()
+        self._nav_top_row.setContentsMargins(0, 0, 0, 0)
+        self._nav_top_row.setSpacing(0)
+        self._nav_top_row.addStretch(0)                     # 0：窄栏时变 1 → ≡ 居中
+        self.btn_nav_toggle = QPushButton()
+        self.btn_nav_toggle.setObjectName("NavToggleBtn")
+        self.btn_nav_toggle.setFixedSize(30, 30)
+        self.btn_nav_toggle.setIconSize(QSize(16, 16))
+        self.btn_nav_toggle.setCursor(Qt.PointingHandCursor)
+        self.btn_nav_toggle.setToolTip("折叠为图标栏（只留图标）")
+        self.btn_nav_toggle.clicked.connect(self._nav_toggle_rail)
+        self.btn_nav_toggle.setIcon(self._nav_toggle_icon())
+        self._nav_top_row.addWidget(self.btn_nav_toggle)    # 1
+        self._nav_top_row.addStretch(1)                     # 2
+        self._nav_top_w = QWidget()
+        self._nav_top_w.setObjectName("NavTop")
+        self._nav_top_w.setLayout(self._nav_top_row)
+        nv.addWidget(self._nav_top_w)                       # 0
+        nv.addWidget(bw)                                    # 1
+        nv.addSpacing(12)                                   # 2
         # R16：「常用」置顶区标题（有置顶项时才入布局显示）
         self._nav_pin_lb = QLabel("常用")
         self._nav_pin_lb.setObjectName("NavGroup")
@@ -635,6 +654,7 @@ class MainWindow(FramelessWindow):
         self.admin_lb.setWordWrap(True)
         nv.addWidget(self.admin_lb)
         self._nav_vbox = nv                 # R16：重排/折叠要用
+        self._nav_dyn_at = 3                # 动态区起点：0=顶行(≡) 1=品牌 2=间距
         self._nav_apply_mode()
         h.addWidget(nav)
 
@@ -650,10 +670,6 @@ class MainWindow(FramelessWindow):
         self.btn_back_page.setVisible(False)
         self.btn_back_page.setToolTip("回到上一个层级")
         tv.addWidget(self.btn_back_page)
-        # 侧栏折叠为图标栏（类似任务管理器：点 ≡ 只留图标，再点展开）
-        self.btn_nav_toggle = btn("≡", on_click=self._nav_toggle_rail,
-                                  tip="折叠为图标栏（只留图标）")
-        tv.addWidget(self.btn_nav_toggle)
         self.title_lb = QLabel("概览"); self.title_lb.setObjectName("PageTitle")
         # v1.6 阶段 B：页名下面一行小字面包屑（「硬件 › 电源管理」），
         # 让用户随时知道当前页属于哪个分类。goto() 里更新。
@@ -1157,6 +1173,9 @@ class MainWindow(FramelessWindow):
         for _k, b, _nm in self._nav_btns:
             _d = b.property("domain")
             b.setIcon(self._nav_icon(_k, _d))
+        _bt = getattr(self, "btn_nav_toggle", None)
+        if _bt is not None:
+            _bt.setIcon(self._nav_toggle_icon())    # 折叠按钮图标也随主题重画
         # 悬浮窗是独立顶层窗口，不在 pages 里，单独重取颜色
         _fw = getattr(self, "_float", None)
         if _fw is not None:
@@ -1312,12 +1331,18 @@ class MainWindow(FramelessWindow):
             b.setProperty("compact", "true" if mode == "compact" else "false")
             b.setProperty("rail", "true" if mode == "rail" else "false")
             _sc = float(getattr(self, "scale", 1.0) or 1.0)
-            b.setIconSize(QSize(int(18 * _sc), int(18 * _sc)) if mode == "rail"
-                          else QSize(int(14 * _sc), int(14 * _sc)))
+            # 图标按 16 逻辑像素生成（见 _nav_icon）→ 按钮也按 16 逻辑显示，
+            # 与生成尺寸 1:1 不重采样（原来 iconSize=14 从 16 缩 → 发虚）。
+            b.setIconSize(QSize(int(16 * _sc), int(16 * _sc)))
             b.style().unpolish(b)
             b.style().polish(b)
-        for lb in getattr(self, "_brand_texts", ()):
-            lb.setVisible(mode == "wide")
+        _bw = getattr(self, "_brand_w", None)
+        if _bw is not None:
+            _bw.setVisible(mode == "wide")       # 图标栏/窄栏时整行品牌（W + 名称）收起
+        _tr = getattr(self, "_nav_top_row", None)
+        if _tr is not None:
+            _tr.setStretch(0, 0 if mode == "wide" else 1)   # 窄栏 ≡ 居中
+            _tr.setStretch(2, 1)
         _al = getattr(self, "admin_lb", None)
         if _al is not None:
             # 窄侧栏放不下「权限：管理员 ✓」整句：缩成图标，全句进 tooltip
@@ -1371,7 +1396,7 @@ class MainWindow(FramelessWindow):
                 if val in pinned and not compact:
                     continue
                 order.append(self._nav_btn_by_key[val])
-        at = 2                               # 0=品牌区, 1=间距
+        at = getattr(self, "_nav_dyn_at", 3)  # 0=顶行(≡) 1=品牌 2=间距
         for w in order:
             nv.insertWidget(at, w)
             at += 1
@@ -1649,16 +1674,24 @@ class MainWindow(FramelessWindow):
                 break
 
     def _dot_icon(self, domain):
-        """侧栏域色圆点图标（效果图的 .ic）。颜色取当前主题调色板。"""
-        pm = QPixmap(16, 16)
+        """侧栏域色圆点图标（效果图的 .ic）。颜色取当前主题调色板。
+        按真实 DPR 生成（原来固定 16×16，高 DPI 放大后发虚）。"""
+        dpr = _UI.screen_dpr()
+        px = max(1, int(round(16 * dpr)))
+        pm = QPixmap(px, px)
+        pm.setDevicePixelRatio(dpr)
         pm.fill(Qt.transparent)
         p = QPainter(pm)
         p.setRenderHint(QPainter.Antialiasing)
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(T.palette(self.dark).get(domain, "#888888")))
-        p.drawEllipse(2, 2, 12, 12)
+        p.drawEllipse(2, 2, 12, 12)          # 逻辑坐标 16×16（setDevicePixelRatio 后）
         p.end()
         return QIcon(pm)
+
+    def _nav_toggle_icon(self):
+        """侧栏折叠按钮图标（三横线，当前主题色）；主题切换时要重画。"""
+        return _UI.icon("menu", T.get_color("TEXT2", self.dark), 16)
 
     def _nav_icon(self, key, domain):
         """侧栏图标：ui_icons 里配了对应 key 就画线性图（域色），否则退回圆点。
@@ -2235,7 +2268,15 @@ def main():
 
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
-    app.setFont(QFont("Segoe UI Variable Text", 9))
+    # 字体平滑：高 DPI 下关闭 hinting + 灰度抗锯齿（默认 hinting 会让缩放后的
+    # 字形笔画粗细不匀，在 125%/150% 屏上看着像「锯齿」）。
+    _app_font = QFont("Segoe UI Variable Text", 9)
+    try:
+        _app_font.setHintingPreference(QFont.PreferNoHinting)
+        _app_font.setStyleStrategy(QFont.PreferAntialias)
+    except Exception:
+        pass
+    app.setFont(_app_font)
     SP.mark("qapp_created")
 
     # ---- 阶段0：权限 —— **强制管理员**（2026-10-28 用户要求） ----

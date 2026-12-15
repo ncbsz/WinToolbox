@@ -1103,7 +1103,16 @@ class AtmosphereArea(QWidget):
         w, h = max(1, self.width()), max(1, self.height())
         dark = bool(getattr(self.win, "dark", False))
         accent = T.get_color("BLUE", dark)
-        pm = QPixmap(w, h)
+        # 按真实 DPR 生成物理像素位图（setDevicePixelRatio 后 painter 用逻辑坐标
+        # w×h 绘制）；原来固定 w×h 位图，高 DPI 屏放大 1.5 倍发虚/锯齿。
+        try:
+            dpr = float(self.devicePixelRatioF() or 1.0)
+        except Exception:
+            dpr = 1.0
+        if dpr < 0.5:
+            dpr = 1.0
+        pm = QPixmap(max(1, int(round(w * dpr))), max(1, int(round(h * dpr))))
+        pm.setDevicePixelRatio(dpr)
         # 基底色 = 实心主题色。这里是**内容区真正的底色**（QSS 里
         # `QWidget#ContentArea` 是 transparent，靠这层自绘）。
         pm.fill(QColor(T.get_color("BG", dark)))
@@ -1129,11 +1138,15 @@ class AtmosphereArea(QWidget):
         p.fillRect(0, 0, w, 130, QBrush(top))
         p.end()
         self._pm = pm
-        self._key = (w, h, dark, accent)
+        self._key = (w, h, dark, accent, dpr)
 
     def paintEvent(self, e):
         dark = bool(getattr(self.win, "dark", False))
-        key = (self.width(), self.height(), dark, T.get_color("BLUE", dark))
+        try:
+            dpr = float(self.devicePixelRatioF() or 1.0)
+        except Exception:
+            dpr = 1.0
+        key = (self.width(), self.height(), dark, T.get_color("BLUE", dark), dpr)
         if self._pm is None or self._key != key:
             self._render()
         if self._pm is not None:

@@ -326,6 +326,14 @@ def _sliders(p, s):
         p.drawEllipse(QRectF(c + dx * s - 1.8, y - 1.8, 3.6, 3.6))
 
 
+def _menu(p, s):
+    """三横线（汉堡菜单）：侧栏折叠/展开按钮。"""
+    c = s / 2.0
+    for dy in (-0.24, 0.0, 0.24):
+        p.drawLine(QPointF(c - 0.30 * s, c + dy * s),
+                   QPointF(c + 0.30 * s, c + dy * s))
+
+
 def _radar(p, s):
     """雷达圈（诊断）：两圈 + 一根扫描线。"""
     c = s / 2.0
@@ -347,7 +355,7 @@ _DRAW = {
     "bsod": _burst, "evtlog": _clipboard, "clipboard": _clipboard, "probe": _zoom,
     "startup": _arrow_up, "memory": _memory, "tools": _chip,
     "ports": _plug, "hub": _radar, "overview": _monitor,
-    "settings": _sliders, "sliders": _sliders,
+    "settings": _sliders, "sliders": _sliders, "menu": _menu,
 }
 
 
@@ -362,8 +370,24 @@ def paint_into(painter, key, color, size):
     painter.restore()
 
 
-def icon(key, color, size=18, dpr=2.0):
-    """生成 QIcon：size 是逻辑像素，内部按 dpr 放大保证高 DPI 清晰。"""
+def screen_dpr():
+    """当前屏幕设备像素比（多屏以主屏为准）；拿不到时 2.0。
+
+    ⚠️ 高 DPI 下图标必须按**真实设备像素**生成：写死 2.0 时在 150% 屏
+       （dpr=1.5）会被 Qt 从 32px 重采样到 24px → 发虚 / 锯齿。"""
+    try:
+        from PySide6.QtGui import QGuiApplication
+        s = QGuiApplication.primaryScreen()
+        d = float(s.devicePixelRatio()) if s is not None else 0.0
+        return d if d > 0.5 else 2.0
+    except Exception:
+        return 2.0
+
+
+def icon(key, color, size=18, dpr=None):
+    """生成 QIcon：size 是逻辑像素，内部按**真实 DPR**放大保证高 DPI 清晰。"""
+    real = screen_dpr()
+    dpr = float(real if real > 0.5 else (dpr or 2.0))
     px = max(1, int(round(size * dpr)))
     pm = QPixmap(px, px)
     pm.setDevicePixelRatio(dpr)
@@ -379,9 +403,9 @@ def icon(key, color, size=18, dpr=2.0):
     return QIcon(pm)
 
 
-def pixmap(key, color, size=18, dpr=2.0):
+def pixmap(key, color, size=18, dpr=None):
     """直接给 QPixmap（QLabel.setPixmap 用）。"""
     return icon(key, color, size, dpr).pixmap(int(size), int(size))
 
 
-__all__ = ["icon", "pixmap", "paint_into", "_DRAW"]
+__all__ = ["icon", "pixmap", "paint_into", "screen_dpr", "_DRAW"]
