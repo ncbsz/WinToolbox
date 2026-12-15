@@ -328,6 +328,16 @@ from services.net import (
     _net_span_of,
     _match_net_instance,
     net_info,
+    hosts_file,
+    hosts_read,
+    hosts_default_text,
+    hosts_parse,
+    hosts_render,
+    hosts_status,
+    hosts_write,
+    hosts_apply_toggle,
+    hosts_add_group,
+    hosts_restore_default,
 )
 
 from services.disk import (

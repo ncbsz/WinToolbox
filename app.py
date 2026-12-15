@@ -427,6 +427,10 @@ class MainWindow(FramelessWindow):
         QShortcut(QKeySequence("F5"), self, activated=self.on_refresh)
         QShortcut(QKeySequence("Ctrl+F"), self, activated=self._focus_search)
         QShortcut(QKeySequence("Esc"), self, activated=self._esc_back)
+        # 电源计划快捷键（C10）：Ctrl+Alt+1/2/3 切第 1/2/3 个计划（按计划列表顺序）
+        for _i in range(3):
+            QShortcut(QKeySequence("Ctrl+Alt+%d" % (_i + 1)), self,
+                      activated=lambda _i=_i: self._switch_plan_idx(_i))
 
         # 外壳（圆角卡片）
         shell = QFrame()
@@ -857,6 +861,9 @@ class MainWindow(FramelessWindow):
         self._act_float.setCheckable(True)
         self._act_float.setChecked(bool((self.settings or {}).get("float_on")))
         self._act_float.toggled.connect(self._toggle_float)
+        # 电源计划子菜单：弹出时刷新列表，点选直接切换（C10）
+        self._tray_plans = menu.addMenu("电源计划")
+        self._tray_plans.aboutToShow.connect(self._fill_tray_plans)
         menu.addSeparator()
         menu.addAction("退出", self._real_close)
         # 菜单文字/背景跟随主题（否则深色主题下白字白底看不见）
@@ -864,6 +871,64 @@ class MainWindow(FramelessWindow):
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(self._tray_activated)
         self.tray.show()
+
+    # ---------- 电源计划：托盘菜单 + 快捷键（C10） ----------
+    def _fill_tray_plans(self):
+        """托盘「电源计划」子菜单：列出所有计划（当前生效打 ✓），点选切换。"""
+        m = getattr(self, "_tray_plans", None)
+        if m is None:
+            return
+        m.clear()
+        try:
+            plans = S.cpu_plans() or []
+        except Exception:
+            plans = []
+        if not plans:
+            a = m.addAction("（无可用计划）")
+            a.setEnabled(False)
+            return
+        for i, p in enumerate(plans[:9]):
+            guid = p.get("guid")
+            name = p.get("name") or guid or "?"
+            act = m.addAction("✓ %s" % name if p.get("active")
+                              else "%d. %s" % (i + 1, name))
+            act.setCheckable(True)
+            act.setChecked(bool(p.get("active")))
+            act.triggered.connect(lambda _c=False, g=guid:
+                                  self._switch_power_plan(g))
+        m.addSeparator()
+        m.addAction("打开电源管理页", self._open_power_page)
+
+    def _open_power_page(self):
+        self.showNormal()
+        self._is_max = False
+        self._sync_max_flag()
+        self.raise_()
+        self.activateWindow()
+        self.goto("power")
+
+    def _switch_power_plan(self, guid):
+        """切换电源计划（powercfg /setactive），失败时 toast 提示。"""
+        if not guid:
+            return
+
+        def _done(r):
+            ok = bool(r and r.get("ok"))
+            if not ok:
+                warn(self, "切换电源计划失败",
+                     ((r or {}).get("err") or "命令返回非 0").strip())
+
+        Tasks.run(self, lambda: S.cpu_set_plan(guid), _done,
+                  on_fail=lambda m: warn(self, "切换电源计划失败", m))
+
+    def _switch_plan_idx(self, idx):
+        """Ctrl+Alt+1/2/3 → 切第 idx 个计划（按 S.cpu_plans() 顺序）。"""
+        try:
+            plans = S.cpu_plans() or []
+        except Exception:
+            return
+        if 0 <= idx < len(plans):
+            self._switch_power_plan(plans[idx].get("guid"))
 
     # ---------- 悬浮状态窗（桌面小窗：CPU / 内存 / 网络 / 温度）----------
     def _maybe_show_float(self):

@@ -83,6 +83,7 @@ QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: ("", ""))
 QFileDialog.getExistingDirectory = staticmethod(lambda *a, **k: "")
 QInputDialog.getItem = staticmethod(lambda *a, **k: ("", False))
 QInputDialog.getText = staticmethod(lambda *a, **k: ("", False))
+QInputDialog.getMultiLineText = staticmethod(lambda *a, **k: ("", False))
 QColorDialog.getColor = staticmethod(lambda *a, **k: None)
 
 _SYNC_NAMES = ("confirm", "info", "warn", "confirm_ex", "safety_confirm",
@@ -205,6 +206,9 @@ STUBS = {
     "cpu_idle_threshold_restore": {"ok": True, "promote": 40, "demote": 30, "msg": "stub"},
     "sleep_timeout_set": {"ok": True, "ac": 0, "dc": 0, "backup": "", "msg": "stub"},
     "sleep_timeout_restore": {"ok": True, "ac": 300, "dc": 600, "msg": "stub"},
+    # Hosts 编辑器写操作（apply/添加分组/恢复默认）——都是真写 System32 的，必须桩
+    "hosts_write": {"ok": True, "msg": "stub", "backup": ""},
+    "hosts_restore_default": {"ok": True, "msg": "stub", "backup": ""},
 }
 for fn, ret in STUBS.items():
     if hasattr(S, fn):

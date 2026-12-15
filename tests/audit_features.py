@@ -6241,6 +6241,45 @@ try:
 except Exception as _e:
     chk(False, "notice 护栏检查异常：%r" % _e)
 
+print()
+print("=" * 62)
+print("85 Hosts 编辑器（R09）：解析 / 分组开关 / 添加分组 / 备份回读")
+print("=" * 62)
+try:
+    chk(hasattr(S, "hosts_read") and hasattr(S, "hosts_write")
+        and hasattr(S, "hosts_parse") and hasattr(S, "hosts_apply_toggle")
+        and hasattr(S, "hosts_add_group") and hasattr(S, "hosts_restore_default"),
+        "server 门面导出 hosts 读写/解析/开关/添加/恢复")
+    _dh, _dg = S.hosts_parse(S.hosts_default_text())
+    chk(not _dg, "Windows 默认 hosts 解析出 0 个条目（注释头示例不算条目）")
+    _h, _g = S.hosts_parse("# ==== 组A ====\n0.0.0.0 a.com\n# 0.0.0.0 b.com\n")
+    chk(len(_g) == 1 and len(_g[0]["entries"]) == 2
+        and _g[0]["entries"][1]["enabled"] is False,
+        "分组解析：1 组 2 条、第 2 条为禁用")
+    _t2 = S.hosts_apply_toggle(
+        S.hosts_default_text() + "0.0.0.0 a.com\n# 0.0.0.0 b.com\n",
+        {"自定义条目": False})
+    chk("# 0.0.0.0 a.com" in _t2 and "# 0.0.0.0 b.com" in _t2,
+        "组开关：整组禁用时所有条目加 #")
+    _t3 = S.hosts_apply_toggle(_t2, {"自定义条目": True})
+    chk("\n0.0.0.0 a.com" in _t3 and "\n0.0.0.0 b.com" in _t3,
+        "组开关：再启用去掉 #")
+    _nx, _err = S.hosts_add_group(S.hosts_default_text(), "测试组",
+                                  "ad.example.com\n0.0.0.1 b.example.com")
+    chk(not _err and "0.0.0.0 ad.example.com" in _nx,
+        "只填域名默认补 0.0.0.0")
+    _bad, _err2 = S.hosts_add_group(S.hosts_default_text(), "x", "not-an-entry")
+    chk(bool(_err2), "无效条目被拒绝并给出原因")
+    _netpg = win.pages.get("network")
+    chk(_netpg is not None and hasattr(_netpg, "hosts_table")
+        and _netpg.hosts_table.columnCount() == 4,
+        "NetworkPage 有 Hosts 表格（4 列）")
+    chk(hasattr(_netpg, "hosts_apply") and hasattr(_netpg, "hosts_add_group")
+        and hasattr(_netpg, "hosts_restore_default"),
+        "Hosts 卡片：应用/添加分组/恢复默认 处理函数齐全")
+except Exception as _e:
+    chk(False, "Hosts 编辑器断言异常：%r" % _e)
+
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
     for f in FAIL:

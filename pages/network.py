@@ -11,7 +11,8 @@ from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
                                QLabel, QPushButton, QCheckBox, QComboBox,
                                QSpinBox, QLineEdit, QTableWidget,
                                QTableWidgetItem, QFrame, QScrollArea,
-                               QGridLayout, QMenu, QProgressBar, QSizePolicy)
+                               QGridLayout, QMenu, QProgressBar, QSizePolicy,
+                               QInputDialog)
 from ui_base import native_file_menu, open_power_control, set_startup, show_file_properties
 import theme as T
 import server as S
@@ -155,6 +156,25 @@ class NetworkPage(Page):
         v_qos.addLayout(h_tcp)
         root.addWidget(f_qos)
         self._qos_load()
+
+        # ---- Hosts 编辑器（R09）----
+        f_hosts, v_hosts = card("Hosts 编辑器")
+        v_hosts.addWidget(notice(
+            "按注释块分组开关 hosts 条目；写入前自动备份、写后回读比对。", "info"))
+        h_hosts = QHBoxLayout(); h_hosts.setSpacing(8)
+        self.hosts_pill = pill("读取中…", "")
+        h_hosts.addWidget(self.hosts_pill)
+        h_hosts.addStretch(1)
+        h_hosts.addWidget(btn("刷新", on_click=self._hosts_load))
+        h_hosts.addWidget(btn("添加分组…", on_click=self.hosts_add_group))
+        h_hosts.addWidget(btn("恢复默认", on_click=self.hosts_restore_default))
+        h_hosts.addWidget(btn("应用更改", "Primary", on_click=self.hosts_apply))
+        v_hosts.addLayout(h_hosts)
+        self.hosts_table = make_table(["", "分组", "条目", "示例"])
+        self.hosts_table.setMinimumHeight(120)
+        v_hosts.addWidget(self.hosts_table)
+        root.addWidget(f_hosts)
+        self._hosts_load()
 
         root.addStretch(1)
 
@@ -396,3 +416,104 @@ class NetworkPage(Page):
         self.d_table.setColumnWidth(0, 300)
         info(self, "完成 %d / %d 项。\n\n若做了 Winsock / 协议栈 / 路由表重置，请重启电脑。"
              % (len([x for x in r if x["ok"]]), len(r)))
+
+    # ---------- Hosts 编辑器（R09） ----------
+    def _hosts_load(self):
+        """读 hosts → 填表（只读）。"""
+        st = S.hosts_status()
+        t = self.hosts_table
+        if not st.get("ok"):
+            self.hosts_pill.setText("读取失败")
+            t.setRowCount(0)
+            t.set_empty_text("读取失败：%s" % st.get("path", ""))
+            return
+        groups = st.get("groups") or []
+        t.setRowCount(len(groups))
+        for i, g in enumerate(groups):
+            ents = g.get("entries") or []
+            cb = QCheckBox()
+            cb.setChecked(any(e.get("enabled") for e in ents))
+            cb.setToolTip("勾选 = 该组条目启用；取消 = 整组禁用（行首加 #）")
+            t.setCellWidget(i, 0, cb)
+            t.setItem(i, 1, QTableWidgetItem(g.get("name", "")))
+            t.setItem(i, 2, QTableWidgetItem(str(len(ents))))
+            sample = ", ".join(e.get("domain", "") for e in ents[:2])
+            if len(ents) > 2:
+                sample += " …"
+            t.setItem(i, 3, QTableWidgetItem(sample))
+        t.setColumnWidth(0, 40)
+        t.setColumnWidth(2, 50)
+        t.setColumnWidth(1, 150)
+        t.set_empty_text("还没有自定义条目：点「添加分组…」开始" if not groups else "")
+        self.hosts_pill.setText(("共 %d 组" % len(groups)) if groups else "未设置自定义条目")
+
+    def hosts_apply(self):
+        if not self.win.admin_mode:
+            return self.win._warn_readonly()
+        st = S.hosts_status()
+        if not st.get("ok"):
+            return warn(self, "读不到 hosts 文件")
+        groups = st.get("groups") or []
+        if not groups:
+            return warn(self, "还没有可应用的分组，点「添加分组…」开始")
+        enabled = {}
+        for i, g in enumerate(groups):
+            w = self.hosts_table.cellWidget(i, 0)
+            if w is not None:
+                enabled[g["name"]] = bool(w.isChecked())
+        old = S.hosts_read() or ""
+        new = S.hosts_apply_toggle(old, enabled)
+        if new == old:
+            return info(self, "hosts 没有变化")
+        if not confirm(self, "写入 hosts",
+                       "将把 %d 个分组的启用状态写入 hosts。\n写入前自动备份到 WinToolbox_Data\\backup\\hosts\\。"
+                       % len(groups), danger=True):
+            return
+        r = S.hosts_write(new)
+        if r.get("ok"):
+            info(self, r.get("msg") or "已写入")
+        else:
+            warn(self, r.get("msg") or "写入失败")
+        self._hosts_load()
+
+    def hosts_add_group(self):
+        if not self.win.admin_mode:
+            return self.win._warn_readonly()
+        name, ok = QInputDialog.getText(self, "添加分组", "分组名（如：屏蔽遥测 / 广告）：", text="")
+        if not ok or not name.strip():
+            return
+        lines, ok = QInputDialog.getMultiLineText(
+            self, "添加分组",
+            "每行一条：IP 域名 [注释]\n例：0.0.0.0 example.com\n只填域名则默认 0.0.0.0：", "")
+        if not ok or not lines.strip():
+            return
+        cur = S.hosts_read()
+        if cur is None:
+            return warn(self, "读不到 hosts 文件")
+        new, err = S.hosts_add_group(cur, name, lines)
+        if err:
+            return warn(self, err)
+        if not confirm(self, "写入 hosts",
+                       "将添加（或覆盖）分组「%s」。\n写入前自动备份。" % name.strip(),
+                       danger=True):
+            return
+        r = S.hosts_write(new)
+        if r.get("ok"):
+            info(self, r.get("msg") or "已写入")
+        else:
+            warn(self, r.get("msg") or "写入失败")
+        self._hosts_load()
+
+    def hosts_restore_default(self):
+        if not self.win.admin_mode:
+            return self.win._warn_readonly()
+        if not confirm(self, "恢复默认 hosts",
+                       "将把 hosts 恢复为 Windows 默认内容（只保留注释头，删除全部自定义条目）。\n写入前自动备份。",
+                       danger=True):
+            return
+        r = S.hosts_restore_default()
+        if r.get("ok"):
+            info(self, r.get("msg") or "已恢复默认")
+        else:
+            warn(self, r.get("msg") or "恢复失败")
+        self._hosts_load()

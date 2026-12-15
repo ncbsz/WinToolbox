@@ -1589,3 +1589,221 @@ def net_info():
             "sample_age": age, "error": err, "warming": warming}
 
 
+# ---------------- Hosts 编辑器（R09） ----------------
+# 按 `# ==== 分组名 ====` 注释块把 hosts 条目聚合成可开关的组。
+# 写回前先备份到 WinToolbox_Data\backup\hosts\（.bak + 时间戳），写后回读比对。
+# 条目行 = "IP 域名 [其余]"；行首被 `# ` 注释掉的视为「已禁用」。
+
+_HOSTS_BK_DIR = os.path.join(DATA_ROOT, "backup", "hosts")
+_HOSTS_GROUP_RE = re.compile(r"^\s*#\s*=+\s*(.+?)\s*=+\s*$")
+_HOSTS_IP_RE = re.compile(r"^(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9a-fA-F:]{2,})$")
+
+
+def hosts_file():
+    """hosts 文件路径（%SystemRoot%\\System32\\drivers\\etc\\hosts）。"""
+    root = os.environ.get("SystemRoot", r"C:\Windows")
+    return os.path.join(root, "System32", "drivers", "etc", "hosts")
+
+
+def hosts_read():
+    """读 hosts 原文；不存在 / 读失败返回 None（失败 ≠ 空文件）。"""
+    try:
+        with open(hosts_file(), "r", encoding="utf-8-sig", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def hosts_default_text():
+    """Windows 默认 hosts 注释头（恢复默认用，不包含任何自定义条目）。"""
+    return (
+        "# Copyright (c) 1993-2009 Microsoft Corp.\n"
+        "#\n"
+        "# This is a sample HOSTS file used by Microsoft TCP/IP for Windows.\n"
+        "#\n"
+        "# This file contains the mappings of IP addresses to host names. Each\n"
+        "# entry should be kept on an individual line. The IP address should\n"
+        "# be placed in the first column followed by the corresponding host name.\n"
+        "# The IP address and the host name should be separated by at least one\n"
+        "# space.\n"
+        "#\n"
+        "# Additionally, comments (such as these) may be inserted on individual\n"
+        "# lines or following the machine name denoted by a '#' symbol.\n"
+        "#\n"
+        "# For example:\n"
+        "#\n"
+        "#      102.54.94.97     rhino.acme.com          # source server\n"
+        "#       38.25.63.10     x.acme.com              # x client host\n"
+        "\n"
+        "# localhost name resolution is handled within DNS itself.\n"
+        "#\t127.0.0.1       localhost\n"
+        "#\t::1             localhost\n"
+    )
+
+
+def _hosts_entry(ln):
+    """解析一行 → dict(ip, domain, comment, enabled, raw) 或 None（不是条目行）。"""
+    s = ln.strip()
+    if not s:
+        return None
+    disabled = False
+    body = s
+    if body.startswith("#"):
+        disabled = True
+        body = body[1:].strip()
+        if not body:
+            return None
+    parts = body.split(None, 2)          # ip, domain, 其余
+    if len(parts) < 2:
+        return None
+    ip, domain, rest = parts[0], parts[1], (parts[2] if len(parts) > 2 else "")
+    if not _HOSTS_IP_RE.match(ip):
+        return None                      # 普通注释（不是 `# IP 域名` 形态）
+    comment = ""
+    if rest.startswith("#"):
+        comment = rest.lstrip("#").strip()
+    elif rest:
+        comment = rest.strip()
+    return {"ip": ip, "domain": domain, "comment": comment,
+            "enabled": not disabled, "raw": ln}
+
+
+def hosts_parse(text):
+    """解析 hosts 文本 → (header_lines, groups)。
+    groups = [{"name": 组名, "entries": [{ip, domain, comment, enabled, raw}]}]。
+    `# ==== 组名 ====` 开组；无标记条目归入「自定义条目」组。
+    ⚠️ 头部注释块（第一个「未注释条目 / 分组标记」之前）里的 `# 127.0.0.1 localhost`
+    示例行**不算条目**，原样留在 header —— 否则 Windows 默认 hosts 会被当成一堆
+    「已禁用条目」。"""
+    header, groups, cur = [], [], None
+    in_entries = False
+    for ln in (text or "").splitlines():
+        m = _HOSTS_GROUP_RE.match(ln)
+        if m:
+            in_entries = True
+            cur = {"name": m.group(1).strip(), "entries": []}
+            groups.append(cur)
+            continue
+        e = _hosts_entry(ln)
+        if e is not None:
+            if e.get("enabled"):
+                in_entries = True
+            if in_entries:
+                if cur is None:
+                    cur = {"name": "自定义条目", "entries": []}
+                    groups.append(cur)
+                cur["entries"].append(e)
+            else:
+                header.append(ln)        # 头注释里的示例行
+        elif not in_entries and ln.strip():
+            header.append(ln)
+    return header, groups
+
+
+def hosts_render(header, groups):
+    """把 (header, groups) 渲染回 hosts 文本。"""
+    out = list(header or [])
+    if out and out[-1].strip():
+        out.append("")
+    for g in groups:
+        out.append("# ==== %s ====" % g["name"])
+        for e in g["entries"]:
+            line = "%s %s" % (e["ip"], e["domain"])
+            if e.get("comment"):
+                line += "  # %s" % e["comment"]
+            if not e.get("enabled", True):
+                line = "# " + line
+            out.append(line)
+        out.append("")
+    return "\n".join(out).rstrip("\n") + "\n"
+
+
+def hosts_status():
+    """只读状态：读 hosts 并解析 → {"ok": bool, "path": ..., "header": [...], "groups": [...]}。
+    读取失败时 ok=False（不把读失败当成空 hosts）。"""
+    text = hosts_read()
+    if text is None:
+        return {"ok": False, "path": hosts_file(), "header": [], "groups": []}
+    header, groups = hosts_parse(text)
+    return {"ok": True, "path": hosts_file(), "header": header, "groups": groups}
+
+
+def _hosts_backup(text):
+    """写前备份：固定名 hosts.bak + 时间戳副本。返回备份目录（失败返回 ''）。"""
+    try:
+        os.makedirs(_HOSTS_BK_DIR, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        with open(os.path.join(_HOSTS_BK_DIR, "hosts-%s.bak" % stamp), "w",
+                  encoding="utf-8", newline="") as f:
+            f.write(text or "")
+        with open(os.path.join(_HOSTS_BK_DIR, "hosts.bak"), "w",
+                  encoding="utf-8", newline="") as f:
+            f.write(text or "")
+        return _HOSTS_BK_DIR
+    except OSError:
+        return ""
+
+
+def hosts_write(text):
+    """写 hosts：先备份（失败不写）→ 写 → 回读比对。
+    返回 {"ok": bool, "msg": str, "backup": str}。"""
+    path = hosts_file()
+    old = hosts_read()
+    if old is None:
+        return {"ok": False, "msg": "读不到 hosts 文件：%s" % path, "backup": ""}
+    bk = _hosts_backup(old)
+    if not bk:
+        return {"ok": False, "msg": "备份失败，未写入（备份目录不可写）", "backup": ""}
+    try:
+        with open(path, "w", encoding="utf-8", newline="\r\n") as f:
+            f.write(text)
+    except OSError as e:
+        return {"ok": False, "msg": "写入失败：%s" % e, "backup": bk}
+    back = hosts_read()
+    if back is None or back.replace("\r\n", "\n").strip() != text.replace("\r\n", "\n").strip():
+        return {"ok": False, "msg": "写入后回读不一致，请检查 hosts", "backup": bk}
+    return {"ok": True, "msg": "已写入 hosts（备份：%s）" % bk, "backup": bk}
+
+
+def hosts_apply_toggle(text, enabled_map):
+    """按 {组名: bool} 统一组内条目的启用状态，返回新文本（纯函数，不落盘）。"""
+    header, groups = hosts_parse(text)
+    for g in groups:
+        if g["name"] in enabled_map:
+            for e in g["entries"]:
+                e["enabled"] = bool(enabled_map[g["name"]])
+    return hosts_render(header, groups)
+
+
+def hosts_add_group(text, name, entry_lines):
+    """添加（或覆盖同名）分组。entry_lines = ["0.0.0.0 a.com", ...]。
+    返回 (新文本, 错误信息)；错误信息非空表示输入无效。"""
+    name = (name or "").strip()
+    if not name:
+        return text, "分组名不能为空"
+    if "=" in name or len(name) > 40:
+        return text, "分组名不能含等号且不超过 40 字"
+    entries = []
+    for ln in (entry_lines or "").splitlines():
+        s = ln.strip()
+        if not s or s.startswith("#"):
+            continue
+        parts = s.split(None, 1)
+        if len(parts) == 1 and "." in parts[0]:
+            s = "0.0.0.0 " + parts[0]        # 只填域名 → 默认禁到 0.0.0.0
+        e = _hosts_entry(s)
+        if e is not None:
+            entries.append(e)
+    if not entries:
+        return text, "没有有效条目（每行：IP 域名，如 0.0.0.0 example.com）"
+    header, groups = hosts_parse(text)
+    groups = [g for g in groups if g["name"] != name]
+    groups.append({"name": name, "entries": entries})
+    return hosts_render(header, groups), ""
+
+
+def hosts_restore_default():
+    """恢复为 Windows 默认 hosts（备份后写入并回读校验）。"""
+    return hosts_write(hosts_default_text())
+
+
