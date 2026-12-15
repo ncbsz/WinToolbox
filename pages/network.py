@@ -5,6 +5,7 @@
 import os
 import time
 import queue
+import threading
 from PySide6.QtCore import Qt, QTimer, QThread, Signal
 from PySide6.QtGui import QBrush, QColor, QFontMetrics
 from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
@@ -91,6 +92,45 @@ class NetworkPage(Page):
         v4.addWidget(self.q_hist)
         root.addWidget(f4)
         self.render_quality_hist()   # 首次就把历史画出来（读本地 JSON，很轻）
+
+        # ---- 网络质量长测（R20）：连续按秒探测，统计丢包 / P95 / 抖动 ----
+        f_lt, v_lt = card("网络质量长测")
+        hb_lt = QHBoxLayout(); hb_lt.setSpacing(8)
+        hb_lt.addWidget(QLabel("目标"))
+        self.lt_target = QComboBox()
+        for _k, _nm, _ip in S.QUALITY_TARGETS:
+            if _ip:
+                self.lt_target.addItem("%s（%s）" % (_nm, _ip), _ip)
+        hb_lt.addWidget(self.lt_target)
+        hb_lt.addWidget(QLabel("时长"))
+        self.lt_dur = QComboBox()
+        for _lb, _secs in (("5 分钟", 300), ("10 分钟", 600), ("30 分钟", 1800)):
+            self.lt_dur.addItem(_lb, _secs)
+        self.lt_dur.setCurrentIndex(2)
+        hb_lt.addWidget(self.lt_dur)
+        hb_lt.addStretch(1)
+        self.btn_lt = btn("开始长测", "Primary", on_click=self.lt_toggle)
+        hb_lt.addWidget(self.btn_lt)
+        hb_lt.addWidget(btn("导出 CSV", on_click=self.lt_export))
+        v_lt.addLayout(hb_lt)
+        self.lt_stat = QLabel("未开始")
+        self.lt_stat.setObjectName("Muted")
+        self.lt_stat.setWordWrap(True)
+        v_lt.addWidget(self.lt_stat)
+        self.lt_spark = Sparkline(self, dark=self.win.dark, accent="ACCENT_NET",
+                                  height=36, points=90, zero_base=True)
+        self.lt_spark.setMinimumHeight(36)
+        v_lt.addWidget(self.lt_spark)
+        self.lt_res = notice("", "info")
+        self.lt_res.setVisible(False)
+        v_lt.addWidget(self.lt_res)
+        root.addWidget(f_lt)
+        self._lt_stop = None
+        self._lt_samples = []
+        self._lt_q = queue.Queue()
+        self._lt_timer = QTimer(self)
+        self._lt_timer.setInterval(200)
+        self._lt_timer.timeout.connect(self._lt_drain)
         f2, v2 = card("一键修复")
         v2.addWidget(notice("会改写系统网络配置，执行后需重启；建议先建还原点。", "warn"))
         self.boxes = {}
@@ -517,3 +557,97 @@ class NetworkPage(Page):
         else:
             warn(self, r.get("msg") or "恢复失败")
         self._hosts_load()
+
+    # ---------- 网络质量长测（R20） ----------
+    def lt_toggle(self):
+        if self._lt_stop is not None:
+            self._lt_stop.set()
+            self.lt_stat.setText("正在停止…")
+            return
+        host = self.lt_target.currentData()
+        if not host:
+            return warn(self, "没有可测的目标")
+        secs = self.lt_dur.currentData() or 1800
+        self._lt_samples = []
+        self._lt_q = queue.Queue()
+        self._lt_stop = threading.Event()
+        self._lt_secs = secs
+        self.lt_spark.clear()
+        self.lt_res.setVisible(False)
+        self.lt_stat.setText("长测中… 0 / %d 秒" % secs)
+        self.btn_lt.setText("停止长测")
+        threading.Thread(target=self._lt_worker,
+                         args=(host, secs, self._lt_stop, self._lt_q),
+                         daemon=True).start()
+        self._lt_timer.start()
+
+    def _lt_worker(self, host, secs, stop_ev, q):
+        """后台线程：每秒 ping 一次；绝不碰控件（结果进 queue 给主线程）。"""
+        n = 0
+        while not stop_ev.is_set() and n < secs:
+            ms = S.ping_ms(host, timeout_ms=1000, tries=1)
+            q.put((n, ms))
+            n += 1
+            stop_ev.wait(1.0)
+        q.put((n, "__done__"))
+
+    def _lt_drain(self):
+        done = False
+        while True:
+            try:
+                n, ms = self._lt_q.get_nowait()
+            except queue.Empty:
+                break
+            if ms == "__done__":
+                done = True
+                continue
+            self._lt_samples.append(ms)
+            self.lt_spark.push(ms if isinstance(ms, (int, float)) else 0)
+
+        def _m(v):
+            return ("%.1f" % v) if isinstance(v, (int, float)) else "—"
+
+        if done:
+            self._lt_timer.stop()
+            self._lt_stop = None
+            self.btn_lt.setText("开始长测")
+            st = S.net_longtest_stats(self._lt_samples)
+            self.lt_stat.setText(
+                "已测 %d 次 · 丢包 %s · 平均 %s ms · P95 %s ms · 最大 %s ms · 抖动 %s ms · 评级 %s"
+                % (st["sent"],
+                   ("%.1f%%" % st["loss"]) if st["loss"] is not None else "—",
+                   _m(st["avg"]), _m(st["p95"]), _m(st["max"]), _m(st["jitter"]),
+                   st["grade"]))
+            self.lt_res.setText("%s\n%s" % (st["verdict"], st["advice"]))
+            self.lt_res.setVisible(True)
+            return
+        if self._lt_samples:
+            st = S.net_longtest_stats(self._lt_samples)
+            self.lt_stat.setText(
+                "长测中… 已测 %d 次 · 丢包 %s · 平均 %s ms · 抖动 %s ms"
+                % (st["sent"],
+                   ("%.1f%%" % st["loss"]) if st["loss"] is not None else "—",
+                   _m(st["avg"]), _m(st["jitter"])))
+
+    def lt_export(self):
+        if not self._lt_samples:
+            return warn(self, "还没有长测数据", "先跑一次长测再导出。")
+        from PySide6.QtWidgets import QFileDialog
+        import csv
+        default = "网络长测_%s.csv" % time.strftime("%Y%m%d_%H%M%S")
+        path, _ = QFileDialog.getSaveFileName(self, "导出长测 CSV", default,
+                                              "CSV 文件 (*.csv)")
+        if not path:
+            return
+        if not path.lower().endswith(".csv"):
+            path += ".csv"
+        try:
+            with open(path, "w", newline="", encoding="utf-8-sig") as f:
+                w = csv.writer(f)
+                w.writerow(["序号", "延迟ms（空=丢包）"])
+                for i, ms in enumerate(self._lt_samples):
+                    w.writerow([i + 1, "" if ms is None
+                                else round(float(ms), 1)])
+            info(self, "已导出到：\n%s" % path)
+        except OSError as e:
+            warn(self, "导出失败", str(e))

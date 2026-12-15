@@ -338,6 +338,7 @@ from services.net import (
     hosts_apply_toggle,
     hosts_add_group,
     hosts_restore_default,
+    net_longtest_stats,
 )
 
 from services.disk import (
@@ -12555,6 +12556,76 @@ def nv_verify(vendor="nvidia"):
 
 
 
+
+
+# ---------------- 诊断包导出（R11） ----------------
+def export_diag_pack(out_path=None):
+    """打包诊断信息为 zip：manifest + 全部日志（三分类 + crash）+ 配置摘要。
+    不包含任何用户文件。返回 {"ok", "path", "size", "msg"}。"""
+    import platform
+    import zipfile
+    try:
+        from version import APP_VER as _V
+    except Exception:
+        _V = "?"
+    if not out_path:
+        d = os.path.join(DATA_ROOT, "diag")
+        try:
+            os.makedirs(d, exist_ok=True)
+        except OSError as e:
+            return {"ok": False, "path": "", "size": 0, "msg": "创建目录失败：%s" % e}
+        out_path = os.path.join(d, "诊断包_%s.zip" % time.strftime("%Y%m%d_%H%M%S"))
+    n_logs = 0
+    try:
+        with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED) as z:
+            man = [
+                "WinToolbox 诊断包",
+                "生成时间：%s" % time.strftime("%Y-%m-%d %H:%M:%S"),
+                "版本：%s" % _V,
+                "系统：%s" % platform.platform(),
+                "Python：%s" % sys.version.replace("\n", " "),
+                "CPU 核数：%s" % (os.cpu_count() or "?"),
+                "数据目录：%s" % DATA_ROOT,
+            ]
+            z.writestr("manifest.txt", "\n".join(man) + "\n")
+            if os.path.isdir(LOG_DIR):
+                for f in sorted(os.listdir(LOG_DIR)):
+                    if f.lower().endswith(".log"):
+                        full = os.path.join(LOG_DIR, f)
+                        try:
+                            with open(full, "rb") as fh:
+                                z.writestr("logs/" + f, fh.read(2 * 1024 * 1024))
+                            n_logs += 1
+                        except OSError:
+                            pass
+            cfg = os.path.join(CFG_DIR, "settings.json")
+            if os.path.isfile(cfg):
+                try:
+                    with open(cfg, "r", encoding="utf-8") as fh:
+                        d = json.load(fh)
+                    if isinstance(d, dict):
+                        safe = {k: v for k, v in d.items()
+                                if isinstance(v, (bool, int, float))
+                                or k in ("theme", "accent", "close_action")}
+                        z.writestr("settings_summary.json",
+                                   json.dumps(safe, ensure_ascii=False, indent=1))
+                except (OSError, ValueError):
+                    pass
+            crash = os.path.join(LOG_DIR, "crash.log")
+            if os.path.isfile(crash):
+                try:
+                    z.writestr("crash_info.txt", "crash.log 大小：%d 字节\n"
+                               % os.path.getsize(crash))
+                except OSError:
+                    pass
+    except OSError as e:
+        return {"ok": False, "path": "", "size": 0, "msg": "打包失败：%s" % e}
+    try:
+        size = os.path.getsize(out_path)
+    except OSError:
+        size = 0
+    return {"ok": True, "path": out_path, "size": size, "n_logs": n_logs,
+            "msg": "已导出诊断包（%d 个日志）：%s" % (n_logs, out_path)}
 
 
 if __name__ == "__main__":

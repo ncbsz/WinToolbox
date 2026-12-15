@@ -257,6 +257,7 @@ class SettingsPage(Page):
         hb_rep.addWidget(btn("打开报告目录", on_click=self.open_reports_dir))
         hb_rep.addWidget(btn("导出日志", on_click=self.export_logs))
         hb_rep.addWidget(btn("查看日志", on_click=self.show_logs))
+        hb_rep.addWidget(btn("导出诊断包", on_click=self.export_diag))
         hb_rep.addStretch(1)
         v3.addLayout(hb_rep)
         # 命令行能力转为悬浮提示（页面上不再占一行）
@@ -570,7 +571,7 @@ class SettingsPage(Page):
                   on_fail=lambda m: (self.win.idle(), warn(self, m))[1])
 
     def show_logs(self):
-        """弹窗直接查看日志文件内容（只读，不导出、不改任何设置）。"""
+        """弹窗查看日志（可按分类 / 关键词筛选；只读，不改任何设置）。"""
         self.win.busy("正在读取日志…")
 
         def done(logs):
@@ -582,19 +583,58 @@ class SettingsPage(Page):
                             "用一次软件、执行一些操作后就会有记录。")
             dlg = QDialog(self)
             dlg.setWindowTitle("查看日志")
-            dlg.resize(760, 560)
+            dlg.resize(820, 600)
             lay = QVBoxLayout(dlg)
+            flt = QHBoxLayout(); flt.setSpacing(8)
+            flt.addWidget(QLabel("分类"))
+            cb_cat = QComboBox()
+            for _lb, _k in (("全部", ""), ("操作日志", "operation"),
+                            ("运行日志", "runtime"), ("启动日志", "startup"),
+                            ("崩溃日志", "crash")):
+                cb_cat.addItem(_lb, _k)
+            flt.addWidget(cb_cat)
+            flt.addWidget(QLabel("关键词"))
+            ed = QLineEdit()
+            ed.setPlaceholderText("按行筛选，如 错误 / 还原 / Defender")
+            ed.setClearButtonEnabled(True)
+            flt.addWidget(ed, 1)
+            lb_cnt = QLabel("")
+            lb_cnt.setObjectName("Muted")
+            flt.addWidget(lb_cnt)
+            lay.addLayout(flt)
             tb = QTextBrowser(dlg)
             tb.setOpenExternalLinks(False)
             tb.setLineWrapMode(QTextBrowser.NoWrap)
-            parts = []
-            for l in logs:
-                parts.append("=" * 62)
-                parts.append("[%s]  %d 字节" % (l.get("name") or "?", l.get("size") or 0))
-                parts.append("=" * 62)
-                parts.append(l.get("text") or "")
-                parts.append("")
-            tb.setPlainText("\n".join(parts))
+            _cat_of = {"operation.log": "operation", "runtime.log": "runtime",
+                       "startup.log": "startup", "crash.log": "crash"}
+
+            def _refilter(*_a):
+                cat = cb_cat.currentData() or ""
+                q = (ed.text() or "").strip().lower()
+                parts, n_show = [], 0
+                for l in logs:
+                    nm = l.get("name") or ""
+                    if cat and _cat_of.get(nm.lower(), "") != cat:
+                        continue
+                    text = l.get("text") or ""
+                    if q:
+                        lines = [ln for ln in text.splitlines() if q in ln.lower()]
+                        if not lines:
+                            continue
+                        text = "\n".join(lines)
+                    parts.append("=" * 62)
+                    parts.append("[%s]  %d 字节" % (nm, l.get("size") or 0))
+                    parts.append("=" * 62)
+                    parts.append(text)
+                    parts.append("")
+                    n_show += 1
+                tb.setPlainText("\n".join(parts) if parts
+                                else "没有匹配的日志行（换个分类或关键词）。")
+                lb_cnt.setText("显示 %d / %d 个文件" % (n_show, len(logs)))
+
+            cb_cat.currentIndexChanged.connect(_refilter)
+            ed.textChanged.connect(_refilter)
+            _refilter()
             tb.setStyleSheet(
                 "QTextBrowser { background: %s; color: %s; border: 1px solid %s; }"
                 % (T.get_color("PANEL", self.win.dark),
@@ -610,6 +650,21 @@ class SettingsPage(Page):
 
         Tasks.run(self, S.read_logs, done,
                   on_fail=lambda m: (self.win.idle(), warn(self, "读取日志失败", m))[1])
+
+    def export_diag(self):
+        """打包诊断信息（日志 + 配置摘要 + 系统信息）为 zip，不含任何用户文件。"""
+        self.win.busy("正在打包诊断信息…")
+
+        def done(r):
+            self.win.idle()
+            r = r or {}
+            if r.get("ok"):
+                info(self, "已导出诊断包", r.get("msg") or r.get("path") or "")
+            else:
+                warn(self, "导出诊断包失败", r.get("msg") or "未知错误")
+
+        Tasks.run(self, S.export_diag_pack, done,
+                  on_fail=lambda m: (self.win.idle(), warn(self, "导出诊断包失败", m))[1])
 
     def show_monitor_ghosts(self):
         """列出 Enum\\DISPLAY 下的伪容器残留实例（只读），并给出正确的清理途径。

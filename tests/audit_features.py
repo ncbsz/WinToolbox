@@ -6280,6 +6280,35 @@ try:
 except Exception as _e:
     chk(False, "Hosts 编辑器断言异常：%r" % _e)
 
+print()
+print("=" * 62)
+print("86 1.7b 三件：大文件 Top N / 网络长测 / 日志筛选 + 诊断包")
+print("=" * 62)
+try:
+    chk(hasattr(S, "net_longtest_stats") and hasattr(S, "export_diag_pack"),
+        "server 门面导出 net_longtest_stats / export_diag_pack")
+    _lt = S.net_longtest_stats([20, 30, None, 25, 22, 28, 24, 21, 26, 23])
+    chk(_lt["loss"] == 10.0 and _lt["p95"] is not None and _lt["verdict"],
+        "长测统计：丢包 10%% / P95 有值 / 给中文结论（%s）" % _lt["verdict"])
+    _lt2 = S.net_longtest_stats([20, 22, 21, 23, 20])
+    chk(_lt2["loss"] == 0.0 and _lt2["recv"] == 5 and _lt2["grade"] == "优秀",
+        "长测统计：正常样本评级「优秀」")
+    _tp = win.pages.get("tools")
+    chk(_tp is not None and hasattr(_tp, "dk_big_toggle"),
+        "磁盘工具页有 dk_big_toggle（大文件 Top 100 视图）")
+    _np = win.pages.get("network")
+    chk(_np is not None and hasattr(_np, "lt_toggle") and hasattr(_np, "lt_export")
+        and hasattr(_np, "lt_target") and _np.lt_target.count() >= 1,
+        "网络修复页有长测卡片（目标 / 开始 / 导出 CSV）")
+    _sp = win.pages.get("settings")
+    chk(_sp is not None and hasattr(_sp, "export_diag")
+        and hasattr(_sp, "show_logs"),
+        "设置页有日志查看 / 导出诊断包入口")
+    chk(hasattr(win, "_maybe_prompt_crash"),
+        "MainWindow 有崩溃启动提示 _maybe_prompt_crash")
+except Exception as _e:
+    chk(False, "1.7b 断言异常：%r" % _e)
+
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
     for f in FAIL:

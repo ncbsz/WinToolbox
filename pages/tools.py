@@ -1249,6 +1249,9 @@ class DiskToolsPage(Page):
         srow.addWidget(self.ed_dk)
         srow.addWidget(btn("搜索", on_click=self.dk_search))
         srow.addWidget(btn("清除搜索", on_click=self.dk_search_clear))
+        srow.addWidget(btn("大文件 Top 100", on_click=self.dk_big_toggle,
+                           tip="按大小列出扫描时记下的 ≥%d MB 文件（Top 100）"
+                               % (S._BIG_FILE_MIN // 1024 // 1024)))
         srow.addSpacing(10)
         self.lb_dk_search = QLabel("")
         self.lb_dk_search.setObjectName("Muted")
@@ -1293,6 +1296,7 @@ class DiskToolsPage(Page):
         self._dk_flat = {}           # 全量平表（搜索用）：路径 -> (字节, 文件数)
         self._dk_files = []          # 扫描顺手记下的大文件 [(路径, 字节)]
         self._dk_query = ""          # 当前搜索词（空 = 树视图）
+        self._dk_view = "tree"       # "tree" | "big"（大文件 Top N 视图）
         self._dk_hits = []           # 搜索结果 [(路径, 字节, 文件数, 是否文件)]
         self._dk_colw = None         # 进搜索前的列宽快照（退出搜索时还原）
         self._dk_expanded = set()
@@ -1372,6 +1376,7 @@ class DiskToolsPage(Page):
                 hits.append((path, nb, 0, True))
         hits.sort(key=lambda x: -x[1])
         self._dk_query = key
+        self._dk_view = "tree"          # 搜索覆盖显示（从大文件视图点搜索也回搜索结果）
         self._dk_hits = hits[:300]
         n_d = sum(1 for h in hits if not h[3])
         n_f = len(hits) - n_d
@@ -1402,8 +1407,42 @@ class DiskToolsPage(Page):
         """清掉搜索，回到树视图。"""
         self._dk_clear_search()
 
+    def dk_big_toggle(self):
+        """切到 / 退出「大文件 Top 100」视图（复用树表，按大小降序）。"""
+        if self._dk_view == "big":
+            self._dk_view = "tree"
+            self._dk_query = ""
+            self._dk_hits = []
+            self.lb_dk_search.setText("")
+            self._dk_colw_apply(False)
+            self._dk_render()
+            return
+        if not self._dk_files:
+            return warn(self, "还没有大文件数据",
+                        "先点「开始扫描」；扫描时会顺手记下 ≥%d MB 的文件。"
+                        % (S._BIG_FILE_MIN // 1024 // 1024))
+        self._dk_view = "big"
+        self._dk_query = ""
+        self._dk_hits = []
+        self.ed_dk.clear()
+        big = self._dk_files
+        total = sum(nb for _p, nb in big)
+        bsz, cnt = {}, {}
+        for p, nb in big:
+            ext = os.path.splitext(p)[1].lower() or "无扩展名"
+            bsz[ext] = bsz.get(ext, 0) + nb
+            cnt[ext] = cnt.get(ext, 0) + 1
+        tops = "，".join("%s×%d %s" % (e, cnt[e], fmt_bytes(bsz[e]))
+                        for e, _ in sorted(bsz.items(), key=lambda x: -x[1])[:4])
+        self.lb_dk_search.setText(
+            "大文件 Top 100（≥%d MB 共 %d 个 / 合计 %s）· 类型：%s"
+            % (S._BIG_FILE_MIN // 1024 // 1024, len(big), fmt_bytes(total), tops))
+        self._dk_render()
+        self._dk_colw_apply(True)
+
     def _dk_clear_search(self, repaint=True):
         self._dk_query = ""
+        self._dk_view = "tree"
         self._dk_hits = []
         self._dk_search_label = ""
         if hasattr(self, "ed_dk"):
@@ -1464,6 +1503,11 @@ class DiskToolsPage(Page):
                 self._dk_row(path, nb, fc, 0, flat=True)
             t.blockSignals(False)
             return
+        if self._dk_view == "big":
+            for path, nb in sorted(self._dk_files, key=lambda x: -x[1])[:100]:
+                self._dk_row(path, nb, 0, 0, flat=True)
+            t.blockSignals(False)
+            return
 
         def walk(parent, depth):
             kids = self._dk_tree.get(parent) or {}
@@ -1479,8 +1523,8 @@ class DiskToolsPage(Page):
         """点一行展开 / 收起它的子文件夹（只看 col0/col1，避免误触其它列）。"""
         if col not in (0, 1):
             return
-        if self._dk_query:
-            return                  # 搜索结果是平表，没有层级可展开
+        if self._dk_query or self._dk_view == "big":
+            return                  # 搜索/大文件结果是平表，没有层级可展开
         it = self.tb_dk.item(row, 0)
         path = it.data(Qt.UserRole) if it else None
         if not path or not (self._dk_tree.get(path)):

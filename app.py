@@ -421,6 +421,8 @@ class MainWindow(FramelessWindow):
         self._init_tray()
         # 悬浮窗延迟 1.8s 再建：不拖慢启动；上次开着就自动打开
         QTimer.singleShot(1800, self._maybe_show_float)
+        # 上次异常退出（crash.log 有新内容）→ 4.5s 后提示导出诊断包（只提示一次）
+        QTimer.singleShot(4500, self._maybe_prompt_crash)
         # 快捷键：F5 = 真重读当前页（on_refresh → reload，不回放缓存）；
         # Ctrl+F = 聚焦本页第一个可见搜索框；Esc = 二级页返回大类（其它页不抢 Esc，
         # 免得和对话框 / 编辑框的 Esc 语义打架）
@@ -938,6 +940,32 @@ class MainWindow(FramelessWindow):
                 self._toggle_float(True)
         except Exception:
             pass
+
+    def _maybe_prompt_crash(self):
+        """上次异常退出（crash.log 有新内容）→ 提示导出诊断包。
+
+        只读检查 crash.log 大小；同一份崩溃内容只提示一次（crash_seen_size）。"""
+        try:
+            crash = os.path.join(S.LOG_DIR, "crash.log")
+            if not os.path.isfile(crash):
+                return
+            size = os.path.getsize(crash)
+            seen = int((self.settings or {}).get("crash_seen_size", 0) or 0)
+            if size <= seen:
+                return
+            self.settings["crash_seen_size"] = size
+            settings_save(self.settings)
+            if confirm(self, "上次运行异常退出",
+                       "检测到上次运行有未捕获的崩溃记录（crash.log 新增 %d 字节）。\n"
+                       "是否导出诊断包（日志 + 配置摘要 + 系统信息）给作者排查？"
+                       % (size - seen)):
+                r = S.export_diag_pack() or {}
+                if r.get("ok"):
+                    info(self, r.get("msg") or "已导出诊断包")
+                else:
+                    warn(self, "导出诊断包失败", r.get("msg") or "未知错误")
+        except Exception:
+            pass        # 刻意静默：启动提示失败不该影响使用
 
     def _toggle_float(self, checked):
         """托盘菜单勾选走这里：True 显示、False 隐藏。"""

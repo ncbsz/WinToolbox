@@ -503,6 +503,40 @@ def net_quality_summary(rows=None, last=12):
                          else "还没有记录（后台每 10 分钟自动采样一次）"))}
 
 
+def net_longtest_stats(samples):
+    """网络长测统计：samples = [ms | None, ...]（None = 丢包）。
+    复用 _quality_stat（丢包 / 平均 / 最大 / 抖动 / 评级）+ 补 P95 + 中文结论。"""
+    rtts = list(samples or [])
+    st = _quality_stat(rtts)
+    ok = sorted(x for x in rtts if x is not None)
+    st["p95"] = (round(ok[min(len(ok) - 1, int(len(ok) * 0.95))], 1)
+                 if ok else None)
+    loss, jit, avg, p95 = st["loss"], st["jitter"], st["avg"], st["p95"]
+    if loss is None:
+        verdict, advice = "还没开始", "点「开始长测」后每秒记录一次，跑满时长出结论。"
+    elif st["recv"] == 0:
+        verdict = "全程丢包（%d 次都没回来）" % st["sent"]
+        advice = "目标不可达或本机没联网；先确认能上网再测。"
+    elif loss > 5:
+        verdict = "丢包 %.1f%% —— 链路不稳定" % loss
+        advice = "丢包超过 5%：先查本地 WiFi / 网线，再联系宽带；网游 / 语音会明显卡。"
+    elif loss > 0:
+        verdict = "轻微丢包 %.1f%%" % loss
+        advice = "偶尔丢包：多为 WiFi 干扰或路由拥塞；对实时应用有影响但可接受。"
+    elif jit is not None and jit > 50:
+        verdict = "不丢包但抖动偏大（%.0f ms）" % jit
+        advice = "延迟忽高忽低：下载 / 视频没问题，实时游戏会顿。"
+    elif avg is not None and avg > 100:
+        verdict = "延迟偏高（平均 %.0f ms）" % avg
+        advice = "链路绕远或拥塞；对实时性要求高的应用会感觉到卡。"
+    else:
+        verdict = ("网络稳定（平均 %.0f ms，P95 %.0f ms，抖动 %.0f ms）"
+                   % (avg or 0, p95 or 0, jit or 0))
+        advice = "丢包低、延迟稳定，无需处理。"
+    st["verdict"], st["advice"] = verdict, advice
+    return st
+
+
 def _proc_names():
     """PID → 进程名（一次 tasklist 拿全，别一条连接查一次）。"""
     out = {}
