@@ -677,7 +677,14 @@ from services.contextmenu import (
 )
 
 from services.service_levels import level_of as service_level, startup_level
-from services.wupdate import wu_diag as wu_update_diag, wu_explain, esp_fix as wu_esp_fix
+from services.wupdate import (
+    wu_diag as wu_update_diag,
+    wu_explain,
+    esp_fix as wu_esp_fix,
+    residue_clean as wu_residue_clean,
+    classify_stage as wu_stage,
+    parse_setupact as wu_parse_setupact,
+)
 
 
 from services.power import (

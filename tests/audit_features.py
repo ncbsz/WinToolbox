@@ -6433,6 +6433,61 @@ try:
 except Exception as _e:
     chk(False, "系统修复断言异常：%r" % _e)
 
+print()
+print("=" * 62)
+print("91 系统修复增强（分阶段 / 版本不匹配不可修 / ESP 身份 / 残留清理）")
+print("=" * 62)
+try:
+    chk(hasattr(S, "wu_stage") and hasattr(S, "wu_parse_setupact")
+        and hasattr(S, "wu_residue_clean"),
+        "server 门面导出 wu_stage / wu_parse_setupact / wu_residue_clean")
+    _st1 = S.wu_stage("2026-12-11 18:13:00:000+0800 1 183 101 {g} 200 0 x AGENT_DOWNLOAD_FAILED 0x80070003",
+                      "HostIsUEFIDiskLayout: Failed to retrieve system partition NT path", "", "", "0x80070003")
+    chk(_st1.get("stage") == "S2", "分阶段：0x80070003 → S2 下载前兼容扫描")
+    _st2 = S.wu_stage("2026-12-11 18:30:00:000+0800 1 183 101 {g} 200 0 x AGENT_INSTALLING_FAILED 0xC1900204",
+                      "", "", "", "0xC1900204")
+    chk(_st2.get("stage") == "S4", "分阶段：0xC1900204 → S4 迁移选择与安装")
+    _st3 = S.wu_stage("2026-12-11 18:30:00:000+0800 1 183 101 {g} 200 0 x AGENT_INSTALLING_FAILED\n"
+                      "2026-12-11 19:00:00:000+0800 1 170 101 {g} 200 0 x AGENT_DETECTION_FINISHED",
+                      "", "", "", "")
+    chk(_st3.get("stage") == "S4", "分阶段：失败之后的检测事件不会盖住失败阶段（仍判 S4）")
+    _sa = ("Host OS version:  10.0.26200.0\nTarget OS version: 10.0.26100.10251\n"
+           "HostIsNewer: Host is newer than target.\n"
+           "MigChoice: Before Filter -> [CleanInstall | DataOnly | FullUpgrade]\n"
+           "MigChoice: After  Filter -> [CleanInstall]\nSelected install choice is not available")
+    _pv = S.wu_parse_setupact(_sa)
+    chk(_pv.get("host_newer") and _pv.get("hard_block") and _pv.get("target_lower")
+        and _pv.get("choice_unavail") and "CleanInstall" in (_pv.get("mig_after") or ""),
+        "setupact 解析：HostIsNewer / HardBlock / 版本比较 / choice_unavail / MigChoice")
+    _ex2 = S.wu_explain("0xC1900204")
+    chk(_ex2 and _ex2[0][1].startswith("迁移选项不可用")
+        and S.wu_explain("0x80240017")[0][1] == "没有适用的更新包",
+        "错误码表扩展：0xC1900204 → 迁移选项不可用；0x80240017 保留")
+    _sr2 = win.pages.get("sysrepair")
+    chk(_sr2 is not None and hasattr(_sr2, "clean_residue")
+        and getattr(_sr2, "btn_residue", None) is not None,
+        "系统修复页新增 clean_residue + btn_residue（清理失败残留）")
+    _sr2._got_diag({"ok": True, "checks": [], "bad": 2, "unfixable": True,
+                    "stage": {"stage": "S4", "label": "S4", "basis": "x"},
+                    "version": {"host": "10.0.26200.9168", "target": "10.0.26100.10251",
+                                "host_newer": True, "target_lower": True},
+                    "verdict": "v", "advice": "a",
+                    "esp": {"disk": 0, "part": 1, "gpt": "x", "size_mb": 260},
+                    "residue": {"bt": True}, "running": []})
+    chk((not _sr2.btn_esp.isEnabled()) and (not _sr2.btn_residue.isEnabled())
+        and (not _sr2.btn_repair.isEnabled()),
+        "版本不匹配（unfixable）→ ESP / 残留 / 常规修复按钮全禁用（只报告）")
+    _sr2._got_diag({"ok": True, "checks": [], "bad": 1, "unfixable": False,
+                    "stage": {"stage": "S2", "label": "S2", "basis": "x"},
+                    "version": {}, "verdict": "v", "advice": "a",
+                    "esp": {"disk": 0, "part": 1, "gpt": "x", "size_mb": 260},
+                    "residue": {"bt": True}, "running": []})
+    chk(_sr2.btn_esp.isEnabled() and _sr2.btn_residue.isEnabled()
+        and _sr2.btn_repair.isEnabled(),
+        "可修场景 → ESP / 残留 / 常规修复按钮可用")
+except Exception as _e:
+    chk(False, "系统修复增强断言异常：%r" % _e)
+
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
     for f in FAIL:
