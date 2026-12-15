@@ -622,6 +622,11 @@ QPushButton#NavItem:hover   {{ background: {bg("CARD2")}; color: {P["TEXT"]}; }}
 QPushButton#NavItem[compact="true"] {{
     padding: {s(9)} {s(2)} {s(9)} {s(6)};
     text-align: center; font-size: {f(12)};
+}}
+/* 图标栏（点 ≡ 折叠侧栏）：只留图标居中、无文字（类似任务管理器） */
+QPushButton#NavItem[rail="true"] {{
+    padding: {s(12)} {s(5)} {s(12)} {s(13)};
+    text-align: center; font-size: {f(12)};
 }}QPushButton#NavItem:checked {{
     background: {bg("BLUE_SOFT")}; color: {P["TEXT"]}; font-weight: 600;
     border-left: {s(3)} solid {P["BLUE"]};

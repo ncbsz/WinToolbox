@@ -6375,6 +6375,30 @@ try:
 except Exception as _e:
     chk(False, "1.7 补完断言异常：%r" % _e)
 
+print()
+print("=" * 62)
+print("89 侧栏折叠为图标栏（≡ 切换，类似任务管理器）")
+print("=" * 62)
+try:
+    chk(hasattr(win, "_nav_toggle_rail") and hasattr(win, "_nav_apply_mode")
+        and hasattr(win, "btn_nav_toggle"),
+        "侧栏图标栏方法齐全 + 顶部 ≡ 按钮存在")
+    win._nav_toggle_rail()
+    chk(win._nav_mode == "rail" and win._nav.width() == win._nav_w_rail
+        and win._nav_btn_by_key["overview"].text() == ""
+        and win._nav_btn_by_key["overview"].toolTip() == "概览",
+        "点 ≡ → rail 模式（只留图标 / tooltip=页名 / 宽度=图标栏）")
+    chk(win._nav_group_lbs[0].isHidden(),
+        "rail 模式隐藏分组标题")
+    chk(win.settings.get("nav_rail") is True,
+        "rail 状态写入 settings[\"nav_rail\"]")
+    win._nav_toggle_rail()
+    chk(win._nav_mode != "rail"
+        and win._nav_btn_by_key["overview"].text() != "",
+        "再点 ≡ → 恢复非 rail 模式（文字回来）")
+except Exception as _e:
+    chk(False, "图标栏断言异常：%r" % _e)
+
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
     for f in FAIL:

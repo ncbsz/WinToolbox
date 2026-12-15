@@ -503,11 +503,15 @@ class MainWindow(FramelessWindow):
         nav = QFrame(); nav.setObjectName("Nav")
         self._nav_w_wide = max(190, int(228 * _bs))
         self._nav_w_narrow = max(58, int(64 * _bs))
+        self._nav_w_rail = max(52, int(60 * _bs))   # 手动折叠为图标栏的宽度
         nav.setFixedWidth(self._nav_w_wide)
         self._nav = nav
         self._nav_btns = []        # [(key, 按钮, 原名)] —— 窄屏时换成 2 字缩写
         self._nav_group_lbs = []   # 分组小标题（窄屏隐藏）
         self._nav_compact = False
+        self._nav_auto_compact = False
+        self._nav_rail = bool((self.settings or {}).get("nav_rail"))   # 手动折叠（存 settings）
+        self._nav_mode = None      # "wide" | "compact" | "rail"
         self._nav_groups = {}      # R16：组名 -> {"btn": 组标题, "keys": [key,...]}
         self._nav_items = []       # R16：侧栏项顺序 [("g", 组名) | ("b", key)]
         self._nav_btn_by_key = {}
@@ -631,7 +635,7 @@ class MainWindow(FramelessWindow):
         self.admin_lb.setWordWrap(True)
         nv.addWidget(self.admin_lb)
         self._nav_vbox = nv                 # R16：重排/折叠要用
-        self._apply_nav_state()
+        self._nav_apply_mode()
         h.addWidget(nav)
 
         right = AtmosphereArea(self)      # 内容区底：Mica 氛围层（所有页面共用）
@@ -646,6 +650,10 @@ class MainWindow(FramelessWindow):
         self.btn_back_page.setVisible(False)
         self.btn_back_page.setToolTip("回到上一个层级")
         tv.addWidget(self.btn_back_page)
+        # 侧栏折叠为图标栏（类似任务管理器：点 ≡ 只留图标，再点展开）
+        self.btn_nav_toggle = btn("≡", on_click=self._nav_toggle_rail,
+                                  tip="折叠为图标栏（只留图标）")
+        tv.addWidget(self.btn_nav_toggle)
         self.title_lb = QLabel("概览"); self.title_lb.setObjectName("PageTitle")
         # v1.6 阶段 B：页名下面一行小字面包屑（「硬件 › 电源管理」），
         # 让用户随时知道当前页属于哪个分类。goto() 里更新。
@@ -1259,40 +1267,70 @@ class MainWindow(FramelessWindow):
     # ---------- 窗口缩放：字号跟随系统缩放，不随窗口面积变化 ----------
     def _set_nav_compact(self, compact):
         """窄窗口（<900px，含 800×600 屏）侧栏切「图标 + 2 字缩写」模式。
-        """
-        compact = bool(compact)
-        if compact == getattr(self, "_nav_compact", None):
-            return
-        self._nav_compact = compact
+        用户手动「折叠为图标栏」(_nav_rail) 优先于自动窄栏。"""
+        self._nav_auto_compact = bool(compact)
+        self._nav_apply_mode()
+
+    def _nav_toggle_rail(self):
+        """标题栏 ≡：把侧栏折叠为「图标栏」/ 展开（类似任务管理器）。
+        状态存 settings["nav_rail"]，重启保持。"""
+        self._nav_rail = not bool(getattr(self, "_nav_rail", False))
+        self.settings["nav_rail"] = bool(self._nav_rail)
+        settings_save(self.settings)
+        self._nav_apply_mode()
+
+    def _nav_apply_mode(self):
+        """应用侧栏模式：wide（全名）/ compact（<900 自动窄栏，2 字缩写）/
+        rail（用户手动折叠，只留图标）。状态或宽度变化才重绘。"""
         nav = getattr(self, "_nav", None)
         if nav is None:
             return
-        nav.setFixedWidth(self._nav_w_narrow if compact else self._nav_w_wide)
+        rail = bool(getattr(self, "_nav_rail", False))
+        auto = bool(getattr(self, "_nav_auto_compact", False)) and not rail
+        mode = "rail" if rail else ("compact" if auto else "wide")
+        if mode == getattr(self, "_nav_mode", None):
+            return
+        self._nav_mode = mode
+        self._nav_compact = (mode == "compact")
+        nav.setFixedWidth(self._nav_w_rail if rail else
+                          (self._nav_w_narrow if auto else self._nav_w_wide))
         for lb in getattr(self, "_nav_group_lbs", []):
-            lb.setVisible(not compact)
+            lb.setVisible(mode == "wide")
         for key, b, name in getattr(self, "_nav_btns", []):
-            if compact:
+            if mode == "rail":
+                b.setText("")
+                b.setToolTip(name)
+            elif mode == "compact":
                 # 2 字缩写：优先用专门映射（CPU / DNS / 盘 这类），否则取前两字
                 b.setText(self.NAV_SHORT.get(key) or name[:2])
                 b.setToolTip(name)
             else:
                 b.setText(name)
                 b.setToolTip("")
-            # 窄侧栏要收起 padding 才放得下两个字（详见 theme.py 的
-            # [compact="true"] 规则）；属性变了必须 repolish 才会重新套样式。
-            b.setProperty("compact", "true" if compact else "false")
+            # 窄侧栏要收起 padding 才放得下两个字/图标（详见 theme.py 的
+            # [compact="true"] / [rail="true"] 规则）；属性变了必须 repolish。
+            b.setProperty("compact", "true" if mode == "compact" else "false")
+            b.setProperty("rail", "true" if mode == "rail" else "false")
+            _sc = float(getattr(self, "scale", 1.0) or 1.0)
+            b.setIconSize(QSize(int(18 * _sc), int(18 * _sc)) if mode == "rail"
+                          else QSize(int(14 * _sc), int(14 * _sc)))
             b.style().unpolish(b)
             b.style().polish(b)
         for lb in getattr(self, "_brand_texts", ()):
-            lb.setVisible(not compact)
+            lb.setVisible(mode == "wide")
         _al = getattr(self, "admin_lb", None)
         if _al is not None:
             # 窄侧栏放不下「权限：管理员 ✓」整句：缩成图标，全句进 tooltip
             _perm = ("权限：管理员 ✓" if self.admin_mode
                      else "权限：普通（写入类操作已禁用）")
-            _al.setText(("✓" if self.admin_mode else "!") if compact else _perm)
-            _al.setToolTip(_perm if compact else "")
-        self._apply_nav_state()      # R16：窄栏/宽栏切换后重排（置顶区只在宽栏显示）
+            _al.setText(_perm if mode == "wide"
+                        else ("✓" if self.admin_mode else "!"))
+            _al.setToolTip("" if mode == "wide" else _perm)
+        _bt = getattr(self, "btn_nav_toggle", None)
+        if _bt is not None:
+            _bt.setToolTip("折叠为图标栏（只留图标）" if mode != "rail"
+                           else "展开侧栏")
+        self._apply_nav_state()      # R16：模式切换后重排（置顶/折叠只在全宽生效）
 
     # ---------- R16：侧栏分组折叠 + 常用置顶 ----------
     def _apply_nav_state(self):
@@ -1304,7 +1342,9 @@ class MainWindow(FramelessWindow):
         pinned = [k for k in (self.settings.get("nav_pinned") or [])
                   if k in self._nav_btn_by_key][:5]
         col_set = set(self.settings.get("nav_collapsed") or [])
-        compact = bool(getattr(self, "_nav_compact", False))
+        # rail（图标栏）/ compact（自动窄栏）都不显示置顶区、忽略折叠
+        compact = (bool(getattr(self, "_nav_compact", False))
+                   or bool(getattr(self, "_nav_rail", False)))
 
         dyn = list(getattr(self, "_nav_group_lbs", []))
         dyn += [b for _k, b, _n in self._nav_btns]
