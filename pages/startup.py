@@ -195,7 +195,8 @@ class StartupPage(Page):
         self.btn_new_svc.setEnabled(self.win.admin_mode)
         b2.addWidget(self.btn_new_svc)
         l2.addLayout(b2)
-        self.t2 = make_table(["服务名", "显示名", "状态", "启动类型"], sortable=True, multi=True)
+        self.t2 = make_table(["服务名", "显示名", "状态", "启动类型", "等级"],
+                             sortable=True, multi=True)
         attach_reveal(self.t2, self._reveal_service)
         attach_row_menu(self.t2, self._service_menu, standalone=True)
         l2.addWidget(self.t2, 1)
@@ -537,14 +538,21 @@ class StartupPage(Page):
         lst = [s for s in getattr(self, "services", [])
                if not kw or kw in (s["name"] + s["display"]).lower()]
         self.sv_n.setText(str(len(lst)))
-        fill_table(self.t2, [[s["name"], s["display"],
-                              "运行中" if s["status"] == "Running" else "已停止", s["start"]]
-                             for s in lst],
+        # 安全等级（R08，只读知识库）：可关 / 慎关 / 别碰 / 未知；悬停看后果
+        rows, tips = [], []
+        for s in lst:
+            glv, gnote = S.service_level(s["name"])
+            st = "运行中" if s["status"] == "Running" else "已停止"
+            rows.append([s["name"], s["display"], st, s["start"], glv])
+            tips.append([s["name"], s["display"], st, s["start"],
+                         gnote or "不在知识库（不猜）"])
+        fill_table(self.t2, rows, tooltips=tips,
                    icons=[file_icon(exe_from_cmd(s.get("exe"))) for s in lst],
                    keys=[s["name"] for s in lst])   # 排序后靠服务名找回
         self.t2.setColumnWidth(0, 260)
         self.t2.setColumnWidth(2, 90)
         self.t2.setColumnWidth(3, 90)
+        self.t2.setColumnWidth(4, 70)
         self._svc_rows = lst
 
     def _svc_by_name(self, name):

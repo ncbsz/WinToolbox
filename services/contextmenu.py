@@ -377,3 +377,71 @@ def shortcut_rebuild(items):
                                      ("，%d 个失败" % len(failed)) if failed else "")}
 
 
+# ---------------- 右键菜单自定义添加（R15，仅 HKCU） ----------------
+# 在 HKCU\Software\Classes\Directory\shell 下建动词（只影响当前用户，不碰 HKLM）。
+# 不改任何系统设置；写入前备份（存在才备份），写后回读；可一键移除。
+_CUSTOM_SHELL = r"Software\Classes\Directory\shell"
+_CUSTOM_VERBS = (
+    ("wtb_terminal", "在此打开终端",
+     r'cmd.exe /K cd /d "%1"', "用 cmd 打开当前目录命令行"),
+    ("wtb_admin_terminal", "在此打开管理员终端",
+     r'powershell.exe -NoExit -Command "Start-Process cmd -Verb RunAs -ArgumentList '
+     r'\'/K\',\'cd /d \"%1\"\'"', "以管理员身份打开终端（会弹 UAC）"),
+    ("wtb_copy_path", "复制路径",
+     r'cmd.exe /c echo %1| clip', "把文件夹路径复制到剪贴板"),
+)
+
+
+def context_custom_list():
+    """只读：3 个自定义动词各自是否已安装。"""
+    out = []
+    for key, name, _cmd, desc in _CUSTOM_VERBS:
+        exists = bool(winreg is not None
+                      and _reg_key_exists("HKCU", _CUSTOM_SHELL + "\\" + key))
+        out.append({"key": key, "name": name, "desc": desc,
+                    "installed": exists})
+    return out
+
+
+def context_custom_install(key):
+    """安装（或重写）一个自定义动词到 HKCU。存在则先备份；写后回读校验。"""
+    if winreg is None:
+        return {"ok": False, "note": "当前环境无法访问注册表"}
+    verb = next((v for v in _CUSTOM_VERBS if v[0] == key), None)
+    if verb is None:
+        return {"ok": False, "note": "未知的自定义项：%s" % key}
+    _k, name, cmd, _desc = verb
+    full = _CUSTOM_SHELL + "\\" + key
+    if _reg_key_exists("HKCU", full):
+        bk = _reg_backup_both("HKCU", full,
+                              "%s_%s" % (time.strftime("%Y%m%d_%H%M%S"),
+                                         uuid.uuid4().hex[:6]))
+        if not bk.get("ok"):
+            return {"ok": False, "note": bk.get("msg") or "备份失败"}
+    try:
+        reg_write("HKCU\\" + full, "", "REG_SZ", name)
+        reg_write("HKCU\\" + full + "\\command", "", "REG_SZ", cmd)
+    except OSError as e:
+        return {"ok": False, "note": "写入失败：%s" % e}
+    _ex, _ty, data = reg_read("HKCU\\" + full + "\\command", "")
+    ok = data == cmd
+    return {"ok": ok, "note": "已添加（仅当前用户）" if ok else "写入后回读不一致"}
+
+
+def context_custom_uninstall(key):
+    """移除一个自定义动词（仅 HKCU）；删除后回读确认。"""
+    if winreg is None:
+        return {"ok": False, "note": "当前环境无法访问注册表"}
+    full = _CUSTOM_SHELL + "\\" + key
+    if not _reg_key_exists("HKCU", full):
+        return {"ok": True, "note": "本来就没有"}
+    bk = _reg_backup_both("HKCU", full,
+                          "%s_%s" % (time.strftime("%Y%m%d_%H%M%S"),
+                                     uuid.uuid4().hex[:6]))
+    if not bk.get("ok"):
+        return {"ok": False, "note": bk.get("msg") or "备份失败"}
+    _delete_tree(_HIVE_KEYS["HKCU"], full)
+    ok = not _reg_key_exists("HKCU", full)
+    return {"ok": ok, "note": "已移除（有 .reg 备份）" if ok else "删除后复核仍存在"}
+
+

@@ -6309,6 +6309,32 @@ try:
 except Exception as _e:
     chk(False, "1.7b 断言异常：%r" % _e)
 
+print()
+print("=" * 62)
+print("87 1.7c 两件：自定义右键项（仅 HKCU）/ 服务安全等级（只读知识库）")
+print("=" * 62)
+try:
+    chk(hasattr(S, "context_custom_list") and hasattr(S, "context_custom_install")
+        and hasattr(S, "context_custom_uninstall"),
+        "server 门面导出自定义右键项三函数")
+    _ccl = S.context_custom_list()
+    chk(len(_ccl) == 3 and all(x["key"].startswith("wtb_") for x in _ccl),
+        "自定义右键项 3 条（仅 wtb_ 前缀）")
+    chk(hasattr(S, "service_level")
+        and S.service_level("RpcSs")[0] == "别碰"
+        and S.service_level("wuauserv")[0] == "慎关"
+        and S.service_level("xblauthmanager")[0] == "可关"
+        and S.service_level("NoSuchSvc_xyz") == ("未知", ""),
+        "服务等级：RpcSs=别碰 / wuauserv=慎关 / xbl=可关 / 未知=未知")
+    _cm = win.pages.get("contextmenu")
+    chk(_cm is not None and hasattr(_cm, "custom_add"),
+        "右键菜单页有 custom_add")
+    _st = win.pages.get("startup")
+    chk(_st is not None and _st.t2.columnCount() == 5,
+        "系统服务表格 5 列（含等级列）")
+except Exception as _e:
+    chk(False, "1.7c 断言异常：%r" % _e)
+
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
     for f in FAIL:

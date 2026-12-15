@@ -671,7 +671,12 @@ from services.contextmenu import (
     context_menu_all,
     context_menu_backup_all,
     shortcut_rebuild,
+    context_custom_list,
+    context_custom_install,
+    context_custom_uninstall,
 )
+
+from services.service_levels import level_of as service_level
 
 
 from services.power import (

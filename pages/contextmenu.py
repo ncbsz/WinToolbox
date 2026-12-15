@@ -53,6 +53,7 @@ class ContextMenuPage(Page):
         r1.addWidget(btn("刷新", on_click=self.reload))
         r1.addWidget(btn("全部备份", on_click=self.backup_all))
         r1.addWidget(btn("备份记录", on_click=self.show_backups))
+        r1.addWidget(btn("自定义添加…", on_click=self.custom_add))
         root.addLayout(r1)
 
         self.tb = make_table(["", "名称", "作用域", "类型", "状态", "详情"], multi=True)
@@ -279,3 +280,62 @@ class ContextMenuPage(Page):
         r = r or {}
         info(self, "完成" if r.get("ok") else "未完成", r.get("msg") or "")
         self.reload()
+
+    def custom_add(self):
+        """自定义右键项（仅 HKCU）：勾选安装 / 取消勾选移除。"""
+        items = S.context_custom_list()
+        dlg = QDialog(self)
+        dlg.setWindowTitle("自定义右键项")
+        dlg.resize(520, 330)
+        lay = QVBoxLayout(dlg)
+        lay.addWidget(notice(
+            "只加到当前用户（HKCU），不需要管理员；取消勾选即移除。", "info"))
+        cbs = []
+        for it in items:
+            cb = QCheckBox(it.get("name") or "")
+            cb.setChecked(bool(it.get("installed")))
+            lay.addWidget(cb)
+            d = QLabel("  " + (it.get("desc") or ""))
+            d.setObjectName("Muted")
+            d.setWordWrap(True)
+            lay.addWidget(d)
+            cbs.append((it, cb))
+        lay.addStretch(1)
+        hb = QHBoxLayout(); hb.addStretch(1)
+        b_ok = btn("应用", "Primary")
+        b_cancel = btn("取消")
+        hb.addWidget(b_ok)
+        hb.addWidget(b_cancel)
+        lay.addLayout(hb)
+        b_ok.clicked.connect(dlg.accept)
+        b_cancel.clicked.connect(dlg.reject)
+        _center_dialog(dlg)
+        if dlg.exec() != QDialog.Accepted:
+            return
+
+        todo = []
+        for it, cb in cbs:
+            want = bool(cb.isChecked())
+            if want == bool(it.get("installed")):
+                continue
+            todo.append((it, want))
+        if not todo:
+            return info(self, "没有变化")
+        if not confirm(self, "修改自定义右键项",
+                       "\n".join(("添加：%s" if w else "移除：%s") % it.get("name")
+                                 for it, w in todo),
+                       danger=True):
+            return
+        self.win.busy("正在修改右键项…")
+
+        def work():
+            notes, ok_all = [], True
+            for it, w in todo:
+                r = (S.context_custom_install(it["key"]) if w
+                     else S.context_custom_uninstall(it["key"]))
+                ok_all = ok_all and bool(r.get("ok"))
+                notes.append("%s：%s" % (it.get("name"), r.get("note")))
+            return {"ok": ok_all, "msg": "\n".join(notes)}
+
+        Tasks.run(self, work, lambda r: (self.win.idle(), self._done(r))[1],
+                  on_fail=lambda m: (self.win.idle(), warn(self, m))[1])
