@@ -167,7 +167,8 @@ class StartupPage(Page):
         self.s_n = pill("0 项", "")
         b1.addWidget(self.s_n)
         l1.addLayout(b1)
-        self.t1 = make_table(["名称", "发布者", "状态", "位置", "命令"], sortable=True, multi=True)
+        self.t1 = make_table(["名称", "发布者", "状态", "位置", "命令", "等级"],
+                             sortable=True, multi=True)
         attach_reveal(self.t1, self._reveal_startup)
         attach_row_menu(self.t1, self._startup_menu, standalone=True)
         l1.addWidget(self.t1, 1)
@@ -345,21 +346,26 @@ class StartupPage(Page):
 
     def paint_startup(self):
         mode = self.su_filter.currentIndex()          # 0 全部 / 1 仅已启用 / 2 仅已禁用
-        rows, keys, icons = [], [], []
+        rows, tips, keys, icons = [], [], [], []
         for i, x in enumerate(self.startup):
             if (mode == 1 and not x.get("enabled")) or (mode == 2 and x.get("enabled")):
                 continue
             loc = ("启动文件夹" if x.get("folder") else ("%s\\%s" % (x["hive"], x["path"])))
-            rows.append([x.get("name") or "", x.get("publisher") or "—",
-                         "已启用" if x.get("enabled") else "已禁用",
-                         loc, x.get("cmd") or ""])
+            nm = x.get("name") or ""
+            pub = x.get("publisher") or "—"
+            st = "已启用" if x.get("enabled") else "已禁用"
+            cmd = x.get("cmd") or ""
+            # R08 补：启动项安全等级（只读知识库；未知不猜）
+            lv, note = S.startup_level(nm, x.get("publisher"))
+            rows.append([nm, pub, st, loc, cmd, lv])
+            tips.append([nm, pub, st, loc, cmd, note])
             keys.append(i)
             icons.append(file_icon(self._startup_path(x)))
-        fill_table(self.t1, rows, icons=icons, keys=keys)
+        fill_table(self.t1, rows, tooltips=tips, icons=icons, keys=keys)
         n_off = sum(1 for x in self.startup if not x.get("enabled"))
         self.s_n.setText("%d 项 · 禁用 %d" % (len(self.startup), n_off))
         # 列宽：前四列收窄，把剩下的宽度尽量留给「命令」（它最长且最常被看）
-        for c, w in ((0, 218), (1, 148), (2, 66), (3, 186)):
+        for c, w in ((0, 218), (1, 148), (2, 66), (3, 186), (5, 66)):
             self.t1.setColumnWidth(c, w)
 
     def startup_switch(self, on):

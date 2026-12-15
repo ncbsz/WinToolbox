@@ -599,6 +599,14 @@ QLabel#NavGroup {{
     padding: {s(9)} {s(4)} {s(1)} {s(13)}; letter-spacing: {s(1)};
     min-height: {s(15)};
 }}
+/* R16：可折叠的组标题按钮（▾/▸ + 组名），样式与 NavGroup 一致、可悬停 */
+QPushButton#NavGroupBtn {{
+    text-align: left; border: none; background: transparent;
+    color: {P["TEXT3"]}; font-size: {f(11)}; font-weight: 600;
+    padding: {s(9)} {s(4)} {s(1)} {s(13)}; letter-spacing: {s(1)};
+    min-height: {s(15)};
+}}
+QPushButton#NavGroupBtn:hover {{ color: {P["TEXT"]}; }}
 /* nav buttons：选中态 = 左侧高亮竖条 + 主题色淡底（Fluent / 效果图写法） */
 QPushButton#NavItem {{
     text-align: left; padding: {s(9)} {s(12)} {s(9)} {s(13)};

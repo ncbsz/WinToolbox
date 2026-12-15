@@ -508,6 +508,10 @@ class MainWindow(FramelessWindow):
         self._nav_btns = []        # [(key, 按钮, 原名)] —— 窄屏时换成 2 字缩写
         self._nav_group_lbs = []   # 分组小标题（窄屏隐藏）
         self._nav_compact = False
+        self._nav_groups = {}      # R16：组名 -> {"btn": 组标题, "keys": [key,...]}
+        self._nav_items = []       # R16：侧栏项顺序 [("g", 组名) | ("b", key)]
+        self._nav_btn_by_key = {}
+        self._nav_pin_lb = None    # R16：「常用」置顶区标题（有置顶才显示）
         # ⚠️ 侧栏内容放进滚动区：15 个导航项 + 6 个分组标题 + 权限行，按 QSS 的
         #    padding(9+9)+14px 字，最小高度要 ~820px；而 150% 缩放的 1080p 屏上
         #    最大化窗口只有 ~615px 可用。不滚的话 QVBoxLayout 会把按钮压到 24px，
@@ -542,6 +546,10 @@ class MainWindow(FramelessWindow):
         self._brand_texts = (t1, t2)
         nv.addWidget(bw)
         nv.addSpacing(12)
+        # R16：「常用」置顶区标题（有置顶项时才入布局显示）
+        self._nav_pin_lb = QLabel("常用")
+        self._nav_pin_lb.setObjectName("NavGroup")
+        self._nav_pin_lb.setVisible(False)
 
         self.group = QButtonGroup(self)
         self.group.setExclusive(True)
@@ -557,12 +565,19 @@ class MainWindow(FramelessWindow):
         for i, (key, name, spec) in enumerate(self.NAV):
             if key not in self.HIDDEN_NAV:
                 # 分组标题只在组内首项前插一次；空标题的组（概览 / 设置）不插
+                # R16：组标题改为可点击按钮 → 折叠 / 展开该组（状态存 settings）
                 _g = self.NAV_GROUPS.get(key) or ""
                 if _g and _g != _prev_g:
-                    _gl = QLabel(_g)
-                    _gl.setObjectName("NavGroup")
+                    _gl = QPushButton("▾ " + _g)
+                    _gl.setObjectName("NavGroupBtn")
+                    _gl.setCursor(Qt.PointingHandCursor)
+                    _gl.setToolTip("点击折叠 / 展开「%s」组" % _g)
+                    _gl.clicked.connect(
+                        lambda _c=False, _gn=_g: self._nav_toggle_group(_gn))
                     nv.addWidget(_gl)
                     self._nav_group_lbs.append(_gl)
+                    self._nav_groups[_g] = {"btn": _gl, "keys": []}
+                    self._nav_items.append(("g", _g))
                 _prev_g = _g
                 b = QPushButton(name)
                 b.setObjectName("NavItem")
@@ -581,6 +596,14 @@ class MainWindow(FramelessWindow):
                 self.group.addButton(b, i)
                 nv.addWidget(b)
                 self._nav_btns.append((key, b, name))
+                # R16：记录分组归属 + 右键「固定到顶部 / 取消固定」
+                self._nav_btn_by_key[key] = b
+                self._nav_items.append(("b", key))
+                if _g and _g in self._nav_groups:
+                    self._nav_groups[_g]["keys"].append(key)
+                b.setContextMenuPolicy(Qt.CustomContextMenu)
+                b.customContextMenuRequested.connect(
+                    lambda pos, _k=key, _b=b: self._nav_ctx_menu(_k, _b, pos))
             # ⚠️ **懒建 + 懒 import**：老代码在这里直接 `cls(self)` 把 26 页控件全
             # 建出来（1.35s，启动 3s 的元凶）。1.5 已经改成"只记类名"；1.6 进一步
             # 把"记的类名"换成 spec 字符串，连页面模块的 import 都推迟到第一次进页。
@@ -607,6 +630,8 @@ class MainWindow(FramelessWindow):
         self.admin_lb = QLabel("权限检测中…"); self.admin_lb.setObjectName("Muted3")
         self.admin_lb.setWordWrap(True)
         nv.addWidget(self.admin_lb)
+        self._nav_vbox = nv                 # R16：重排/折叠要用
+        self._apply_nav_state()
         h.addWidget(nav)
 
         right = AtmosphereArea(self)      # 内容区底：Mica 氛围层（所有页面共用）
@@ -1267,6 +1292,92 @@ class MainWindow(FramelessWindow):
                      else "权限：普通（写入类操作已禁用）")
             _al.setText(("✓" if self.admin_mode else "!") if compact else _perm)
             _al.setToolTip(_perm if compact else "")
+        self._apply_nav_state()      # R16：窄栏/宽栏切换后重排（置顶区只在宽栏显示）
+
+    # ---------- R16：侧栏分组折叠 + 常用置顶 ----------
+    def _apply_nav_state(self):
+        """按 settings 应用侧栏状态：常用置顶（≤5 项）在最上；折叠组隐藏组内按钮。
+        状态存 settings（nav_collapsed / nav_pinned），重启保持。"""
+        nv = getattr(self, "_nav_vbox", None)
+        if nv is None:
+            return
+        pinned = [k for k in (self.settings.get("nav_pinned") or [])
+                  if k in self._nav_btn_by_key][:5]
+        col_set = set(self.settings.get("nav_collapsed") or [])
+        compact = bool(getattr(self, "_nav_compact", False))
+
+        dyn = list(getattr(self, "_nav_group_lbs", []))
+        dyn += [b for _k, b, _n in self._nav_btns]
+        if self._nav_pin_lb is not None:
+            dyn.append(self._nav_pin_lb)
+        for w in dyn:
+            nv.removeWidget(w)
+
+        order = []
+        if pinned and not compact:
+            order.append(self._nav_pin_lb)
+            for k in pinned:
+                order.append(self._nav_btn_by_key[k])
+        for kind, val in self._nav_items:
+            if kind == "g":
+                g = self._nav_groups[val]
+                g["btn"].setText(("▸ %s" if val in col_set else "▾ %s") % val)
+                order.append(g["btn"])
+                for k in g["keys"]:
+                    if k in pinned and not compact:
+                        continue
+                    order.append(self._nav_btn_by_key[k])
+            else:
+                if val in pinned and not compact:
+                    continue
+                order.append(self._nav_btn_by_key[val])
+        at = 2                               # 0=品牌区, 1=间距
+        for w in order:
+            nv.insertWidget(at, w)
+            at += 1
+
+        for _k, b, _n in self._nav_btns:
+            b.setVisible(True)
+        if not compact:
+            for gn in col_set:
+                g = self._nav_groups.get(gn)
+                if g:
+                    for k in g["keys"]:
+                        if k not in pinned:
+                            self._nav_btn_by_key[k].setVisible(False)
+        self._nav_pin_lb.setVisible(bool(pinned) and not compact)
+
+    def _nav_toggle_group(self, gname):
+        """点组标题：折叠 / 展开该组（状态存 settings，重启保持）。"""
+        col = list(self.settings.get("nav_collapsed") or [])
+        if gname in col:
+            col.remove(gname)
+        else:
+            col.append(gname)
+        self.settings["nav_collapsed"] = col
+        settings_save(self.settings)
+        self._apply_nav_state()
+
+    def _nav_ctx_menu(self, key, btn, pos):
+        """侧栏项右键：固定到顶部 / 取消固定（最多 5 项，存 settings）。"""
+        m = QMenu(self)
+        style_menu(m, self.dark)
+        pinned = list(self.settings.get("nav_pinned") or [])
+        if key in pinned:
+            a = m.addAction("取消固定到顶部")
+        else:
+            a = m.addAction("固定到顶部（常用区）")
+            a.setEnabled(len(pinned) < 5)
+        act = m.exec(btn.mapToGlobal(pos))
+        if act is None or act is not a:
+            return
+        if key in pinned:
+            pinned.remove(key)
+        else:
+            pinned.append(key)
+        self.settings["nav_pinned"] = pinned[:5]
+        settings_save(self.settings)
+        self._apply_nav_state()
 
     def resizeEvent(self, e):
         super().resizeEvent(e)

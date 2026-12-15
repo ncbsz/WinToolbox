@@ -6335,6 +6335,46 @@ try:
 except Exception as _e:
     chk(False, "1.7c 断言异常：%r" % _e)
 
+print()
+print("=" * 62)
+print("88 1.7 补完：R16 侧栏折叠/置顶 + R08 启动项等级列")
+print("=" * 62)
+try:
+    chk(hasattr(win, "_nav_groups") and len(win._nav_groups) >= 4
+        and hasattr(win, "_apply_nav_state") and hasattr(win, "_nav_toggle_group"),
+        "侧栏分组结构 + 折叠/置顶方法齐全（%d 组）"
+        % len(getattr(win, "_nav_groups", {})))
+    chk(hasattr(win, "_nav_pin_lb") and win._nav_pin_lb is not None,
+        "「常用」置顶区标题存在")
+    _tk = win._nav_btn_by_key.get("tools")
+    _gn = next((g for g in win._nav_groups
+                if "tools" in win._nav_groups[g]["keys"]), "")
+    chk(bool(_tk and _gn), "tools 属于某个分组（%s）" % _gn)
+    win._nav_toggle_group(_gn)
+    chk(_tk.isHidden() and _gn in (win.settings.get("nav_collapsed") or []),
+        "折叠组后组内按钮隐藏且写入 settings")
+    win._nav_toggle_group(_gn)
+    chk(not _tk.isHidden() and _gn not in (win.settings.get("nav_collapsed") or []),
+        "再点展开恢复")
+    win.settings["nav_pinned"] = ["dns"]
+    win._apply_nav_state()
+    chk(not win._nav_pin_lb.isHidden()
+        and not win._nav_btn_by_key["dns"].isHidden(),
+        "置顶 dns → 常用区显示")
+    win.settings.pop("nav_pinned", None)
+    win._apply_nav_state()
+    chk(win._nav_pin_lb.isHidden(), "取消置顶后 常用区隐藏")
+    chk(hasattr(S, "startup_level")
+        and S.startup_level("Steam", "Valve")[0] == "慎关"
+        and S.startup_level("Realtek HD Audio", "Realtek")[0] == "别碰"
+        and S.startup_level("SomeAppXyz", "")[0] == "未知",
+        "启动项等级：Steam=慎关 / Realtek=别碰 / 未知=未知")
+    _st = win.pages.get("startup")
+    chk(_st is not None and _st.t1.columnCount() == 6,
+        "启动项表格 6 列（含等级列）")
+except Exception as _e:
+    chk(False, "1.7 补完断言异常：%r" % _e)
+
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
     for f in FAIL:

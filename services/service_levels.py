@@ -126,3 +126,46 @@ def level_of(name):
     """
     key = (name or "").strip().lower()
     return LEVELS.get(key, (LEVEL_UNKNOWN, ""))
+
+
+# ---------------- 启动项安全等级（R08 补） ----------------
+# 启动项没有服务名，按 名称 / 发布者 关键词匹配（顺序匹配，先命中先得）。
+# 只读，不参与任何启用 / 禁用判定。
+_STARTUP_RULES = (
+    # 别碰：安全 / 反作弊 / 驱动外设
+    (("defender", "securityhealth", "antivirus", "火绒", "360安全", "360tray", "杀毒",
+      "安全卫士", "vanguard", "easyanti", "anticheat", "反作弊"),
+     LEVEL_CRIT, "安全 / 反作弊组件：关闭会影响防护或导致游戏无法启动"),
+    (("realtek", "nvidia", "amd", "synaptics", "elan", "logitech", "razer",
+      "steelseries", "hips", "驱动"),
+     LEVEL_CRIT, "驱动 / 外设组件：关闭可能导致硬件功能失效"),
+    # 慎关：系统 / 输入法 / 通讯办公 / 游戏平台 / 云盘
+    (("windows", "microsoft", "onedrive"),
+     LEVEL_CARE, "系统 / 微软组件：关之前确认用途"),
+    (("输入法", "sogou", "qqpinyin", "ime", "weasel", "rime"),
+     LEVEL_CARE, "输入法：关闭后需要手动启动才能打字"),
+    (("wechat", "weixin", "微信", "qq", "钉钉", "dingtalk", "feishu", "lark",
+      "wemeet", "腾讯会议"),
+     LEVEL_CARE, "通讯 / 办公软件：关掉就不会开机自启"),
+    (("steam", "epic", "wegame", "battle.net", "gog", "ubisoft", "origin"),
+     LEVEL_CARE, "游戏平台：不常玩可关"),
+    (("office", "wps", "acrobat", "adobe"),
+     LEVEL_CARE, "办公 / 设计软件：关掉仅不自启"),
+    (("cloud", "drive", "网盘", "baidunetdisk", "aliyundrive", "quark", "dropbox"),
+     LEVEL_CARE, "云盘同步：关掉不会自动同步"),
+    # 可关：更新器 / 助手 / 推广类
+    (("update", "updater", "更新", "升级", "assistant", "助手", "helper"),
+     LEVEL_OK, "更新 / 助手类：关掉通常只影响自动更新或检测"),
+)
+
+
+def startup_level(name, publisher=""):
+    """启动项安全等级（R08 补）：按 名称 / 发布者 关键词匹配只读知识库。
+
+    返回 (等级, 一句话后果)；不在库里的 → ("未知", "不在知识库（按用途自行判断）")。
+    """
+    s = ((name or "") + " " + (publisher or "")).lower()
+    for words, lv, note in _STARTUP_RULES:
+        if any(w in s for w in words):
+            return lv, note
+    return LEVEL_UNKNOWN, "不在知识库（按用途自行判断）"
