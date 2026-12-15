@@ -145,6 +145,7 @@ def _pi_static_imports():
     import pages.undocenter        # noqa: F401
     import pages.clipboard         # noqa: F401
     import pages.snapshot          # noqa: F401  1.7 系统快照
+    import pages.sysrepair         # noqa: F401  1.7 系统修复
     import pages.settings          # noqa: F401
     import floatwin                # noqa: F401  1.7 悬浮窗（app 里是函数内 import）
 
@@ -271,6 +272,8 @@ class MainWindow(FramelessWindow):
            # 1.7 / 系统快照：时间点快照（服务/任务/启动项禁用状态 + 电源计划）。
            # 同样追加在 settings 之前，前面下标不动。
            ("snapshot", "系统快照", "pages.snapshot:SnapshotPage"),
+           # 1.7 / 系统修复（Windows 更新修复 playbook 版）。同样追加在 settings 前。
+           ("sysrepair", "系统修复", "pages.sysrepair:SysRepairPage"),
            ("settings", "设置", "pages.settings:SettingsPage")]
 
 
@@ -293,6 +296,7 @@ class MainWindow(FramelessWindow):
         "driveruninstall": "系统", "oem": "系统", "inspect": "系统", "undocenter": "系统",
         "clipboard": "系统",
         "snapshot": "系统",
+        "sysrepair": "系统",
         "tools": "工具", "hub": "工具", "probe": "工具",
         "settings": "",            # 设置单独置底
     }
@@ -315,6 +319,7 @@ class MainWindow(FramelessWindow):
         "driveruninstall": "驱动", "oem": "OEM", "inspect": "验机", "undocenter": "撤销",
         "clipboard": "剪贴",
         "snapshot": "快照",
+        "sysrepair": "修复",
     }
 
     # 侧栏域色（v1.6 阶段 B）：每项**选中时**左侧竖条与淡底用本域专属色。
@@ -332,6 +337,7 @@ class MainWindow(FramelessWindow):
         "inspect": "OK", "undocenter": "WARN",
         "clipboard": "OK",
         "snapshot": "OK",
+        "sysrepair": "OK",
         "tools": "ACCENT_DISK", "hub": "OK", "probe": "OK",
         "settings": "",
     }
@@ -353,6 +359,7 @@ class MainWindow(FramelessWindow):
         "undocenter": "update",     # 环形箭头：正好的"还原"语义，不新画图标
         "clipboard": "clipboard",
         "snapshot": "goal",         # 目标/存档语义
+        "sysrepair": "update",      # 环形箭头：修复/更新语义
     }
 
     def __init__(self, settings=None, admin_mode=False, dark=False, sysinfo=None):
@@ -1383,15 +1390,14 @@ class MainWindow(FramelessWindow):
             order.append(self._nav_pin_lb)
             for k in pinned:
                 order.append(self._nav_btn_by_key[k])
+        # _nav_items 已经按流水顺序列出每个组标题(g)与每个按钮(b)；
+        # 遇到 g 只放组标题（**别**再遍历 g["keys"] —— 否则按钮会被加两次，
+        # order 长度翻倍 → insert 位置错位，分页控件混进布局中间）。
         for kind, val in self._nav_items:
             if kind == "g":
                 g = self._nav_groups[val]
                 g["btn"].setText(("▸ %s" if val in col_set else "▾ %s") % val)
                 order.append(g["btn"])
-                for k in g["keys"]:
-                    if k in pinned and not compact:
-                        continue
-                    order.append(self._nav_btn_by_key[k])
             else:
                 if val in pinned and not compact:
                     continue

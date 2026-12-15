@@ -1761,11 +1761,11 @@ chk(not hasattr(ct, "gpu_combo") and not hasattr(ct, "gpu_name"),
     "CPU 调试页不再承载显卡控件（已拆为独立大类）")
 _gp = win.pages.get("gpu")
 chk(_gp is not None and _gp.title == "显卡伪装", "存在「显卡伪装」独立大类页面")
-chk(len(win.NAV) == 30 and [k for k, _, _ in win.NAV][4] == "gpu",
-    "NAV 共 30 项（26 + 1.6「撤销中心」「一键验机」+ 1.7「剪贴板历史」「系统快照」；[4] 仍是 gpu —— "
+chk(len(win.NAV) == 31 and [k for k, _, _ in win.NAV][4] == "gpu",
+    "NAV 共 31 项（26 + 1.6「撤销中心」「一键验机」+ 1.7「剪贴板历史」「系统快照」「系统修复」；[4] 仍是 gpu —— "
     "新页都插在 oem 与 settings 之间，前面 25 项下标一个没动）")
-chk([k for k, _, _ in win.NAV][24:30] == ["oem", "inspect", "undocenter", "clipboard", "snapshot", "settings"],
-    "NAV 尾部顺序 oem → inspect → undocenter → clipboard → snapshot → settings（下标 24~29）")
+chk([k for k, _, _ in win.NAV][24:31] == ["oem", "inspect", "undocenter", "clipboard", "snapshot", "sysrepair", "settings"],
+    "NAV 尾部顺序 oem → inspect → undocenter → clipboard → snapshot → sysrepair → settings（下标 24~30）")
 # 「清理与诊断」：5 个页收进大类，不再单独占侧栏
 _keys = [k for k, _, _ in win.NAV]
 chk("hub" in _keys, "NAV 里有 hub")
@@ -6407,6 +6407,31 @@ try:
         "ui_icons 按真实 DPR 生成（dpr=%.2f physical=%d）" % (_d, _pm.width()))
 except Exception as _e:
     chk(False, "图标栏断言异常：%r" % _e)
+
+print()
+print("=" * 62)
+print("90 系统修复页（Windows 更新修复 · 0x80070003 playbook）")
+print("=" * 62)
+try:
+    chk("sysrepair" in [k for k, _, _ in win.NAV]
+        and win.pages.get("sysrepair") is not None
+        and getattr(win.pages.get("sysrepair"), "title", "") == "系统修复",
+        "NAV 有 sysrepair + 页面可解析（标题=系统修复）")
+    _srp = win.pages.get("sysrepair")
+    chk(_srp is not None and _srp.tb.columnCount() == 3
+        and hasattr(_srp, "diagnose") and hasattr(_srp, "fix_esp")
+        and hasattr(_srp, "regular_repair"),
+        "系统修复页：诊断表 3 列 + diagnose / fix_esp / regular_repair")
+    chk(hasattr(S, "wu_update_diag") and hasattr(S, "wu_esp_fix")
+        and hasattr(S, "wu_explain"),
+        "server 门面导出 wu_update_diag / wu_esp_fix / wu_explain")
+    _ex = S.wu_explain("fail 0x80070003 and 0x80070070 and 0x80070003")
+    chk(len(_ex) == 2 and _ex[0][0] == "0x80070003" and "路径不存在" in _ex[0][1],
+        "错误码翻译：0x80070003 → 路径不存在，去重")
+    chk(win._nav_vbox.indexOf(win.admin_lb) == win._nav_vbox.count() - 1,
+        "侧栏布局：权限行在最后（_nav_items 不重复插入按钮 —— 修过 order 57 vs 33 的错位 bug）")
+except Exception as _e:
+    chk(False, "系统修复断言异常：%r" % _e)
 
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
