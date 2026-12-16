@@ -993,6 +993,10 @@ QTabWidget#PowTabs QTabBar::tab:selected {{ background: {bg("PANEL2")}; color: {
 QTabWidget#PowTabs QTabBar::tab:hover {{ color: {P["TEXT"]}; }}
 /* 右栏信息卡：键值行加虚线分隔（效果图的 .kv） */
 QWidget[sidecol="true"] QLabel#KVVal {{ border-bottom: {s(1)} dashed {bgl("LINE")}; padding-bottom: {s(3)}; }}
+/* 通用页签：QTabWidget / QTabBar 自身背景必须透明（或主题色），否则浅色主题下
+   页签栏会露出系统默认的深色底，未选中的深灰文字几乎看不见 */
+QTabWidget {{ background: transparent; }}
+QTabBar {{ background: transparent; }}
 QTabWidget::pane {{ border: {s(1)} solid {bgl("LINE")}; border-radius: {s(R_CARD)}; background: {bg("PANEL")}; top: {s(-1)}; }}
 QTabBar::tab {{
     background: transparent; padding: {s(7)} {s(16)}; border: {s(1)} solid transparent;
