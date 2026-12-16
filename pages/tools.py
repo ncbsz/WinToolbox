@@ -100,6 +100,8 @@ class DiskToolsPage(Page):
         bar.addWidget(self.cb_smart)
         bar.addWidget(btn("刷新", "Primary", on_click=self.smart_refresh))
         bar.addStretch(1)
+        self.pill_smart = pill("未读取", "")
+        bar.addWidget(self.pill_smart)
         self.lb_smart = QLabel("")
         self.lb_smart.setObjectName("Muted")
         bar.addWidget(self.lb_smart)
@@ -107,14 +109,40 @@ class DiskToolsPage(Page):
         v.addWidget(notice(
             "温度 / 通电时长 / 寿命 / 读写错误需管理员权限；读不到时显示「—」，"
             "不代表盘有问题。重点看 05 / C5 / C6 是否从 0 变非 0。", "info"))
-        self.tb_smart = make_table(["ID", "属性", "当前", "最差", "原始值", "状态"])
+        # 盘详情卡（参照 CrystalDiskInfo 字段：型号/固件/序列号/盘符 + 接口/传输模式/
+        # 标准/容量 + 健康度/温度/通电次数/通电时间 + 主机读写量/已用寿命）
+        self._smart_cells = {}
+        _f, _fv = card()
+        _g = QGridLayout()
+        _g.setHorizontalSpacing(8)
+        _g.setVerticalSpacing(6)
+        _fv.addLayout(_g)
+        for _i, (_k, _lab) in enumerate((
+                ("model", "型号"), ("fw", "固件"), ("serial", "序列号"), ("letters", "盘符"),
+                ("bus", "接口"), ("mode", "传输模式"), ("std", "标准"), ("size", "容量"),
+                ("health", "健康状态"), ("pct", "健康度"), ("temp", "温度"), ("cycles", "通电次数"),
+                ("hours", "通电时间"), ("read", "主机读取量"), ("write", "主机写入量"),
+                ("wear", "已用寿命"))):
+            _r, _c = divmod(_i, 4)
+            _kl = QLabel(_lab)
+            _kl.setObjectName("KVKey")
+            _vl = QLabel("—")
+            _vl.setObjectName("KVVal")
+            _vl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            _g.addWidget(_kl, _r, _c * 2)
+            _g.addWidget(_vl, _r, _c * 2 + 1)
+            _g.setColumnStretch(_c * 2 + 1, 1)
+            self._smart_cells[_k] = _vl
+        v.addWidget(_f)
+        self.tb_smart = make_table(["ID", "属性", "当前", "最差", "阈值", "原始值", "状态"])
         self.tb_smart.set_empty_text("切到本页会自动读取；也可点上面「刷新」")
         self.tb_smart.setColumnWidth(0, 58)
         self.tb_smart.setColumnWidth(1, 190)
-        self.tb_smart.setColumnWidth(2, 68)
-        self.tb_smart.setColumnWidth(3, 68)
-        self.tb_smart.setColumnWidth(4, 130)
-        self.tb_smart.setColumnWidth(5, 96)
+        self.tb_smart.setColumnWidth(2, 64)
+        self.tb_smart.setColumnWidth(3, 64)
+        self.tb_smart.setColumnWidth(4, 64)
+        self.tb_smart.setColumnWidth(5, 130)
+        self.tb_smart.setColumnWidth(6, 96)
         v.addWidget(self.tb_smart, 1)
         self.lb_trend = QLabel("")
         self.lb_trend.setObjectName("Muted")
@@ -190,7 +218,15 @@ class DiskToolsPage(Page):
         t = self.tb_smart
         t.setSortingEnabled(False)
         t.setRowCount(0)
+        cells = getattr(self, "_smart_cells", {})
         if row is None:
+            try:
+                restyle(self.pill_smart, "Pill")
+                self.pill_smart.setText("未读取")
+            except Exception:
+                pass
+            for _lb in cells.values():
+                _lb.setText("—")
             err = getattr(self, "_smart_err", "")
             if err:
                 self.lb_smart.setText("读取失败：%s" % err)
@@ -205,15 +241,60 @@ class DiskToolsPage(Page):
             i = t.rowCount()
             t.insertRow(i)
             _v, _w, _raw = a.get("value"), a.get("worst"), a.get("raw")
+            _th = a.get("thresh")
             vals = ["0x%02X" % (a.get("id") or 0), a.get("name") or "",
                     "—" if _v is None else str(_v),
                     "—" if _w is None else str(_w),
+                    "—" if _th is None else str(_th),
                     "—" if _raw is None else str(_raw),
                     "⚠ 已跌破阈值" if a.get("fail") else "正常"]
             for c, vv in enumerate(vals):
                 it = QTableWidgetItem(str(vv))
                 it.setFlags(it.flags() & ~Qt.ItemIsEditable)
                 t.setItem(i, c, it)
+        # ---- CrystalDiskInfo 风格盘详情 ----
+        def _s(v):
+            return "—" if v is None or v == "" else str(v)
+
+        bus = (row.get("bus") or "").strip()
+        if "nvme" in bus.lower():
+            _mode, _std = "PCIe / NVMe", "NVM Express"
+        elif row.get("ata"):
+            _mode, _std = "SATA / ATA", "ATA / SATA"
+        elif "usb" in bus.lower():
+            _mode, _std = "USB 桥接", "—"
+        else:
+            _mode, _std = (_s(bus), "—")
+        verdict = row.get("verdict") or ""
+        pct, wear, temp = row.get("health_pct"), row.get("wear"), row.get("temp")
+        hours, cycles = row.get("hours"), row.get("power_cycles")
+        dr, dw = row.get("data_read"), row.get("data_write")
+        vals_map = {
+            "model": _s(row.get("name")),
+            "fw": _s(row.get("fw")),
+            "serial": _s(row.get("serial")),
+            "letters": _s(row.get("letters")),
+            "bus": _s(bus),
+            "mode": _mode,
+            "std": _std,
+            "size": fmt_bytes(row.get("size")) if row.get("size") else "—",
+            "health": _s(verdict),
+            "pct": ("%d%%" % pct) if pct is not None else "—",
+            "temp": ("%.0f°C" % temp) if temp is not None else "—",
+            "cycles": ("%d 次" % cycles) if cycles is not None else "—",
+            "hours": ("%d 小时" % hours) if hours is not None else "—",
+            "read": fmt_bytes(dr) if isinstance(dr, (int, float)) else "—",
+            "write": fmt_bytes(dw) if isinstance(dw, (int, float)) else "—",
+            "wear": ("%d%%" % wear) if wear is not None else "—",
+        }
+        for _k, _lb in cells.items():
+            _lb.setText(vals_map.get(_k, "—"))
+        try:
+            restyle(self.pill_smart, {"良好": "PillOk", "注意": "PillWarn",
+                                      "不良": "PillErr"}.get(verdict, "Pill"))
+            self.pill_smart.setText(verdict or "未知")
+        except Exception:
+            pass
         head = " · ".join([x for x in (row.get("name"), row.get("bus"),
                                        row.get("health")) if x])
         self.lb_smart.setText("%s · %d 条属性" % (head, len(attrs)) if attrs

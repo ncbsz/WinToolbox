@@ -262,8 +262,12 @@ def _parse_nvme_smart(raw):
     # 就是这两个，而不是读/写错误数。
     data_read = int.from_bytes(raw[32:40], "little") * 512000   # 32-47 的低 8 字节
     data_write = int.from_bytes(raw[48:56], "little") * 512000  # 48-63 的低 8 字节
+    power_cycles = int.from_bytes(raw[112:120], "little")       # 112-127 通电次数
+    if not (0 <= power_cycles <= 10000000):
+        power_cycles = None
     return {
         "nvme": True,
+        "power_cycles": power_cycles,
         "temp": temp if (temp is not None and 0.0 < temp <= 110.0) else None,
         "hours": hours if 0 <= hours <= 200000 else None,
         "wear": used,                       # Percentage Used（0=全新，100=寿命耗尽）
@@ -290,6 +294,8 @@ def _parse_nvme_smart(raw):
              "raw": used, "raw_hex": "", "fail": used > 90},
             {"id": 0x0C, "name": "通电小时", "value": None, "worst": None,
              "raw": hours, "raw_hex": "", "fail": False},
+            {"id": 0x0D, "name": "通电次数", "value": None, "worst": None,
+             "raw": power_cycles, "raw_hex": "", "fail": False},
             {"id": 0x0E, "name": "媒体错误数", "value": None, "worst": None,
              "raw": media_err, "raw_hex": "", "fail": media_err > 0},
         ],
@@ -484,6 +490,9 @@ def _parse_ata_smart(raw):
     hours = _raw32(0x09)
     if hours is not None and not (0 <= hours <= 200000):
         hours = None                      # 明显离谱（盘没填 / 计数器回绕）→ 当读不到
+    power_cycles = _raw32(0x0D)
+    if power_cycles is not None and not (0 <= power_cycles <= 10000000):
+        power_cycles = None
     media_err = _raw32(0x05)
     if media_err is not None and not (0 <= media_err <= 2 ** 31 - 1):
         media_err = None
@@ -504,6 +513,7 @@ def _parse_ata_smart(raw):
         "ata": True,
         "wear": wear,
         "hours": hours,
+        "power_cycles": power_cycles,
         "media_err": media_err,
         "pending": pending,
         "uncorr": uncorr,
@@ -814,11 +824,15 @@ def disk_smart(force=False):
     base_script = (
         "$out=@();"
         "Get-PhysicalDisk | ForEach-Object {"
+        " $dl=((Get-Partition -DiskNumber $_.DeviceId -ErrorAction SilentlyContinue | "
+        "Where-Object { $_.DriveLetter } | ForEach-Object { ([string]$_.DriveLetter) + ':' }) "
+        "-join ' ');"
         " $out += [pscustomobject]@{"
         "  dev=[int]$_.DeviceId; name=[string]$_.FriendlyName;"
         "  media=[string]$_.MediaType; bus=[string]$_.BusType;"
         "  health=[string]$_.HealthStatus; op=[string]$_.OperationalStatus;"
-        "  size=[long]$_.Size"
+        "  size=[long]$_.Size; fw=[string]$_.FirmwareVersion;"
+        "  serial=[string]$_.SerialNumber; letters=$dl"
         " } };"
         "$out | ConvertTo-Json -Compress"
     )
@@ -834,6 +848,10 @@ def disk_smart(force=False):
                 "media": x.get("media") or "", "bus": x.get("bus") or "",
                 "health": x.get("health") or "", "op": x.get("op") or "",
                 "size": x.get("size") or 0,
+                "fw": (x.get("fw") or "").strip(),
+                "serial": (x.get("serial") or "").strip(),
+                "letters": (x.get("letters") or "").strip(),
+                "power_cycles": None,
                 "temp": None, "hours": None, "wear": None,
                 # 磨损值的来源：wmi(驱动) / nvme(直读) / ata(直读)。
                 # 用途见下面「驱动给的 0 不可信」那段 —— 光看 wear 值分不清
@@ -958,6 +976,8 @@ def disk_smart(force=False):
         r.pop("write_err", None)
         if nv.get("temp") is not None:
             r["temp"] = nv["temp"]
+        if nv.get("power_cycles") is not None:
+            r["power_cycles"] = nv["power_cycles"]
         if nv.get("hours") is not None:
             r["hours"] = nv["hours"]
         if nv.get("wear") is not None:
@@ -992,6 +1012,8 @@ def disk_smart(force=False):
             r["wear_src"] = "ata"
         if at.get("hours") is not None:
             r["hours"] = at["hours"]
+        if at.get("power_cycles") is not None:
+            r["power_cycles"] = at["power_cycles"]
         if at.get("temp") is not None:
             r["temp"] = at["temp"]
         # 这三项是 ATA 独有（NVMe 那边叫 media_err，语义相近但不共用），直接赋值

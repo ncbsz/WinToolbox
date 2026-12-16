@@ -5359,8 +5359,8 @@ try:
         _n72[5] = 12
         _n72[128:136] = (1234).to_bytes(8, "little")
         _pn72 = S._parse_nvme_smart(bytes(_n72))
-        chk(len(_pn72.get("attrs") or []) == 7,
-            "NVMe 也给出 7 条属性（统一形状，界面一套表格吃两种盘）")
+        chk(len(_pn72.get("attrs") or []) == 8,
+            "NVMe 也给出 8 条属性（统一形状，含通电次数；界面一套表格吃两种盘）")
         # ③ 历史 + 趋势
         # ⚠️ 必须显式给不同的 ts：`smart_history` 会**合并同一分钟**的记录
         #    （真实场景下连点几次「刷新」不该把历史挤满）。测试若用当前时间
@@ -6681,7 +6681,7 @@ try:
     chk(_rp2.get("ok") and "user" in _rp2 and "machine" in _rp2
         and "entries" in _rp2["user"],
         "R31 scan_path_env 返回 user / machine 两段")
-    _ents2, _bad2 = _sx._analyze_path("C:\\A;C:\\A;C:\\NoSuch_XYZ_999;;%SystemRoot%\\System32")
+    _ents2, _bad2 = _sx._analyze_path("C:\\Windows;C:\\Windows;C:\\NoSuch_XYZ_999;;%SystemRoot%\\System32")
     chk(_bad2 == [1, 2, 3], "R31 PATH 分析：重复 / 不存在 / 空项 识别准确（%s）" % _bad2)
     chk("reagentc /info" in _sx._WINRE_PS and "reagentc /enable" in _sx._WINRE_ENABLE_PS,
         "R38 WinRE 脚本：reagentc /info + /enable")
@@ -6745,6 +6745,60 @@ try:
     _pg96.deleteLater()
 except Exception as _e:
     chk(False, "96 磁盘健康断言异常：%r" % _e)
+
+# ---- 97 磁盘健康：CrystalDiskInfo 风格字段（固件 / 序列号 / 盘符 / 通电次数 / 读写量 / 阈值列）----
+print()
+print("97 磁盘健康：DiskInfo 风格字段与详情卡")
+try:
+    _src97 = io.open(os.path.join(_root, "services", "disk.py"), encoding="utf-8").read()
+    _ds97 = _src97[_src97.find("def disk_smart("):]
+    _ds97 = _ds97[:_ds97.find("\ndef ")]
+    chk("FirmwareVersion" in _ds97 and "SerialNumber" in _ds97 and "Get-Partition" in _ds97,
+        "基础枚举取固件 / 序列号 / 盘符")
+    chk('"power_cycles"' in _src97 and "raw[112:120]" in _src97,
+        "NVMe 通电次数取日志页 byte 112 并回填 power_cycles")
+    chk("_raw32(0x0D)" in _src97, "ATA 通电次数取属性 0x0D")
+    _raw97 = bytearray(512)
+    _raw97[1] = 0x36
+    _raw97[2] = 0x01
+    _raw97[5] = 3
+    _raw97[3] = 100
+    _raw97[4] = 10
+    _raw97[112:120] = (321).to_bytes(8, "little")
+    _raw97[128:136] = (1234).to_bytes(8, "little")
+    _p97 = S._parse_nvme_smart(bytes(_raw97))
+    chk(_p97 and _p97.get("power_cycles") == 321 and _p97.get("hours") == 1234,
+        "NVMe 解析：power_cycles=321 / hours=1234")
+    _t97 = io.open(os.path.join(_root, "pages", "tools.py"), encoding="utf-8").read()
+    chk('"fw", "固件"' in _t97 and '"serial", "序列号"' in _t97
+        and '"cycles", "通电次数"' in _t97 and '"read", "主机读取量"' in _t97,
+        "详情卡含 固件 / 序列号 / 通电次数 / 主机读取量 等 DiskInfo 字段")
+    chk('["ID", "属性", "当前", "最差", "阈值", "原始值", "状态"]' in _t97,
+        "SMART 表加「阈值」列（7 列）")
+
+    class _W97(QWidget):
+        dark = False
+        def busy(self, *a): pass
+        def idle(self, *a): pass
+    _pg97 = A.DiskToolsPage(_W97())
+    _pg97._got_smart_all([{
+        "dev": 0, "name": "WD TEST", "bus": "NVMe", "health": "Healthy",
+        "fw": "73117000", "serial": "SN123", "letters": "C: D:",
+        "size": 512110190592, "temp": 38.0, "hours": 1234, "power_cycles": 321,
+        "wear": 3, "health_pct": 97, "verdict": "良好", "nvme": True,
+        "data_read": 123456789012, "data_write": 23456789012,
+        "attrs": [{"id": 5, "name": "已用寿命", "value": 3, "worst": None,
+                   "raw": 3, "thresh": None, "fail": False}]}])
+    _c97 = _pg97._smart_cells
+    chk(_c97["model"].text() == "WD TEST" and _c97["fw"].text() == "73117000"
+        and _c97["letters"].text() == "C: D:" and _c97["cycles"].text() == "321 次"
+        and _c97["temp"].text() == "38°C" and _c97["pct"].text() == "97%",
+        "详情卡字段回填（型号 / 固件 / 盘符 / 通电次数 / 温度 / 健康度）")
+    chk(_pg97.pill_smart.text() == "良好" and _pg97.tb_smart.columnCount() == 7,
+        "健康 pill 显示「良好」+ SMART 表 7 列")
+    _pg97.deleteLater()
+except Exception as _e:
+    chk(False, "97 磁盘健康字段断言异常：%r" % _e)
 
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
