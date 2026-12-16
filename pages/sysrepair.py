@@ -1,14 +1,15 @@
 # -*- coding: utf-8 -*-
 """系统修复页面：Windows 更新修复 / 服务与缓存修复 / DISM→SFC 向导 / 蓝屏诊断。"""
 
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (QVBoxLayout, QHBoxLayout, QTextBrowser, QTabWidget,
-                               QWidget, QSizePolicy, QLabel)
+                               QWidget, QSizePolicy, QLabel, QTableWidgetItem)
 
 import server as S
 import theme as T
 from ui_base import Page, Tasks, confirm, info, warn
-from ui_kit import btn, card, notice, make_table, fill_table, pill, fmt_bytes
+from ui_kit import btn, card, notice, make_table, fill_table, pill, fmt_bytes, SortItem
 
 
 class SysRepairPage(Page):
@@ -42,8 +43,8 @@ class SysRepairPage(Page):
 
         f, vv = card("Windows 更新修复")
         vv.addWidget(notice(
-            "先分阶段定位（S0–S5），再看证据（setupact/setuperr、ReportingEvents、分区/版本/残留）；"
-            "只有证据指向时才改系统，改前备份、改后回读；版本不匹配（目标低于主机）会明确报告不可修复。", "info"))
+            "分阶段定位 S0–S5 + 证据（setupact/setuperr、事件、分区/版本）；"
+            "证据指向才改，改前备份、改后回读；版本不匹配会报不可修复。", "info"))
         hb = QHBoxLayout(); hb.setSpacing(8)
         self.btn_diag = btn("开始诊断", "Primary", on_click=self.diagnose)
         self.btn_esp = btn("修复 ESP 分区类型", on_click=self.fix_esp)
@@ -298,6 +299,33 @@ class SysRepairPage(Page):
             "停止 FontCache 服务 → 清空 ServiceProfiles 下字体缓存 → 重启 FontCache 服务并回读。",
             "重建字体缓存", self.do_font_fix)
 
+        # ---- R40 关键服务误禁修复 ----
+        f, vv = card("关键服务误禁修复")
+        lab = QLabel("症状：优化软件把系统 / 音频 / 网络等关键服务禁用了（断网 / 没声音 / 系统异常）")
+        lab.setObjectName("Muted")
+        vv.addWidget(lab)
+        vv.addWidget(notice(
+            "按「别碰」服务知识库反查被禁用（Start=4）的关键服务；恢复默认启动类型并尝试启动，"
+            "写后回读，可撤销；内核驱动不自动改。", "info"))
+        t = make_table(["", "服务名", "默认启动类型", "后果"])
+        t.setMinimumHeight(120)
+        t.setMaximumHeight(180)
+        t.itemChanged.connect(lambda *_: self._update_crit_btn())
+        self.tb_crit = t
+        vv.addWidget(t)
+        hc = QHBoxLayout(); hc.setSpacing(8)
+        self.btn_crit_scan = btn("扫描被禁用的关键服务", on_click=self.scan_crit)
+        self.btn_crit_fix = btn("恢复勾选的关键服务", "Primary", on_click=self.fix_crit)
+        self.btn_crit_fix.setEnabled(False)
+        hc.addWidget(self.btn_crit_scan)
+        hc.addWidget(self.btn_crit_fix)
+        hc.addStretch(1)
+        self.lb_crit = QLabel("未扫描")
+        self.lb_crit.setObjectName("Muted")
+        hc.addWidget(self.lb_crit)
+        vv.addLayout(hc)
+        v.addWidget(f)
+
         lab = QLabel("执行结果"); lab.setObjectName("Muted")
         v.addWidget(lab)
         self.fix_out = QTextBrowser()
@@ -338,6 +366,10 @@ class SysRepairPage(Page):
                                             s.get("name") or "", s.get("note") or ""))
             if r.get("note"):
                 lines.append("结论：%s" % r.get("note"))
+            if r.get("undo_id"):
+                lines.append("已记入撤销中心：可在「撤销中心」页面还原修复前的服务启动类型")
+            elif title in ("打印队列修复", "音频服务修复", "系统时间校准"):
+                lines.append("未改动服务启动类型，无需撤销记录")
             if r.get("status"):
                 lines.append("")
                 lines.append("时间服务状态（节选）：")
@@ -381,6 +413,100 @@ class SysRepairPage(Page):
                       "过程中新打开的窗口文字可能短暂使用替代字体。确认？",
                       S.font_cache_fix)
 
+    # ---------- R40 关键服务误禁修复 ----------
+    def scan_crit(self):
+        """只读扫描「别碰」级且被禁用（Start=4）的服务，可恢复项填进表格。"""
+        r = S.critical_services_scan() or {}
+        items = r.get("items") or []
+        extra = r.get("extra") or []
+        t = self.tb_crit
+        t.blockSignals(True)
+        t.setRowCount(len(items))
+        for i, x in enumerate(items):
+            cb = QTableWidgetItem()
+            cb.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
+            cb.setCheckState(Qt.Checked)
+            cb.setData(Qt.UserRole, x.get("name") or "")
+            t.setItem(i, 0, cb)
+            dflt = "自动（Auto）" if x.get("default") == "Automatic" else "手动（Manual）"
+            for col, val in ((1, x.get("name") or ""), (2, dflt),
+                             (3, x.get("consequence") or "")):
+                it = SortItem(str(val))
+                it.setFlags(it.flags() & ~Qt.ItemIsEditable)
+                it.setToolTip(str(val))
+                t.setItem(i, col, it)
+        t.blockSignals(False)
+        t.setColumnWidth(0, 34)
+        t.setColumnWidth(1, 160)
+        t.setColumnWidth(2, 110)
+        t.setColumnWidth(3, 360)
+        self._crit_extra = extra
+        if not items and not extra:
+            self.lb_crit.setText("没有发现被禁用的关键服务")
+        elif not items:
+            self.lb_crit.setText("发现 %d 个内核驱动/未知默认项被禁用，需手动处理" % len(extra))
+        else:
+            self.lb_crit.setText("发现 %d 个可恢复%s" % (
+                len(items), ("（另有 %d 个需手动）" % len(extra)) if extra else ""))
+        self._update_crit_btn()
+
+    def _crit_checked(self):
+        out = []
+        t = self.tb_crit
+        for i in range(t.rowCount()):
+            it = t.item(i, 0)
+            if it is not None and it.checkState() == Qt.Checked:
+                nm = str(it.data(Qt.UserRole) or "")
+                if nm:
+                    out.append(nm)
+        return out
+
+    def _update_crit_btn(self):
+        n = len(self._crit_checked())
+        self.btn_crit_fix.setEnabled(n > 0)
+        self.btn_crit_fix.setText(("恢复勾选的关键服务（%d）" % n) if n
+                                  else "恢复勾选的关键服务")
+
+    def fix_crit(self):
+        if not self.win.admin_mode:
+            return self.win._warn_readonly()
+        names = self._crit_checked()
+        if not names:
+            return info(self, "先点「扫描被禁用的关键服务」并勾选要恢复的服务。")
+        lines = ["将把以下关键服务恢复为 Windows 默认启动类型并尝试启动：", ""]
+        for i in range(self.tb_crit.rowCount()):
+            it = self.tb_crit.item(i, 0)
+            if it is not None and it.checkState() == Qt.Checked:
+                nm = str(it.data(Qt.UserRole) or "")
+                dtxt = self.tb_crit.item(i, 2).text() if self.tb_crit.item(i, 2) else ""
+                lines.append("· %s → %s" % (nm, dtxt))
+        lines += ["", "写前会记录原状态（撤销中心可以还原为禁用），写后回读启动类型。确认？"]
+        if not confirm(self, "恢复关键服务启动类型", "\n".join(lines), danger=True):
+            return
+        self.win.busy("正在恢复关键服务启动类型…")
+        self.fix_out.setPlainText("【关键服务误禁修复】开始执行…")
+
+        def done(r):
+            self.win.idle()
+            r = r or {}
+            out = ["【关键服务误禁修复】%s" % ("完成" if r.get("ok") else "未完全成功")]
+            for s in (r.get("steps") or []):
+                out.append("%s %s：%s" % ("✓" if s.get("ok") else "✗",
+                                         s.get("name") or "", s.get("note") or ""))
+            if r.get("note"):
+                out.append("结论：%s" % r.get("note"))
+            if r.get("undo_id"):
+                out.append("已记入撤销中心：可在「撤销中心」页面还原为禁用状态")
+            self.fix_out.setPlainText("\n".join(out))
+            if r.get("ok"):
+                info(self, "关键服务已恢复", r.get("note") or "")
+            else:
+                warn(self, "关键服务恢复未完全成功", r.get("note") or "")
+            self.scan_crit()
+
+        Tasks.run(self, lambda: S.critical_services_fix(names), done,
+                  on_fail=lambda m: (self.win.idle(), warn(self, "关键服务恢复失败", m))[1])
+
     # ==================================================================
     # 页签 3：系统文件修复（R37 DISM→SFC 联合向导）
     # ==================================================================
@@ -392,10 +518,8 @@ class SysRepairPage(Page):
 
         f, vv = card("DISM → SFC 联合修复向导")
         vv.addWidget(notice(
-            "一键按顺序执行：① DISM /Online /Cleanup-Image /RestoreHealth 修复组件存储（需联网，"
-            "可能几十分钟）→ ② sfc /scannow 扫描修复系统文件。执行完自动用中文解读退出码与结果。<br>"
-            "长任务，请保持通电与联网，不要关闭本窗口；与「系统组件」页的单步 SFC / DISM 等价，只是串成一条线。",
-            "info"))
+            "顺序执行：① DISM /RestoreHealth（需联网，可能几十分钟）→ ② sfc /scannow；"
+            "自动中文解读结果。长任务请保持通电。", "info"))
         hb = QHBoxLayout(); hb.setSpacing(8)
         self.btn_fix_dism_sfc = btn("开始联合修复（DISM → SFC）", "Primary",
                                     on_click=self.do_dism_sfc)
@@ -463,8 +587,8 @@ class SysRepairPage(Page):
 
         f, vv = card("蓝屏与意外重启诊断（只读）")
         vv.addWidget(notice(
-            "读取 C:\\Windows\\Minidump 与 MEMORY.DMP、系统事件日志（Kernel-Power 41 / BugCheck 1001 / "
-            "意外关机 6008），给出中文结论与排查方向；只读，不改任何系统设置。", "info"))
+            "读取 Minidump/MEMORY.DMP 与事件日志（41/1001/6008），给中文结论；只读不改系统。",
+            "info"))
         hb = QHBoxLayout(); hb.setSpacing(8)
         self.btn_crash_diag = btn("开始诊断", "Primary", on_click=self.diag_crash)
         hb.addWidget(self.btn_crash_diag)

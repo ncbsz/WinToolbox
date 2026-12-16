@@ -51,10 +51,15 @@ class ContextMenuPage(Page):
         self.pill = pill("未扫描", self.win)
         r1.addWidget(self.pill)
         r1.addWidget(btn("刷新", on_click=self.reload))
-        r1.addWidget(btn("全部备份", on_click=self.backup_all))
-        r1.addWidget(btn("备份记录", on_click=self.show_backups))
-        r1.addWidget(btn("自定义添加…", on_click=self.custom_add))
         root.addLayout(r1)
+        # 备份 / 自定义添加放第二排：800 宽下挤在第一排会横向溢出
+        r1b = QHBoxLayout()
+        r1b.setSpacing(8)
+        r1b.addStretch(1)
+        r1b.addWidget(btn("全部备份", on_click=self.backup_all))
+        r1b.addWidget(btn("备份记录", on_click=self.show_backups))
+        r1b.addWidget(btn("自定义添加…", on_click=self.custom_add))
+        root.addLayout(r1b)
 
         self.tb = make_table(["", "名称", "作用域", "类型", "状态", "详情"], multi=True)
         self.tb.itemChanged.connect(self._sync_sel)

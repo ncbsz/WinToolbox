@@ -954,8 +954,7 @@ class MainWindow(FramelessWindow):
                               else "%d. %s" % (i + 1, name))
             act.setCheckable(True)
             act.setChecked(bool(p.get("active")))
-            act.triggered.connect(lambda _c=False, g=guid:
-                                  self._switch_power_plan(g))
+            act.triggered.connect(lambda _c=False, g=guid: self._switch_power_plan(g))
         m.addSeparator()
         m.addAction("打开电源管理页", self._open_power_page)
 
@@ -1037,6 +1036,13 @@ class MainWindow(FramelessWindow):
             return
         if getattr(self, "_closing", False):
             return
+        # 离屏/无界面环境（自动化审计等）不弹模态框，避免无人值守时卡住
+        try:
+            _qa = QApplication.instance()
+            if _qa is not None and _qa.platformName() == "offscreen":
+                return
+        except Exception:
+            pass
         self._admin_prompted = True
         yes = False
         skip = False

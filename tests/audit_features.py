@@ -6612,6 +6612,59 @@ try:
 except Exception as _e:
     chk(False, "系统修复扩展断言异常：%r" % _e)
 
+print()
+print("=" * 62)
+print("94 系统修复 R29 修复撤销 + R40 关键服务误禁修复")
+print("=" * 62)
+try:
+    chk(hasattr(S, "critical_services_scan") and hasattr(S, "critical_services_fix"),
+        "server 导出 critical_services_scan / critical_services_fix")
+    import services.sysfix as _sf2
+    from services.service_levels import LEVELS as _LV, LEVEL_CRIT as _LC
+    chk(bool(_sf2.CRIT_DEFAULT_START)
+        and all(_LV.get(n, ("", ""))[0] == _LC for n in _sf2.CRIT_DEFAULT_START)
+        and all(v in ("Automatic", "Manual") for v in _sf2.CRIT_DEFAULT_START.values()),
+        "R40 默认启动类型表只覆盖「别碰」级服务且值仅 Automatic/Manual")
+    chk(all(("$o.prior=" in s) for s in (_sf2._PRINT_PS, _sf2._AUDIO_PS, _sf2._TIME_PS)),
+        "R29 三段脚本都记录修复前启动类型（$o.prior）")
+    import tempfile as _tf2, shutil as _sh2
+    import services.history as _H2
+    _tb2 = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        ".workbuddy", "tmp")
+    os.makedirs(_tb2, exist_ok=True)
+    _tmp2 = _tf2.mkdtemp(prefix="wtb_r29_audit_", dir=_tb2)
+    _oh = _H2.HISTORY
+    try:
+        _H2.HISTORY = os.path.join(_tmp2, "history.json")
+        _bid = _sf2._record_start_undo("打印队列修复", {"Spooler": "Auto"},
+                                       {"Spooler": "manual"})
+        _rec = json.load(open(_H2.HISTORY, encoding="utf-8"))
+        _u = _rec[0]["items"][0]["undo"] if _rec else {}
+        _cok, _ = _H2._check_undo(_u)
+        chk(bool(_bid) and _rec[0]["kind"] == "sysfix"
+            and _u.get("type") == "service_start" and _u.get("start") == 2 and _cok,
+            "R29 启动类型变更 → 写 sysfix 批次 + service_start 撤销项（Start=2 还原 Auto）")
+        chk(_sf2._record_start_undo("打印队列修复", {"Spooler": "Manual"},
+                                    {"Spooler": "manual"}) == "",
+            "R29 未改启动类型 → 不写空批次")
+    finally:
+        _H2.HISTORY = _oh
+        _sh2.rmtree(_tmp2, ignore_errors=True)
+    _sc2 = _sf2.scan_critical_disabled()
+    chk(isinstance(_sc2, dict) and _sc2.get("ok") and "items" in _sc2 and "extra" in _sc2,
+        "R40 scan_critical_disabled 返回 {ok, items, extra}")
+    _sr4 = win.pages.get("sysrepair")
+    chk(all(hasattr(_sr4, n) for n in ("tb_crit", "btn_crit_scan", "btn_crit_fix",
+                                       "scan_crit", "fix_crit")),
+        "系统修复页有 R40 卡片（tb_crit / 扫描 / 恢复）")
+    _sr4.scan_crit()
+    chk(_sr4.btn_crit_fix.isEnabled() == (_sr4.tb_crit.rowCount() > 0),
+        "R40 恢复按钮可用性与扫描结果一致")
+    import pages.undocenter as _uc
+    chk(_uc.KIND_CN.get("sysfix") == "系统修复", "撤销中心 KIND_CN 含 sysfix → 系统修复")
+except Exception as _e:
+    chk(False, "R29/R40 断言异常：%r" % _e)
+
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
     for f in FAIL:

@@ -773,8 +773,10 @@ def _diskpart_set_esp(disk_i, part_i, out_txt):
         with open(out_txt, "w", encoding="ascii", newline="") as f:
             f.write("select disk %d\r\nselect partition %d\r\nset id=%s\r\nexit\r\n"
                     % (disk_i, part_i, ESP_GPT))
-        rc, _txt = run(["diskpart", "/s", out_txt], timeout=60)
-        return rc == 0
+        rc, txt = run(["diskpart", "/s", out_txt], timeout=60)
+        # 退出码不作唯一判据：调用方 esp_fix 还会回读 GptType 复核
+        low = (txt or "").lower()
+        return rc == 0 and "error" not in low and "错误" not in (txt or "")
     except Exception:
         return False
 

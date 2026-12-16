@@ -694,6 +694,8 @@ from services.sysfix import (
     fix_font_cache as font_cache_fix,
     fix_dism_sfc_wizard as dism_sfc_wizard,
     diag_crash_reboot as crash_reboot_diag,
+    scan_critical_disabled as critical_services_scan,
+    fix_critical_services as critical_services_fix,
 )
 
 

@@ -39,6 +39,7 @@ KIND_CN = {
     "power": "电源",
     "switch": "性能开关",
     "network": "网络",
+    "sysfix": "系统修复",
     "misc": "其它",
 }
 

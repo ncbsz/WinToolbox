@@ -101,6 +101,10 @@ class NetworkPage(Page):
         for _k, _nm, _ip in S.QUALITY_TARGETS:
             if _ip:
                 self.lt_target.addItem("%s（%s）" % (_nm, _ip), _ip)
+        # 目标名带括号 IP 很长，默认按最宽项撑到 560px → 窄窗口横向溢出；
+        # 限成最小内容长度后下拉仍显示完整列表。
+        self.lt_target.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.lt_target.setMinimumContentsLength(10)
         hb_lt.addWidget(self.lt_target)
         hb_lt.addWidget(QLabel("时长"))
         self.lt_dur = QComboBox()
@@ -341,6 +345,13 @@ class NetworkPage(Page):
         if not cbs or grid is None:
             return
         w = self.width()
+        # 页面被 scroll 区域按最小宽撑大时 self.width() 会虚高（1031）→ 看视口宽
+        try:
+            _pv = self.parentWidget()
+            if _pv is not None and _pv.width() > 0:
+                w = min(w, _pv.width())
+        except Exception:
+            pass
         if w <= 0:
             return
         _sc = getattr(self.win, "scale", 1.0) or 1.0
