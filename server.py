@@ -12572,6 +12572,151 @@ def nv_verify(vendor="nvidia"):
 
 
 
+# ---------------- 工具箱自身缓存清理（设置页） ----------------
+def _cache_targets():
+    """工具箱自己的缓存白名单（只列可再生的缓存；不含 config/backup/state 其它文件）。"""
+    return [
+        {"id": "log", "name": "运行日志", "kind": "dir", "path": LOG_DIR,
+         "note": "操作 / 运行 / 启动 / 更新日志与 crash.log"},
+        {"id": "diag", "name": "诊断包", "kind": "dir",
+         "path": os.path.join(DATA_ROOT, "diag"), "note": "导出诊断包生成的 zip"},
+        {"id": "reports", "name": "导出报告", "kind": "dir",
+         "path": os.path.join(DATA_ROOT, "reports"), "note": "导出的 HTML / Markdown 报告"},
+        {"id": "net_quality", "name": "网络质量历史", "kind": "file",
+         "path": os.path.join(DATA_ROOT, "net_quality.json"), "note": "链路质量采样历史"},
+        {"id": "battery_history", "name": "电池历史", "kind": "file",
+         "path": os.path.join(DATA_ROOT, "battery_history.json"), "note": "电池采样历史"},
+        {"id": "smart_history", "name": "磁盘健康历史", "kind": "file",
+         "path": os.path.join(DATA_ROOT, "smart_history.json"), "note": "SMART 采样历史"},
+        {"id": "disk_health", "name": "磁盘健康度曲线", "kind": "file", "path": DISK_HIST,
+         "note": "state\\disk_health.json 采样点"},
+    ]
+
+
+def _path_size(p):
+    """返回 (bytes, files)；不存在 → (0, 0)。"""
+    if os.path.isfile(p):
+        try:
+            return os.path.getsize(p), 1
+        except OSError:
+            return 0, 0
+    if not os.path.isdir(p):
+        return 0, 0
+    total = n = 0
+    for root, _dirs, files in os.walk(p):
+        for f in files:
+            try:
+                total += os.path.getsize(os.path.join(root, f))
+                n += 1
+            except OSError:
+                pass
+    return total, n
+
+
+def cache_scan():
+    """扫描工具箱自身缓存 → {ok, items:[{id,name,kind,path,note,exists,size,files}], total, root}。"""
+    items, total = [], 0
+    for t in _cache_targets():
+        p = t["path"]
+        exists = os.path.isdir(p) if t["kind"] == "dir" else os.path.isfile(p)
+        size, files = _path_size(p) if exists else (0, 0)
+        d = dict(t)
+        d.update(exists=exists, size=size, files=files)
+        if exists:
+            total += size
+        items.append(d)
+    return {"ok": True, "items": items, "total": total, "root": DATA_ROOT}
+
+
+def _rm_cache_path(p):
+    """递归删除缓存目录/文件；返回 (freed_bytes, failed:[str])。只读文件先清属性。"""
+    freed, failed = 0, []
+    if os.path.isfile(p) or os.path.islink(p):
+        try:
+            sz = os.path.getsize(p)
+        except OSError:
+            sz = 0
+        try:
+            os.chmod(p, 0o666)
+        except OSError:
+            pass
+        try:
+            os.remove(p)
+            freed += sz
+        except OSError as e:
+            failed.append("%s（%s）" % (p, e))
+        return freed, failed
+    for root, dirs, files in os.walk(p, topdown=False):
+        for f in files:
+            fp = os.path.join(root, f)
+            try:
+                sz = os.path.getsize(fp)
+            except OSError:
+                sz = 0
+            try:
+                os.chmod(fp, 0o666)
+            except OSError:
+                pass
+            try:
+                os.remove(fp)
+                freed += sz
+            except OSError as e:
+                failed.append("%s（%s）" % (fp, e))
+        for d in dirs:
+            try:
+                os.rmdir(os.path.join(root, d))
+            except OSError:
+                pass
+    try:
+        os.rmdir(p)
+    except OSError:
+        pass
+    return freed, failed
+
+
+def cache_clean(ids=None):
+    """清除工具箱自身缓存（整目录 / 整文件删除）。只允许白名单且位于 DATA_ROOT 内。
+
+    返回 {ok, removed:[id...], failed:[...], freed}。
+    """
+    targets = _cache_targets()
+    known = {t["id"] for t in targets}
+    want = [i for i in (ids or []) if i in known] if ids else [t["id"] for t in targets]
+    root_abs = os.path.abspath(DATA_ROOT)
+    removed, failed, freed = [], [], 0
+    for t in targets:
+        if t["id"] not in want:
+            continue
+        p = os.path.abspath(t["path"])
+        try:
+            inside = os.path.commonpath([root_abs, p]) == root_abs
+        except ValueError:
+            inside = False
+        if not inside:
+            failed.append("%s：路径不在数据目录内，已拒绝" % t["name"])
+            continue
+        if t["kind"] == "dir":
+            if not os.path.isdir(p):
+                continue
+        elif not os.path.isfile(p):
+            continue
+        _size, _files = _path_size(p)
+        fr, fails = _rm_cache_path(p)
+        freed += fr
+        if os.path.exists(p):
+            if fails:
+                failed.append("%s：%s" % (t["name"], "；".join(fails[:3])))
+            else:
+                failed.append("%s：仍存在（可能被占用）" % t["name"])
+        else:
+            removed.append(t["id"])
+    try:
+        invalidate_software_cache()
+    except Exception:
+        pass
+    return {"ok": not failed, "removed": removed, "failed": failed, "freed": freed}
+
+
 # ---------------- 诊断包导出（R11） ----------------
 def export_diag_pack(out_path=None):
     """打包诊断信息为 zip：manifest + 全部日志（三分类 + crash）+ 配置摘要。

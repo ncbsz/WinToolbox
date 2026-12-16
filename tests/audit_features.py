@@ -6499,6 +6499,71 @@ try:
 except Exception as _e:
     chk(False, "系统修复增强断言异常：%r" % _e)
 
+print()
+print("=" * 62)
+print("92 设置页 · 缓存清理（工具箱自身缓存整目录删除）")
+print("=" * 62)
+try:
+    chk(hasattr(S, "cache_scan") and hasattr(S, "cache_clean"),
+        "server 提供 cache_scan / cache_clean")
+    _sc = S.cache_scan()
+    _ids = [it.get("id") for it in (_sc.get("items") or [])]
+    chk(_sc.get("ok") and _ids == ["log", "diag", "reports", "net_quality",
+                                   "battery_history", "smart_history", "disk_health"]
+        and all(("size" in it and "files" in it and "exists" in it) for it in _sc["items"]),
+        "cache_scan：7 类白名单缓存（日志/诊断包/报告/4 份历史采样）+ size/files/exists")
+    _sp = win.pages.get("settings")
+    chk(_sp is not None and hasattr(_sp, "tb_cache") and hasattr(_sp, "paint_cache")
+        and hasattr(_sp, "clean_cache") and getattr(_sp, "btn_cache_clean", None) is not None,
+        "设置页有 缓存清理 卡片（tb_cache / paint_cache / clean_cache / 按钮）")
+    _sp.paint_cache()
+    chk(_sp.btn_cache_clean.isEnabled() == (_sp.tb_cache.rowCount() > 0),
+        "缓存清理按钮可用性与清单一致（无缓存时禁用）")
+    import tempfile as _tf, shutil as _sh
+    _tb = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                       ".workbuddy", "tmp")
+    os.makedirs(_tb, exist_ok=True)
+    _tmp = _tf.mkdtemp(prefix="wtb_cache_audit_", dir=_tb)
+    _keep = {"DATA_ROOT": S.DATA_ROOT, "LOG_DIR": S.LOG_DIR, "DISK_HIST": S.DISK_HIST,
+             "_cache_targets": S._cache_targets}
+    try:
+        _d = os.path.join(_tmp, "data")
+        os.makedirs(os.path.join(_d, "log", "sub"))
+        os.makedirs(os.path.join(_d, "config"))
+        os.makedirs(os.path.join(_d, "backup"))
+        with open(os.path.join(_d, "log", "a.log"), "wb") as f:
+            f.write(b"x" * 32)
+        with open(os.path.join(_d, "log", "sub", "b.log"), "wb") as f:
+            f.write(b"y" * 16)
+        with open(os.path.join(_d, "config", "settings.json"), "wb") as f:
+            f.write(b"{}")
+        with open(os.path.join(_d, "backup", "keep.reg"), "wb") as f:
+            f.write(b"k")
+        S.DATA_ROOT = _d
+        S.LOG_DIR = os.path.join(_d, "log")
+        S.DISK_HIST = os.path.join(_d, "state", "disk_health.json")
+        _cr = S.cache_clean()
+        chk(_cr.get("ok") and _cr.get("removed") == ["log"] and _cr.get("freed") == 48
+            and not os.path.exists(os.path.join(_d, "log"))
+            and os.path.isfile(os.path.join(_d, "config", "settings.json"))
+            and os.path.isfile(os.path.join(_d, "backup", "keep.reg")),
+            "cache_clean：整目录删除 log 并统计释放字节；config/backup 不动")
+        _out = os.path.join(_tmp, "outside.txt")
+        with open(_out, "wb") as f:
+            f.write(b"z")
+        S._cache_targets = lambda: [{"id": "evil", "name": "越界", "kind": "file",
+                                     "path": _out, "note": ""}]
+        _cg = S.cache_clean()
+        chk((not _cg.get("ok")) and "已拒绝" in " ".join(_cg.get("failed") or [])
+            and os.path.isfile(_out),
+            "cache_clean：白名单外路径拒绝删除（安全门）")
+    finally:
+        for _k, _v in _keep.items():
+            setattr(S, _k, _v)
+        _sh.rmtree(_tmp, ignore_errors=True)
+except Exception as _e:
+    chk(False, "缓存清理断言异常：%r" % _e)
+
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
     for f in FAIL:

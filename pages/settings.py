@@ -114,6 +114,30 @@ class SettingsPage(Page):
         v_bak.addLayout(hbk2)
         root.addWidget(f_bak)
 
+        # ---- 缓存清理（工具箱自身缓存：整目录删除，不动配置/备份/撤销记录） ----
+        f_ca, v_ca = card("缓存清理")
+        f_ca.setToolTip(
+            "只清理工具箱自己的缓存：运行日志 / 诊断包 / 导出报告 / 历史采样。\n"
+            "直接删文件夹；不动 config 配置、backup 备份、state 撤销记录与系统快照。")
+        v_ca.addWidget(notice(
+            "清除工具箱自己的缓存文件夹（日志、诊断包、导出报告、历史采样）；<br>"
+            "不动配置、备份、撤销记录与系统快照，清完自动刷新。", "info"))
+        self.tb_cache = make_table(["缓存项", "大小", "文件数", "路径"])
+        self.tb_cache.setMinimumHeight(150)
+        self.tb_cache.setMaximumHeight(210)
+        v_ca.addWidget(self.tb_cache)
+        h_ca = QHBoxLayout()
+        self.btn_cache_clean = btn("清除缓存（删文件夹）", "Danger", on_click=self.clean_cache)
+        self.btn_cache_refresh = btn("刷新", on_click=self.paint_cache)
+        self.lb_cache = QLabel("")
+        self.lb_cache.setObjectName("Muted")
+        h_ca.addWidget(self.btn_cache_clean)
+        h_ca.addWidget(self.btn_cache_refresh)
+        h_ca.addStretch(1)
+        h_ca.addWidget(self.lb_cache)
+        v_ca.addLayout(h_ca)
+        root.addWidget(f_ca)
+
         # ---- 外观：主题色（Win11 风格：常用色块 + 调色盘） ----
         f_ac, av = card("外观")
         f_ac.setToolTip(
@@ -423,6 +447,61 @@ class SettingsPage(Page):
         # 设置页看到的是空表，会以为「读不到上一版备份」。
         if hasattr(self, "tb_bk"):
             self.load_backups()
+        if hasattr(self, "tb_cache"):
+            self.paint_cache()
+
+    def paint_cache(self, *_a):
+        """刷新缓存清单（只列存在的缓存项；整目录/整文件可删）。"""
+        r = S.cache_scan() or {}
+        items = [it for it in (r.get("items") or []) if it.get("exists")]
+        rows = [[it.get("name") or "", fmt_bytes(it.get("size") or 0),
+                 str(it.get("files") or 0), it.get("path") or ""] for it in items]
+        fill_table(self.tb_cache, rows)
+        self.tb_cache.setColumnWidth(0, 130)
+        self.tb_cache.setColumnWidth(1, 86)
+        self.tb_cache.setColumnWidth(2, 64)
+        self.tb_cache.setColumnWidth(3, 380)
+        self._cache_items = items
+        total = r.get("total") or 0
+        self.lb_cache.setText(("共 %d 项 · %s" % (len(items), fmt_bytes(total)))
+                              if items else "没有可清理的缓存")
+        self.btn_cache_clean.setEnabled(bool(items))
+
+    def clean_cache(self):
+        """清除工具箱自身缓存：先列出将删的目录/文件 → 二次确认 → 整目录删除 → 刷新。"""
+        r = S.cache_scan() or {}
+        items = [it for it in (r.get("items") or []) if it.get("exists")]
+        if not items:
+            return info(self, "没有可清理的缓存。")
+        lines = ["将直接删除以下缓存（文件夹整目录删除，删除后不可恢复）：", ""]
+        for it in items:
+            lines.append("· %s — %s（%d 个文件）"
+                         % (it.get("name"), fmt_bytes(it.get("size") or 0),
+                            it.get("files") or 0))
+            lines.append("  %s" % (it.get("path") or ""))
+        lines.append("")
+        lines.append("合计：%d 项 · %s" % (len(items), fmt_bytes(r.get("total") or 0)))
+        lines.append("不影响：配置（config）、备份（backup）、撤销记录与系统快照（state 其它文件）。")
+        if not confirm(self, "清除缓存", "\n".join(lines), danger=True):
+            return
+        self.win.busy("正在清除缓存…")
+
+        def done(res):
+            self.win.idle()
+            res = res or {}
+            self.paint_cache()
+            extra = ("\n部分未能删除：\n" + "\n".join(res.get("failed") or [])) \
+                if res.get("failed") else ""
+            if res.get("ok"):
+                info(self, "缓存已清除", "已删除 %d 项，释放 %s。%s"
+                     % (len(res.get("removed") or []), fmt_bytes(res.get("freed") or 0), extra))
+            else:
+                warn(self, "缓存未完全清除", "已删 %d 项，释放 %s。%s"
+                     % (len(res.get("removed") or []), fmt_bytes(res.get("freed") or 0), extra))
+
+        Tasks.run(self, S.cache_clean, done,
+                  on_fail=lambda m: (self.win.idle(), self.paint_cache(),
+                                     warn(self, "清除缓存失败", m))[2])
 
     def load_backups(self):
         def done(r):
