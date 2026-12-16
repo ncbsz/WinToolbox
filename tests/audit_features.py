@@ -6709,6 +6709,43 @@ try:
 except Exception as _e:
     chk(False, "系统修复扩展 95 断言异常：%r" % _e)
 
+# ---- 96 磁盘健康：盘清单与慢速计数器拆分（USB 桥接盘卡超时不再拖空整页） ----
+print()
+print("96 磁盘健康：基础枚举与计数器分句 + 错误可见")
+try:
+    _dsrc96 = io.open(os.path.join(_root, "services", "disk.py"),
+                      encoding="utf-8").read()
+    _dsm96 = _dsrc96[_dsrc96.find("def disk_smart("):]
+    _dsm96 = _dsm96[:_dsm96.find("\ndef ")]
+    chk("def disk_smart_last_error(" in _dsrc96, "disk_smart_last_error 存在")
+    chk("Get-StorageReliabilityCounter" in _dsm96
+        and _dsm96.count("ps(") >= 2,
+        "disk_smart 拆成两句 PowerShell（基础枚举 + 计数器）")
+    chk('_DISK_SMART["err"]' in _dsm96, "disk_smart 记录失败原因到 _DISK_SMART['err']")
+    chk(callable(getattr(S, "disk_smart_last_error", None)),
+        "server 导出 disk_smart_last_error")
+    _tsrc96 = io.open(os.path.join(_root, "pages", "tools.py"),
+                      encoding="utf-8").read()
+    chk("_on_tools_tab" in _tsrc96 and "disk_smart_last_error" in _tsrc96,
+        "磁盘健康页：切到页签自动加载 + 空结果显示错误原因")
+    # 行为：基础超时 → 空 + err；计数器超时 → 盘仍在
+    class _W96(QWidget):
+        dark = False
+        def busy(self, *a): pass
+        def idle(self, *a): pass
+    _pg96 = A.DiskToolsPage(_W96())
+    _pg96._smart_err = "PowerShell 超时或执行失败（rc=-1）"
+    _pg96._got_smart_all([])
+    chk("读取失败" in _pg96.lb_smart.text(), "空结果时显示「读取失败：原因」")
+    _pg96._smart_err = ""
+    _pg96._got_smart_all([{"dev": 0, "name": "T", "bus": "NVMe", "health": "Healthy",
+                           "attrs": [{"id": 5, "name": "x", "value": 1, "raw": 1}]}])
+    chk(_pg96.cb_smart.count() == 1 and _pg96.tb_smart.rowCount() == 1,
+        "正常数据仍渲染（下拉 1 / 表 1 行）")
+    _pg96.deleteLater()
+except Exception as _e:
+    chk(False, "96 磁盘健康断言异常：%r" % _e)
+
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
     for f in FAIL:

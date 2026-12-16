@@ -70,6 +70,7 @@ class DiskToolsPage(Page):
         # 设为 Ignored 后它跟着页面宽度走，内部表格自己出横向滚动条。
         self.tabs.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.tabs.setMinimumWidth(0)
+        self.tabs.currentChanged.connect(self._on_tools_tab)
         root.addWidget(self.tabs, 1)
         self.tabs.addTab(self._build_empty(), "空文件夹清理")
         self.tabs.addTab(self._build_dup(), "重复文件查找")
@@ -104,10 +105,10 @@ class DiskToolsPage(Page):
         bar.addWidget(self.lb_smart)
         v.addLayout(bar)
         v.addWidget(notice(
-            "需管理员权限；读不到时显示「—」，不代表盘有问题。"
-            "重点看 05 / C5 / C6 是否从 0 变非 0。", "info"))
+            "温度 / 通电时长 / 寿命 / 读写错误需管理员权限；读不到时显示「—」，"
+            "不代表盘有问题。重点看 05 / C5 / C6 是否从 0 变非 0。", "info"))
         self.tb_smart = make_table(["ID", "属性", "当前", "最差", "原始值", "状态"])
-        self.tb_smart.set_empty_text("点上面「刷新」读取 SMART（约 1~2 秒，需管理员）")
+        self.tb_smart.set_empty_text("切到本页会自动读取；也可点上面「刷新」")
         self.tb_smart.setColumnWidth(0, 58)
         self.tb_smart.setColumnWidth(1, 190)
         self.tb_smart.setColumnWidth(2, 68)
@@ -121,6 +122,19 @@ class DiskToolsPage(Page):
         v.addWidget(self.lb_trend)
         return w
 
+    def _on_tools_tab(self, idx):
+        """切到「磁盘健康」时若还没有数据 → 自动读一次（不必先手动点刷新）。"""
+        try:
+            if self.tabs.tabText(idx) != "磁盘健康":
+                return
+            if getattr(self, "_smart_rows", None) or getattr(self, "_smart_busy", False):
+                return
+            if not self.isVisible():
+                return
+            self.smart_refresh()
+        except Exception:
+            pass                             # 刻意静默：自动触发失败不影响切页
+
     def smart_refresh(self):
         """读 SMART（force=True 绕过 60s 缓存），并往历史里记一条。
 
@@ -128,18 +142,29 @@ class DiskToolsPage(Page):
         测试/预览也会调它，放里面会把造出来的假数据写进用户的历史文件
         （趋势就永久被污染了）。只有真实刷新才该记。
         """
+        if getattr(self, "_smart_busy", False):
+            return
+        self._smart_busy = True
         self.win.busy("正在读取 SMART…")
 
         def _done(r):
+            self._smart_busy = False
             self.win.idle()
+            # 空结果时保留原因（PowerShell 超时 / 无返回），别只给一张空表
+            self._smart_err = "" if r else S.disk_smart_last_error()
             try:
                 S.smart_history(append=r or [])
             except Exception:
                 pass                         # 刻意静默：记历史失败不该挡住详情
             self._got_smart_all(r)
 
-        Tasks.run(self, lambda: S.disk_smart(force=True), _done,
-                  on_fail=lambda m: (self.win.idle(), warn(self, m))[1])
+        def _fail(m):
+            self._smart_busy = False
+            self._smart_err = m or "读取失败"
+            self.win.idle()
+            warn(self, m)
+
+        Tasks.run(self, lambda: S.disk_smart(force=True), _done, on_fail=_fail)
 
     def _got_smart_all(self, rows):
         rows = rows or []
@@ -166,7 +191,13 @@ class DiskToolsPage(Page):
         t.setSortingEnabled(False)
         t.setRowCount(0)
         if row is None:
-            self.lb_smart.setText("还没有数据 —— 点「刷新」")
+            err = getattr(self, "_smart_err", "")
+            if err:
+                self.lb_smart.setText("读取失败：%s" % err)
+                t.set_empty_text("磁盘信息读取失败：%s\n点上面「刷新」重试" % err)
+            else:
+                self.lb_smart.setText("还没有数据 —— 点「刷新」")
+                t.set_empty_text("切到本页会自动读取；也可点上面「刷新」")
             self.lb_trend.setText("")
             return
         attrs = row.get("attrs") or []

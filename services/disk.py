@@ -34,6 +34,7 @@ from services._win import (
     DATA,
     DISK_HIST,
     _CHILD_SEM,
+    log_write,
     run,
     _PS_PREFIX,
     ps,
@@ -627,7 +628,7 @@ def _ata_smart_via_scsi(h):
     return _parse_ata_smart(data.raw[:512])
 
 
-_DISK_SMART = {"v": None, "t": 0.0}
+_DISK_SMART = {"v": None, "t": 0.0, "err": ""}
 
 
 def _disk_health_verdict(r):
@@ -788,20 +789,76 @@ def _strip_bus_prefix(name):
     return name
 
 
+def disk_smart_last_error():
+    """最近一次 disk_smart 的错误说明（空串 = 没出错）。页面读它给出可读原因。"""
+    return _DISK_SMART.get("err") or ""
+
+
 def disk_smart(force=False):
     """物理磁盘健康 + SMART 计数器（Get-PhysicalDisk + Get-StorageReliabilityCounter）。
 
     返回 [{dev, name, media, bus, health, op, size, temp, hours, wear, read_err, write_err}]
     · health/media/bus 任何权限可读；
     · temp/hours/wear 需要管理员，非管理员返回 None（三态，绝不假装 0）；
-    · 会话内缓存 60s：PowerShell 往返 1~2s，不必每拍都跑。
+    · 会话内缓存 60s：PowerShell 往返 1~2s，不必每拍都跑；
+    · 分两句 PowerShell：先快速列盘，再读慢速计数器。USB 桥接盘（如 Realtek
+      RTL9210）可能让 Get-StorageReliabilityCounter 卡到超时 —— 若合在一句里，
+      整句超时后连磁盘列表都拿不到（界面全空），所以必须分开、各自超时。
     """
     now = time.monotonic()
     if (not force) and _DISK_SMART["v"] is not None and now - _DISK_SMART["t"] < 60:
         return _DISK_SMART["v"]
-    script = (
-        # SMART 预测失败（DiskInfo 判「不良」的原始信号）：任一盘报 True 就记 1。
-        # 号对不上，所以只取**全局**标记，逐盘靠 HealthStatus 那一路（WMI 已综合）。
+    _DISK_SMART["err"] = ""
+
+    # ---- 第 1 句：物理盘清单（只读基础字段，快） ----
+    base_script = (
+        "$out=@();"
+        "Get-PhysicalDisk | ForEach-Object {"
+        " $out += [pscustomobject]@{"
+        "  dev=[int]$_.DeviceId; name=[string]$_.FriendlyName;"
+        "  media=[string]$_.MediaType; bus=[string]$_.BusType;"
+        "  health=[string]$_.HealthStatus; op=[string]$_.OperationalStatus;"
+        "  size=[long]$_.Size"
+        " } };"
+        "$out | ConvertTo-Json -Compress"
+    )
+    rc, out = ps(base_script, timeout=25)
+    rows = []
+    try:
+        data = json.loads((out or "").strip() or "[]")
+        if isinstance(data, dict):
+            data = [data]
+        for x in data or []:
+            rows.append({
+                "dev": x.get("dev"), "name": _strip_bus_prefix(x.get("name") or ""),
+                "media": x.get("media") or "", "bus": x.get("bus") or "",
+                "health": x.get("health") or "", "op": x.get("op") or "",
+                "size": x.get("size") or 0,
+                "temp": None, "hours": None, "wear": None,
+                # 磨损值的来源：wmi(驱动) / nvme(直读) / ata(直读)。
+                # 用途见下面「驱动给的 0 不可信」那段 —— 光看 wear 值分不清
+                # 「真的没磨损」和「驱动没填」。
+                "wear_src": None,
+                "read_err": None, "write_err": None,
+                # 全局 SMART 预测失败标记（1 = 有盘报 PredictFailure）
+                "predict_fail": False,
+            })
+    except Exception:
+        rows = []
+    if not rows:
+        _why = (("PowerShell 超时或执行失败（rc=%s）" % rc) if rc != 0
+                else "没有枚举到物理磁盘（Get-PhysicalDisk 无返回）")
+        _DISK_SMART["err"] = _why
+        try:
+            log_write("operation", "磁盘健康：%s 输出=%r" % (_why, (out or "")[:200]))
+        except Exception:
+            pass                            # 刻意静默：日志写不进不该挡报错
+        return rows
+
+    # ---- 第 2 句：温度 / 通电时长 / 磨损 / 读写错误（慢，独立超时） ----
+    # SMART 预测失败（DiskInfo 判「不良」的原始信号）：任一盘报 True 就记 1。
+    # 每盘号对不上，所以只取**全局**标记，逐盘靠 HealthStatus 那一路（WMI 已综合）。
+    extra_script = (
         "$pf=0;"
         "try{ if(Get-CimInstance -Namespace root\\wmi "
         "-ClassName MSStorageDriver_FailurePredictStatus -ErrorAction Stop | "
@@ -810,10 +867,7 @@ def disk_smart(force=False):
         "Get-PhysicalDisk | ForEach-Object {"
         " $r = Get-StorageReliabilityCounter -PhysicalDisk $_ -ErrorAction SilentlyContinue;"
         " $out += [pscustomobject]@{"
-        "  dev=[int]$_.DeviceId; name=[string]$_.FriendlyName;"
-        "  media=[string]$_.MediaType; bus=[string]$_.BusType;"
-        "  health=[string]$_.HealthStatus; op=[string]$_.OperationalStatus;"
-        "  size=[long]$_.Size; predict=$pf;"
+        "  dev=[int]$_.DeviceId; predict=$pf;"
         "  temp=$(if($r){$r.Temperature}else{$null});"
         "  hours=$(if($r){$r.PowerOnHours}else{$null});"
         "  wear=$(if($r){$r.Wear}else{$null});"
@@ -822,51 +876,59 @@ def disk_smart(force=False):
         " } };"
         "$out | ConvertTo-Json -Compress"
     )
-    rc, out = ps(script, timeout=25)
-    rows = []
+    rc2, out2 = ps(extra_script, timeout=35)
+    extra = {}
     try:
-        data = json.loads((out or "").strip() or "[]")
-        if isinstance(data, dict):
-            data = [data]
-        for x in data or []:
-            # 合理性校验：拿到的 0 或离谱值一律当「不可信」（界面显示 —，不报假数据）
-            _t = x.get("temp")
+        data2 = json.loads((out2 or "").strip() or "[]")
+        if isinstance(data2, dict):
+            data2 = [data2]
+        for x in data2 or []:
             try:
-                _t = float(_t) if _t is not None else None
+                extra[int(x.get("dev"))] = x
             except (TypeError, ValueError):
-                _t = None
-            if _t is not None and not (0.0 < _t <= 110.0):
-                _t = None
-            _h = x.get("hours")
-            try:
-                _h = int(_h) if _h is not None else None
-            except (TypeError, ValueError, OverflowError):
-                _h = None
-            if _h is not None and not (0 <= _h <= 200000):
-                _h = None
-            _w = x.get("wear")
-            try:
-                _w = int(_w) if _w is not None else None
-            except (TypeError, ValueError, OverflowError):
-                _w = None
-            if _w is not None and not (0 <= _w <= 100):
-                _w = None
-            rows.append({
-                "dev": x.get("dev"), "name": _strip_bus_prefix(x.get("name") or ""),
-                "media": x.get("media") or "", "bus": x.get("bus") or "",
-                "health": x.get("health") or "", "op": x.get("op") or "",
-                "size": x.get("size") or 0,
-                "temp": _t, "hours": _h, "wear": _w,
-                # 磨损值的来源：wmi(驱动) / nvme(直读) / ata(直读)。
-                # 用途见下面「驱动给的 0 不可信」那段 —— 光看 wear 值分不清
-                # 「真的没磨损」和「驱动没填」。
-                "wear_src": ("wmi" if _w is not None else None),
-                "read_err": x.get("read_err"), "write_err": x.get("write_err"),
-                # 全局 SMART 预测失败标记（1 = 有盘报 PredictFailure）
-                "predict_fail": bool(x.get("predict")),
-            })
+                pass
     except Exception:
-        rows = []
+        extra = {}
+        try:
+            log_write("operation", "磁盘健康：计数器读取失败 rc=%s 输出=%r"
+                      % (rc2, (out2 or "")[:160]))
+        except Exception:
+            pass                            # 刻意静默：附加字段失败不影响盘列表
+    for r in rows:
+        try:
+            x = extra.get(int(r.get("dev"))) or {}
+        except (TypeError, ValueError):
+            x = {}
+        # 合理性校验：拿到的 0 或离谱值一律当「不可信」（界面显示 —，不报假数据）
+        _t = x.get("temp")
+        try:
+            _t = float(_t) if _t is not None else None
+        except (TypeError, ValueError):
+            _t = None
+        if _t is not None and not (0.0 < _t <= 110.0):
+            _t = None
+        _h = x.get("hours")
+        try:
+            _h = int(_h) if _h is not None else None
+        except (TypeError, ValueError, OverflowError):
+            _h = None
+        if _h is not None and not (0 <= _h <= 200000):
+            _h = None
+        _w = x.get("wear")
+        try:
+            _w = int(_w) if _w is not None else None
+        except (TypeError, ValueError, OverflowError):
+            _w = None
+        if _w is not None and not (0 <= _w <= 100):
+            _w = None
+        r["temp"] = _t
+        r["hours"] = _h
+        r["wear"] = _w
+        r["wear_src"] = ("wmi" if _w is not None else None)
+        r["read_err"] = x.get("read_err")
+        r["write_err"] = x.get("write_err")
+        r["predict_fail"] = bool(x.get("predict"))
+
     # NVMe 主路径：直读规范日志页取真实磨损（驱动的 ReliabilityCounter.Wear 常恒为 0）
     for r in rows:
         nv = _nvme_smart(r.get("dev"))

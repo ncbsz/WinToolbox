@@ -372,6 +372,7 @@ from services.disk import (
     smart_history,
     smart_trend,
     disk_smart,
+    disk_smart_last_error,
     _age_cutoff,
     dir_size,
     recycle_bin_size,
