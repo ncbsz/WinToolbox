@@ -1,13 +1,14 @@
 # -*- coding: utf-8 -*-
-"""系统修复页面（首个功能：Windows 更新修复，按实测排障参考手册分阶段/证据/规则）。"""
+"""系统修复页面：Windows 更新修复 / 服务与缓存修复 / DISM→SFC 向导 / 蓝屏诊断。"""
 
 from PySide6.QtGui import QBrush, QColor
-from PySide6.QtWidgets import QVBoxLayout, QHBoxLayout, QTextBrowser
+from PySide6.QtWidgets import (QVBoxLayout, QHBoxLayout, QTextBrowser, QTabWidget,
+                               QWidget, QSizePolicy, QLabel)
 
 import server as S
 import theme as T
 from ui_base import Page, Tasks, confirm, info, warn
-from ui_kit import btn, card, notice, make_table, fill_table, pill
+from ui_kit import btn, card, notice, make_table, fill_table, pill, fmt_bytes
 
 
 class SysRepairPage(Page):
@@ -19,8 +20,28 @@ class SysRepairPage(Page):
         root.setContentsMargins(20, 18, 20, 18)
         root.setSpacing(12)
 
-        f, v = card("Windows 更新修复")
-        v.addWidget(notice(
+        self.tabs = QTabWidget()
+        self.tabs.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.tabs.setMinimumWidth(0)
+        self.tabs.setDocumentMode(True)
+        root.addWidget(self.tabs, 1)
+
+        self._build_update_tab()
+        self._build_fix_tab()
+        self._build_file_tab()
+        self._build_crash_tab()
+
+    # ==================================================================
+    # 页签 1：Windows 更新修复
+    # ==================================================================
+    def _build_update_tab(self):
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setContentsMargins(0, 10, 0, 0)
+        v.setSpacing(12)
+
+        f, vv = card("Windows 更新修复")
+        vv.addWidget(notice(
             "先分阶段定位（S0–S5），再看证据（setupact/setuperr、ReportingEvents、分区/版本/残留）；"
             "只有证据指向时才改系统，改前备份、改后回读；版本不匹配（目标低于主机）会明确报告不可修复。", "info"))
         hb = QHBoxLayout(); hb.setSpacing(8)
@@ -39,27 +60,30 @@ class SysRepairPage(Page):
         hb.addStretch(1)
         self.pill = pill("未诊断", "")
         hb.addWidget(self.pill)
-        v.addLayout(hb)
+        vv.addLayout(hb)
 
         self.tb = make_table(["检查项", "结果", "详情"])
         self.tb.setMinimumHeight(300)
-        v.addWidget(self.tb)
+        vv.addWidget(self.tb)
 
         self.out = QTextBrowser()
         self.out.setMinimumHeight(130)
-        self.out.setStyleSheet(
-            "QTextBrowser { background: %s; color: %s; border: 1px solid %s; }"
-            % (T.get_color("PANEL", self.win.dark),
-               T.get_color("TEXT", self.win.dark),
-               T.get_color("LINE", self.win.dark)))
-        v.addWidget(self.out)
+        self.out.setStyleSheet(self._tb_qss())
+        vv.addWidget(self.out)
 
-        root.addWidget(f)
-        root.addStretch(1)
+        v.addWidget(f)
+        v.addStretch(1)
+        self.tabs.addTab(w, "Windows 更新修复")
         self._esp = None
         self._residue = {}
         self._running = []
         self._unfixable = False
+
+    def _tb_qss(self):
+        return ("QTextBrowser { background: %s; color: %s; border: 1px solid %s; }"
+                % (T.get_color("PANEL", self.win.dark),
+                   T.get_color("TEXT", self.win.dark),
+                   T.get_color("LINE", self.win.dark)))
 
     # ---------- 诊断（只读） ----------
     def diagnose(self):
@@ -242,3 +266,280 @@ class SysRepairPage(Page):
 
         Tasks.run(self, S.win_update_repair, done,
                   on_fail=lambda m: (self.win.idle(), warn(self, m))[1])
+
+    # ==================================================================
+    # 页签 2：服务与缓存修复（R24–R28）
+    # ==================================================================
+    def _build_fix_tab(self):
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setContentsMargins(0, 10, 0, 0)
+        v.setSpacing(10)
+
+        self.btn_fix_print = self._fix_card(
+            v, "打印队列修复", "打印卡住 / 无响应 / 任务删不掉",
+            "停止 Spooler → 清空打印队列（PRINTERS）→ 启动类型修回手动 → 重启服务并回读状态。",
+            "修复打印队列", self.do_print_fix)
+        self.btn_fix_audio = self._fix_card(
+            v, "音频服务修复", "没声音 / 设备消失 / 音频服务停止",
+            "依次重启 AudioEndpointBuilder 与 Audiosrv；若被禁用则恢复默认启动类型（Manual / Automatic）。",
+            "修复音频服务", self.do_audio_fix)
+        self.btn_fix_time = self._fix_card(
+            v, "系统时间校准", "时间漂移 / 证书或登录报错",
+            "恢复并启动 w32time → w32tm /resync /force 立即同步 → 读回 w32tm 状态（需联网）。",
+            "校准系统时间", self.do_time_fix)
+        self.btn_fix_icon = self._fix_card(
+            v, "图标 / 缩略图缓存重建", "图标变白 / 缩略图错乱 / 图标不刷新",
+            "停止资源管理器 → 删除 iconcache*.db / thumbcache*.db → 重启资源管理器。"
+            "会短暂关闭桌面与已打开的文件夹窗口。",
+            "重建图标缓存", self.do_icon_fix, danger=True)
+        self.btn_fix_font = self._fix_card(
+            v, "字体缓存重建", "中文显示残缺 / 字体错乱",
+            "停止 FontCache 服务 → 清空 ServiceProfiles 下字体缓存 → 重启 FontCache 服务并回读。",
+            "重建字体缓存", self.do_font_fix)
+
+        lab = QLabel("执行结果"); lab.setObjectName("Muted")
+        v.addWidget(lab)
+        self.fix_out = QTextBrowser()
+        self.fix_out.setMinimumHeight(170)
+        self.fix_out.setStyleSheet(self._tb_qss())
+        self.fix_out.setPlainText("点上方任一修复按钮后，这里显示逐步结果（✓ / ✗）与结论。")
+        v.addWidget(self.fix_out)
+        v.addStretch(1)
+        self.tabs.addTab(w, "服务与缓存修复")
+
+    def _fix_card(self, parent_v, title, symptom, desc, btn_text, handler, danger=False):
+        f, v = card(title)
+        lab = QLabel("症状：%s" % symptom); lab.setObjectName("Muted")
+        v.addWidget(lab)
+        v.addWidget(notice(desc, "info"))
+        h = QHBoxLayout(); h.setSpacing(8)
+        b = btn(btn_text, "Danger" if danger else "Primary", on_click=handler)
+        h.addWidget(b)
+        h.addStretch(1)
+        v.addLayout(h)
+        parent_v.addWidget(f)
+        return b
+
+    def _run_fix(self, title, confirm_text, fn, danger=False):
+        if not self.win.admin_mode:
+            return self.win._warn_readonly()
+        if not confirm(self, title, confirm_text, danger=danger):
+            return
+        self.win.busy("正在%s…" % title)
+        self.fix_out.setPlainText("【%s】开始执行…" % title)
+
+        def done(r):
+            self.win.idle()
+            r = r or {}
+            lines = ["【%s】%s" % (title, "完成" if r.get("ok") else "未完全成功")]
+            for s in (r.get("steps") or []):
+                lines.append("%s %s：%s" % ("✓" if s.get("ok") else "✗",
+                                            s.get("name") or "", s.get("note") or ""))
+            if r.get("note"):
+                lines.append("结论：%s" % r.get("note"))
+            if r.get("status"):
+                lines.append("")
+                lines.append("时间服务状态（节选）：")
+                lines.append(r.get("status"))
+            self.fix_out.setPlainText("\n".join(lines))
+            if r.get("ok"):
+                info(self, "%s 完成" % title, r.get("note") or "")
+            else:
+                warn(self, "%s 未完全成功" % title, r.get("note") or "")
+
+        Tasks.run(self, fn, done,
+                  on_fail=lambda m: (self.win.idle(), warn(self, "%s失败" % title, m))[1])
+
+    def do_print_fix(self):
+        self._run_fix("打印队列修复",
+                      "将：停止 Spooler → 清空打印队列（C:\\Windows\\System32\\spool\\PRINTERS）"
+                      "→ 启动类型设为手动 → 启动 Spooler → 回读状态。\n\n正在打印的任务会被清掉，确认？",
+                      S.print_queue_fix)
+
+    def do_audio_fix(self):
+        self._run_fix("音频服务修复",
+                      "将依次重启 AudioEndpointBuilder 与 Audiosrv 两个音频服务；"
+                      "若被禁用会恢复默认启动类型。播放中的声音会短暂中断。确认？",
+                      S.audio_service_fix)
+
+    def do_time_fix(self):
+        self._run_fix("系统时间校准",
+                      "将恢复并启动 w32time 服务，再执行 w32tm /resync /force 立即同步网络时间"
+                      "（需联网），最后读回时间服务状态。确认？",
+                      S.time_sync_fix)
+
+    def do_icon_fix(self):
+        self._run_fix("图标 / 缩略图缓存重建",
+                      "将重启资源管理器（explorer.exe）：桌面与任务栏会闪烁，已打开的文件夹窗口会关闭；"
+                      "随后删除 iconcache / thumbcache 缓存文件并重新启动资源管理器。确认？",
+                      S.icon_cache_fix, danger=True)
+
+    def do_font_fix(self):
+        self._run_fix("字体缓存重建",
+                      "将停止 FontCache 服务 → 清空 ServiceProfiles 下的字体缓存文件 → 重新启动服务。"
+                      "过程中新打开的窗口文字可能短暂使用替代字体。确认？",
+                      S.font_cache_fix)
+
+    # ==================================================================
+    # 页签 3：系统文件修复（R37 DISM→SFC 联合向导）
+    # ==================================================================
+    def _build_file_tab(self):
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setContentsMargins(0, 10, 0, 0)
+        v.setSpacing(12)
+
+        f, vv = card("DISM → SFC 联合修复向导")
+        vv.addWidget(notice(
+            "一键按顺序执行：① DISM /Online /Cleanup-Image /RestoreHealth 修复组件存储（需联网，"
+            "可能几十分钟）→ ② sfc /scannow 扫描修复系统文件。执行完自动用中文解读退出码与结果。<br>"
+            "长任务，请保持通电与联网，不要关闭本窗口；与「系统组件」页的单步 SFC / DISM 等价，只是串成一条线。",
+            "info"))
+        hb = QHBoxLayout(); hb.setSpacing(8)
+        self.btn_fix_dism_sfc = btn("开始联合修复（DISM → SFC）", "Primary",
+                                    on_click=self.do_dism_sfc)
+        hb.addWidget(self.btn_fix_dism_sfc)
+        hb.addStretch(1)
+        self.pill_dism = pill("未运行", "")
+        hb.addWidget(self.pill_dism)
+        vv.addLayout(hb)
+
+        self.dism_out = QTextBrowser()
+        self.dism_out.setMinimumHeight(260)
+        self.dism_out.setStyleSheet(self._tb_qss())
+        self.dism_out.setPlainText("尚未运行。点上方按钮开始（可能几十分钟）。")
+        vv.addWidget(self.dism_out)
+
+        v.addWidget(f)
+        v.addStretch(1)
+        self.tabs.addTab(w, "系统文件修复")
+
+    def do_dism_sfc(self):
+        if not self.win.admin_mode:
+            return self.win._warn_readonly()
+        if not confirm(self, "DISM → SFC 联合修复",
+                       "将依次执行：\n 1) DISM /Online /Cleanup-Image /RestoreHealth（需联网）\n"
+                       " 2) sfc /scannow\n\n耗时可能几十分钟，期间请保持通电与联网，不要关闭软件。确认开始？"):
+            return
+        self.win.busy("正在运行 DISM → SFC 联合修复（可能几十分钟）…")
+        self.pill_dism.setText("修复中…")
+        self.dism_out.setPlainText("① 正在运行 DISM 修复组件存储（需联网，可能几十分钟）…\n"
+                                   "完成后会自动继续 ② SFC 扫描。请耐心等待。")
+
+        def done(r):
+            self.win.idle()
+            r = r or {}
+            lines = ["【DISM → SFC 联合修复】%s" % ("完成" if r.get("ok") else "未完全成功"), ""]
+            for s in (r.get("steps") or []):
+                lines.append("%s %s：%s" % ("✓" if s.get("ok") else "✗",
+                                            s.get("name") or "", s.get("note") or ""))
+                tail = (s.get("tail") or "").strip()
+                if tail:
+                    lines.append("── 输出尾部 ──")
+                    lines.append(tail)
+                    lines.append("")
+            if r.get("note"):
+                lines.append("结论：%s" % r.get("note"))
+            self.dism_out.setPlainText("\n".join(lines))
+            self.pill_dism.setText("完成" if r.get("ok") else "未完全成功")
+            if r.get("ok"):
+                info(self, "DISM → SFC 联合修复完成", r.get("note") or "")
+            else:
+                warn(self, "DISM → SFC 未完全成功", r.get("note") or "")
+
+        Tasks.run(self, S.dism_sfc_wizard, done,
+                  on_fail=lambda m: (self.win.idle(), self.pill_dism.setText("失败"),
+                                     warn(self, "联合修复失败", m))[2])
+
+    # ==================================================================
+    # 页签 4：蓝屏 / 意外重启诊断（R41，只读）
+    # ==================================================================
+    def _build_crash_tab(self):
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setContentsMargins(0, 10, 0, 0)
+        v.setSpacing(12)
+
+        f, vv = card("蓝屏与意外重启诊断（只读）")
+        vv.addWidget(notice(
+            "读取 C:\\Windows\\Minidump 与 MEMORY.DMP、系统事件日志（Kernel-Power 41 / BugCheck 1001 / "
+            "意外关机 6008），给出中文结论与排查方向；只读，不改任何系统设置。", "info"))
+        hb = QHBoxLayout(); hb.setSpacing(8)
+        self.btn_crash_diag = btn("开始诊断", "Primary", on_click=self.diag_crash)
+        hb.addWidget(self.btn_crash_diag)
+        hb.addStretch(1)
+        self.pill_crash = pill("未诊断", "")
+        hb.addWidget(self.pill_crash)
+        vv.addLayout(hb)
+
+        self.tb_crash = make_table(["类型", "时间", "详情"])
+        self.tb_crash.setMinimumHeight(200)
+        vv.addWidget(self.tb_crash)
+
+        self.crash_out = QTextBrowser()
+        self.crash_out.setMinimumHeight(130)
+        self.crash_out.setStyleSheet(self._tb_qss())
+        self.crash_out.setPlainText("尚未诊断。点「开始诊断」查看近 30 天的蓝屏 / 异常重启记录。")
+        vv.addWidget(self.crash_out)
+
+        v.addWidget(f)
+        v.addStretch(1)
+        self.tabs.addTab(w, "蓝屏诊断")
+
+    def diag_crash(self):
+        self.win.busy("正在读取蓝屏 / 重启记录…")
+        self.pill_crash.setText("诊断中…")
+        Tasks.run(self, S.crash_reboot_diag, self._got_crash,
+                  on_fail=lambda m: (self.win.idle(), self.pill_crash.setText("诊断失败"),
+                                     warn(self, "蓝屏诊断失败", m))[2])
+
+    def _got_crash(self, r):
+        self.win.idle()
+        r = r or {}
+        if not r.get("ok"):
+            self.pill_crash.setText("诊断失败")
+            self.crash_out.setPlainText(r.get("note") or "诊断失败")
+            return
+        rows = []
+        evs = r.get("events") or []
+        for e in evs:
+            eid = int(e.get("id") or 0)
+            kind = {1001: "蓝屏 BugCheck", 41: "异常重启 Kernel-Power",
+                    6008: "意外关机 6008"}.get(eid, "事件 %s" % eid)
+            rows.append([kind, e.get("t") or "", e.get("m") or ""])
+        for d in (r.get("dumps") or []):
+            rows.append(["内存转储 " + (d.get("name") or "dmp"), d.get("t") or "",
+                         fmt_bytes(d.get("size") or 0)])
+        mem = r.get("mem") or {}
+        if mem.get("exists"):
+            rows.append(["完整内存转储 MEMORY.DMP", mem.get("t") or "",
+                         fmt_bytes(mem.get("size") or 0)])
+        fill_table(self.tb_crash, rows)
+        self.tb_crash.setColumnWidth(0, 170)
+        self.tb_crash.setColumnWidth(1, 128)
+
+        counts = r.get("counts") or {}
+        if counts.get("bugcheck"):
+            self.pill_crash.setText("发现 %d 次蓝屏" % int(counts.get("bugcheck") or 0))
+        elif (counts.get("kernel_power") or 0) + (counts.get("unexpected") or 0):
+            self.pill_crash.setText("异常重启 %d 次" % (
+                int(counts.get("kernel_power") or 0) + int(counts.get("unexpected") or 0)))
+        elif r.get("dumps"):
+            self.pill_crash.setText("有历史 dump")
+        else:
+            self.pill_crash.setText("未发现异常")
+
+        lines = ["结论：%s" % (r.get("verdict") or ""),
+                 "建议：%s" % (r.get("advice") or ""),
+                 "",
+                 "统计：%s" % (r.get("note") or "")]
+        if r.get("handlers"):
+            lines.append("")
+            lines.append("错误码解读：")
+            for h in r.get("handlers"):
+                lines.append("· " + h)
+        if not rows:
+            lines.append("")
+            lines.append("（近 30 天没有蓝屏/异常重启事件，也没有找到 dump 文件）")
+        self.crash_out.setPlainText("\n".join(lines))

@@ -430,6 +430,8 @@ class MainWindow(FramelessWindow):
         QTimer.singleShot(1800, self._maybe_show_float)
         # 上次异常退出（crash.log 有新内容）→ 4.5s 后提示导出诊断包（只提示一次）
         QTimer.singleShot(4500, self._maybe_prompt_crash)
+        # 非管理员启动（源码 / 提权被拒 / 哨兵进程）→ 窗口出来后弹一次「是否以管理员身份重启」
+        QTimer.singleShot(900, self._maybe_prompt_admin)
         # 快捷键：F5 = 真重读当前页（on_refresh → reload，不回放缓存）；
         # Ctrl+F = 聚焦本页第一个可见搜索框；Esc = 二级页返回大类（其它页不抢 Esc，
         # 免得和对话框 / 编辑框的 Esc 语义打架）
@@ -1022,6 +1024,53 @@ class MainWindow(FramelessWindow):
                     warn(self, "导出诊断包失败", r.get("msg") or "未知错误")
         except Exception:
             pass        # 刻意静默：启动提示失败不该影响使用
+
+    def _maybe_prompt_admin(self):
+        """非管理员启动时的首次提示：是否以管理员身份重新启动（UAC 由系统弹出）。
+
+        普通权限下只能做只读功能；写入系统（服务/注册表/系统修复）都会被禁用。
+        下次仍然提权失败时若勾了「以后不再提示」则不弹；已成功提权的进程不会走到这里。
+        """
+        if getattr(self, "admin_mode", False) or getattr(self, "_admin_prompted", False):
+            return
+        if (self.settings or {}).get("admin_prompt_skip"):
+            return
+        if getattr(self, "_closing", False):
+            return
+        self._admin_prompted = True
+        yes = False
+        skip = False
+        try:
+            box = QMessageBox(self)
+            box.setWindowTitle("以管理员身份运行？")
+            box.setIcon(QMessageBox.Question)
+            box.setText("当前没有以管理员身份运行，写入系统类的功能（服务、注册表、系统修复等）不可用。\n\n"
+                        "是否以管理员身份重新启动？（系统会弹出 UAC 授权框）")
+            box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
+            box.button(QMessageBox.Yes).setText("以管理员身份重启")
+            box.button(QMessageBox.No).setText("继续普通权限")
+            cb = QCheckBox("以后不再提示")
+            box.setCheckBox(cb)
+            _center_dialog(box)
+            yes = box.exec() == QMessageBox.Yes
+            skip = bool(cb.isChecked()) if cb is not None else False
+            box.deleteLater()
+        except Exception:
+            return          # 刻意静默：弹窗失败不该拦住启动
+        if skip:
+            try:
+                self.settings["admin_prompt_skip"] = True
+                settings_save(self.settings)
+            except Exception:
+                pass
+        if yes:
+            if relaunch_as_admin():
+                self._closing = True
+                QApplication.quit()
+            else:
+                warn(self, "未能获取管理员权限",
+                     "已取消 UAC 授权或系统拒绝提权。\n"
+                     "可以继续使用只读功能；需要写入系统时请关闭后重新打开，并在 UAC 询问里点「是」。")
 
     def _toggle_float(self, checked):
         """托盘菜单勾选走这里：True 显示、False 隐藏。"""

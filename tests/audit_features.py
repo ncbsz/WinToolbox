@@ -6564,6 +6564,54 @@ try:
 except Exception as _e:
     chk(False, "缓存清理断言异常：%r" % _e)
 
+print()
+print("=" * 62)
+print("93 系统修复扩展（R24–R28 服务与缓存 / R37 DISM→SFC / R41 蓝屏诊断 / 管理员提示）")
+print("=" * 62)
+try:
+    chk(all(hasattr(S, n) for n in ("print_queue_fix", "audio_service_fix",
+                                    "time_sync_fix", "icon_cache_fix", "font_cache_fix",
+                                    "dism_sfc_wizard", "crash_reboot_diag")),
+        "server 导出 7 个新修复/诊断入口（打印/音频/时间/图标/字体/DISM→SFC/蓝屏）")
+    import services.sysfix as _sf
+    chk(all(hasattr(_sf, n) for n in ("_PRINT_PS", "_AUDIO_PS", "_TIME_PS",
+                                      "_ICON_PS", "_FONT_PS", "_CRASH_PS")),
+        "sysfix 6 段 PowerShell 脚本常量齐全")
+    _sh = _sf._shape({"ok": True, "note": "n",
+                      "steps": [{"name": "a", "ok": True, "note": "x"}]}, "")
+    chk(_sh["ok"] and _sh["steps"][0]["name"] == "a",
+        "sysfix._shape 规整 steps / note")
+    chk(_sf._norm_code("0x1000007e") == "0x0000007e"
+        and "0x0000007e" in _sf.BUGCHECK_HINTS,
+        "蓝屏错误码归一化（0x1000007e→0x0000007e）+ 常见错误码解读表")
+    _sr3 = win.pages.get("sysrepair")
+    chk(_sr3 is not None and _sr3.tabs.count() == 4
+        and [_sr3.tabs.tabText(i) for i in range(4)]
+        == ["Windows 更新修复", "服务与缓存修复", "系统文件修复", "蓝屏诊断"],
+        "系统修复页 4 个页签（更新 / 服务与缓存 / 系统文件 / 蓝屏诊断）")
+    chk(all(hasattr(_sr3, n) for n in (
+        "btn_fix_print", "btn_fix_audio", "btn_fix_time", "btn_fix_icon",
+        "btn_fix_font", "btn_fix_dism_sfc", "btn_crash_diag", "do_print_fix",
+        "do_audio_fix", "do_time_fix", "do_icon_fix", "do_font_fix",
+        "do_dism_sfc", "diag_crash")),
+        "R24–R28 + R37 + R41 按钮与方法齐全")
+    _sr3._got_crash({"ok": True, "note": "dump 1 个；蓝屏事件 1 条",
+                     "dumps": [{"name": "a.dmp", "t": "2026-12-15 10:00", "size": 1024}],
+                     "mem": {}, "events": [{"t": "2026-12-15 10:00", "id": 1001,
+                                            "m": "检测错误: 0x0000007e"}],
+                     "handlers": ["0x0000007e → 驱动"],
+                     "verdict": "发现 1 次蓝屏", "advice": "查驱动",
+                     "counts": {"bugcheck": 1}})
+    chk(_sr3.tb_crash.rowCount() == 2 and "蓝屏" in _sr3.pill_crash.text()
+        and "发现 1 次蓝屏" in _sr3.crash_out.toPlainText(),
+        "蓝屏诊断渲染：事件 + dump 行 / pill / 结论输出")
+    import inspect as _ins
+    _src = _ins.getsource(type(win)._maybe_prompt_admin) if hasattr(type(win), "_maybe_prompt_admin") else ""
+    chk("以管理员身份重启" in _src and "admin_prompt_skip" in _src,
+        "非管理员启动提示 _maybe_prompt_admin（以管理员身份重启 / 以后不再提示）")
+except Exception as _e:
+    chk(False, "系统修复扩展断言异常：%r" % _e)
+
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
     for f in FAIL:

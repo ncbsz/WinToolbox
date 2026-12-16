@@ -686,6 +686,15 @@ from services.wupdate import (
     parse_setupact as wu_parse_setupact,
     analyze_diag as wu_analyze_diag,
 )
+from services.sysfix import (
+    fix_print_queue as print_queue_fix,
+    fix_audio_service as audio_service_fix,
+    fix_time_sync as time_sync_fix,
+    fix_icon_cache as icon_cache_fix,
+    fix_font_cache as font_cache_fix,
+    fix_dism_sfc_wizard as dism_sfc_wizard,
+    diag_crash_reboot as crash_reboot_diag,
+)
 
 
 from services.power import (
