@@ -377,21 +377,14 @@ def _save_evidence(obj, result):
         pass
 
 
-def wu_diag(save=False):
-    """只读诊断：分阶段定位 Windows 更新失败原因（不写任何系统状态）。
+def analyze_diag(obj):
+    """纯分析：PS 采集对象 → 诊断结果（不跑命令；可注入模拟数据做多场景测试）。
 
     返回 {ok, checks:[{name,status,detail}], stage, version, verdict, advice,
           esp, residue, running, unfixable, bad, events}。
     esp 仅在「非标准类型 GUID 且身份验证通过（含 BCD + BOOTX64）」时给出。
     """
-    obj, raw = _ps_json(_DIAG_PS, timeout=150)
-    if obj is None:
-        return {"ok": False, "checks": [], "stage": None, "version": None,
-                "verdict": "诊断脚本没有返回可解析的结果",
-                "advice": "可以点「常规修复（重置更新组件）」后再试；或查看事件日志。",
-                "esp": None, "residue": {}, "running": [], "unfixable": False,
-                "bad": 0, "events": [], "raw": (raw or "")[:400]}
-
+    obj = obj or {}
     checks = []
     bad = 0
 
@@ -707,18 +700,34 @@ def wu_diag(save=False):
     elif p_msgs:
         verdict = "更新被暂停：%s" % "；".join(p_msgs[:2])
         advice = "在 设置→Windows 更新 点「继续更新」解除暂停。"
+    elif dstat == "bad":
+        verdict = "系统盘空间不足：仅剩 %.1f GB" % free
+        advice = "先释放系统盘空间（功能更新建议 ≥25 GB）再重试。"
     elif res_hit:
         verdict = "没有近期失败事件，但存在升级暂存残留（%s）" % "、".join(res_hit)
-        advice = "可点「清理失败残留」，然后重新检查更新。"
+        advice = ("更新进程正在运行（%s），请等它结束再清理残留或执行修复。"
+                  % " / ".join(running)) if running else "可点「清理失败残留」，然后重新检查更新。"
     elif probs:
         verdict = "更新相关服务异常：%s" % "；".join(probs)
         advice = "点「常规修复（重置更新组件）」会恢复服务并重置缓存。"
 
-    result = {"ok": True, "checks": checks, "stage": stage, "version": ver,
-              "verdict": verdict, "advice": advice,
-              "esp": esp, "residue": residue, "running": running,
-              "unfixable": unfixable, "driver_only": driver_only,
-              "bad": bad, "events": evs}
+    return {"ok": True, "checks": checks, "stage": stage, "version": ver,
+            "verdict": verdict, "advice": advice,
+            "esp": esp, "residue": residue, "running": running,
+            "unfixable": unfixable, "driver_only": driver_only,
+            "bad": bad, "events": evs}
+
+
+def wu_diag(save=False):
+    """只读诊断：采集系统原始对象 → analyze_diag()（不写任何系统状态）。"""
+    obj, raw = _ps_json(_DIAG_PS, timeout=150)
+    if not isinstance(obj, dict):
+        return {"ok": False, "checks": [], "stage": None, "version": None,
+                "verdict": "诊断脚本没有返回可解析的结果",
+                "advice": "可以点「常规修复（重置更新组件）」后再试；或查看事件日志。",
+                "esp": None, "residue": {}, "running": [], "unfixable": False,
+                "bad": 0, "events": [], "raw": (raw or "")[:400]}
+    result = analyze_diag(obj)
     if save:
         _save_evidence(obj, result)
     return result

@@ -6485,6 +6485,17 @@ try:
     chk(_sr2.btn_esp.isEnabled() and _sr2.btn_residue.isEnabled()
         and _sr2.btn_repair.isEnabled(),
         "可修场景 → ESP / 残留 / 常规修复按钮可用")
+    _sr2._got_diag({"ok": True, "checks": [], "bad": 0, "unfixable": False,
+                    "stage": {"stage": "", "label": "未能判定", "basis": "x"},
+                    "version": {}, "verdict": "v", "advice": "a",
+                    "esp": {"disk": 0, "part": 1, "gpt": "x", "size_mb": 260},
+                    "residue": {"bt": True}, "running": ["SetupHost"]})
+    chk((not _sr2.btn_esp.isEnabled()) and (not _sr2.btn_residue.isEnabled())
+        and (not _sr2.btn_repair.isEnabled()) and "只读" in _sr2.pill.text(),
+        "更新运行中（running）→ 三个修复按钮全禁 + pill 只读")
+    _ld = S.wu_analyze_diag({"free": 5.0})
+    chk(len(_ld.get("checks") or []) == 12 and "空间不足" in (_ld.get("verdict") or ""),
+        "analyze_diag（纯分析）：低磁盘 → 12 项检查 + 结论指向空间不足")
 except Exception as _e:
     chk(False, "系统修复增强断言异常：%r" % _e)
 

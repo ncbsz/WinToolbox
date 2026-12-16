@@ -119,9 +119,10 @@ class SysRepairPage(Page):
                 % (self._esp.get("disk"), self._esp.get("part"), self._esp.get("gpt")))
         has_res = any(residue.get(k) for k in ("bt", "ws", "newos"))
         self.btn_residue.setEnabled(has_res and not unfixable and not running)
-        self.btn_repair.setEnabled(not unfixable)
-        self.btn_repair.setToolTip("版本不匹配（目标低于主机）时修复类动作无效，已停用"
-                                   if unfixable else "")
+        self.btn_repair.setEnabled(not unfixable and not running)
+        self.btn_repair.setToolTip(
+            "版本不匹配（目标低于主机）时修复类动作无效，已停用" if unfixable
+            else ("更新正在运行，等它结束再操作" if running else ""))
 
         lines = []
         st = r.get("stage") or {}
@@ -189,6 +190,8 @@ class SysRepairPage(Page):
             return self.win._warn_readonly()
         if self._unfixable:
             return info(self, "版本不匹配（目标低于主机），清理残留也装不上这次更新；先按报告处理版本问题。")
+        if self._running:
+            return info(self, "更新正在运行（%s），请等它结束再清理残留。" % " / ".join(self._running))
         if not confirm(self, "清理失败残留",
                        "将停止更新服务 → 删除：\n  C:\\$WINDOWS.~BT\n  C:\\$WINDOWS.~WS\n"
                        "  C:\\Windows\\Panther\\NewOs\n\n"
@@ -216,6 +219,8 @@ class SysRepairPage(Page):
             return self.win._warn_readonly()
         if self._unfixable:
             return info(self, "版本不匹配（目标低于主机），重置更新组件也装不上这次更新；先按报告处理版本问题。")
+        if self._running:
+            return info(self, "更新正在运行（%s），请等它结束再操作。" % " / ".join(self._running))
         if not confirm(self, "重置 Windows 更新组件",
                        "将停止更新服务 → 重命名 SoftwareDistribution / catroot2 为 .old → "
                        "重置 WinHTTP 代理 → 重注册更新 DLL → 恢复服务。\n\n完成后建议重启。确认执行？",

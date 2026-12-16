@@ -684,6 +684,7 @@ from services.wupdate import (
     residue_clean as wu_residue_clean,
     classify_stage as wu_stage,
     parse_setupact as wu_parse_setupact,
+    analyze_diag as wu_analyze_diag,
 )
 
 
