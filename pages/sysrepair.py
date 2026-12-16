@@ -29,6 +29,7 @@ class SysRepairPage(Page):
 
         self._build_update_tab()
         self._build_fix_tab()
+        self._build_ext_tab()
         self._build_file_tab()
         self._build_crash_tab()
 
@@ -508,7 +509,241 @@ class SysRepairPage(Page):
                   on_fail=lambda m: (self.win.idle(), warn(self, "关键服务恢复失败", m))[1])
 
     # ==================================================================
-    # 页签 3：系统文件修复（R37 DISM→SFC 联合向导）
+    # 页签 3：文件与启动项（R30 文件关联 / R31 PATH / R38 WinRE）
+    # ==================================================================
+    def _build_ext_tab(self):
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setContentsMargins(0, 10, 0, 0)
+        v.setSpacing(10)
+
+        # ---- R30 文件关联修复 ----
+        f, vv = card("文件关联修复")
+        lab = QLabel("症状：.exe / .lnk 打不开、常见文件双击后提示找不到应用")
+        lab.setObjectName("Muted")
+        vv.addWidget(lab)
+        vv.addWidget(notice(
+            "检查 .exe/.lnk 默认关联与失效打开方式（ProgID 未注册）；改前 JSON 备份、"
+            "写后回读、可撤销。", "info"))
+        hb = QHBoxLayout(); hb.setSpacing(8)
+        self.btn_assoc_scan = btn("扫描文件关联", on_click=self.scan_assoc)
+        self.btn_assoc_fix = btn("修复全部关联问题", "Primary", on_click=self.fix_assoc)
+        self.btn_assoc_fix.setEnabled(False)
+        hb.addWidget(self.btn_assoc_scan)
+        hb.addWidget(self.btn_assoc_fix)
+        hb.addStretch(1)
+        self.lb_assoc = QLabel("未扫描")
+        self.lb_assoc.setObjectName("Muted")
+        hb.addWidget(self.lb_assoc)
+        vv.addLayout(hb)
+        self.tb_assoc = make_table(["类型", "扩展", "问题"])
+        self.tb_assoc.setMinimumHeight(110)
+        self.tb_assoc.setMaximumHeight(170)
+        vv.addWidget(self.tb_assoc)
+        v.addWidget(f)
+        self._assoc_probs = []
+
+        # ---- R31 PATH 环境变量体检 ----
+        f2, v2 = card("PATH 环境变量体检")
+        lab2 = QLabel("症状：命令找不到、PATH 里塞满失效或重复路径")
+        lab2.setObjectName("Muted")
+        v2.addWidget(lab2)
+        v2.addWidget(notice(
+            "检查空项 / 重复项 / 不存在路径；只删问题项，写前备份，写后回读并广播环境变更。",
+            "info"))
+        hb2 = QHBoxLayout(); hb2.setSpacing(8)
+        self.btn_path_scan = btn("扫描 PATH", on_click=self.scan_path)
+        self.btn_path_fix = btn("清理问题项", "Primary", on_click=self.fix_path)
+        self.btn_path_fix.setEnabled(False)
+        hb2.addWidget(self.btn_path_scan)
+        hb2.addWidget(self.btn_path_fix)
+        hb2.addStretch(1)
+        self.lb_path = QLabel("未扫描")
+        self.lb_path.setObjectName("Muted")
+        hb2.addWidget(self.lb_path)
+        v2.addLayout(hb2)
+        self.tb_path = make_table(["作用域", "路径项", "问题"])
+        self.tb_path.setMinimumHeight(110)
+        self.tb_path.setMaximumHeight(170)
+        v2.addWidget(self.tb_path)
+        v.addWidget(f2)
+
+        # ---- R38 WinRE 恢复环境 ----
+        f3, v3 = card("WinRE 恢复环境")
+        lab3 = QLabel("症状：「重置此电脑」/「高级启动」不可用")
+        lab3.setObjectName("Muted")
+        v3.addWidget(lab3)
+        v3.addWidget(notice(
+            "检测 Winre.wim 与 reagentc；未启用且 Winre.wim 存在时可 reagentc /enable，"
+            "缺失只报告。", "info"))
+        hb3 = QHBoxLayout(); hb3.setSpacing(8)
+        self.btn_winre_scan = btn("检测 WinRE", on_click=self.scan_winre)
+        self.btn_winre_fix = btn("修复（reagentc /enable）", "Primary",
+                                 on_click=self.fix_winre)
+        self.btn_winre_fix.setEnabled(False)
+        hb3.addWidget(self.btn_winre_scan)
+        hb3.addWidget(self.btn_winre_fix)
+        hb3.addStretch(1)
+        self.lb_winre = QLabel("未检测")
+        self.lb_winre.setObjectName("Muted")
+        hb3.addWidget(self.lb_winre)
+        v3.addLayout(hb3)
+        v.addWidget(f3)
+
+        lab4 = QLabel("执行结果"); lab4.setObjectName("Muted")
+        v.addWidget(lab4)
+        self.ext_out = QTextBrowser()
+        self.ext_out.setMinimumHeight(150)
+        self.ext_out.setStyleSheet(self._tb_qss())
+        self.ext_out.setPlainText("点上方扫描 / 修复按钮后，这里显示逐步结果与结论。")
+        v.addWidget(self.ext_out)
+        v.addStretch(1)
+        self.tabs.addTab(w, "文件与启动项")
+
+    def _ext_log(self, title, r):
+        r = r or {}
+        lines = ["【%s】%s" % (title, "完成" if r.get("ok") else "未完全成功")]
+        for s in (r.get("steps") or []):
+            lines.append("%s %s：%s" % ("✓" if s.get("ok") else "✗",
+                                        s.get("name") or "", s.get("note") or ""))
+        if r.get("note"):
+            lines.append("结论：%s" % r.get("note"))
+        if r.get("undo_id"):
+            lines.append("已记入撤销中心：可在「撤销中心」页面还原原值")
+        if r.get("backup"):
+            lines.append("备份：%s" % r["backup"])
+        self.ext_out.setPlainText("\n".join(lines))
+
+    # ---- R30 ----
+    def scan_assoc(self):
+        r = S.file_assoc_scan() or {}
+        probs = r.get("problems") or []
+        rows = []
+        for p in probs:
+            kind = "默认关联" if p.get("kind") == "core" else "失效打开方式"
+            rows.append([kind, p.get("ext") or "", p.get("name") or ""])
+        fill_table(self.tb_assoc, rows)
+        self.tb_assoc.setColumnWidth(0, 100)
+        self.tb_assoc.setColumnWidth(1, 70)
+        self._assoc_probs = probs
+        self.btn_assoc_fix.setEnabled(bool(probs))
+        self.lb_assoc.setText(r.get("note") or "扫描失败")
+
+    def fix_assoc(self):
+        if not self.win.admin_mode:
+            return self.win._warn_readonly()
+        probs = getattr(self, "_assoc_probs", None) or []
+        if not probs:
+            return info(self, "先点「扫描文件关联」并确认有问题项。")
+        lines = ["将修复以下文件关联问题：", ""] + \
+                ["· " + (p.get("name") or "") for p in probs] + \
+                ["", "改前会写 JSON 备份并记入撤销中心（可还原原值）。确认修复？"]
+        if not confirm(self, "修复文件关联", "\n".join(lines), danger=True):
+            return
+        self.win.busy("正在修复文件关联…")
+        self.ext_out.setPlainText("【文件关联修复】开始执行…")
+
+        def done(r):
+            self.win.idle()
+            self._ext_log("文件关联修复", r)
+            self.scan_assoc()
+            if (r or {}).get("ok"):
+                info(self, "文件关联修复完成", (r or {}).get("note") or "")
+            else:
+                warn(self, "文件关联修复未完全成功", (r or {}).get("note") or "")
+
+        Tasks.run(self, S.file_assoc_fix, done,
+                  on_fail=lambda m: (self.win.idle(), warn(self, "文件关联修复失败", m))[1])
+
+    # ---- R31 ----
+    def scan_path(self):
+        r = S.path_env_scan() or {}
+        rows = []
+        for scope, label in (("user", "用户 PATH"), ("machine", "系统 PATH")):
+            d = r.get(scope) or {}
+            for e in (d.get("entries") or []):
+                if e.get("issues"):
+                    rows.append([label, e.get("text") or "(空项)",
+                                 "；".join(e.get("issues") or [])])
+        fill_table(self.tb_path, rows)
+        self.tb_path.setColumnWidth(0, 84)
+        self.tb_path.setColumnWidth(1, 350)
+        self._path_has = bool(rows)
+        self.btn_path_fix.setEnabled(bool(rows))
+        self.lb_path.setText(r.get("note") or "扫描失败")
+
+    def fix_path(self):
+        if not self.win.admin_mode:
+            return self.win._warn_readonly()
+        if not getattr(self, "_path_has", False):
+            return info(self, "先点「扫描 PATH」并确认有问题项。")
+        rows = []
+        for i in range(self.tb_path.rowCount()):
+            a = self.tb_path.item(i, 0); b = self.tb_path.item(i, 1); c = self.tb_path.item(i, 2)
+            if a and b:
+                rows.append("· [%s] %s（%s）" % (a.text(), b.text(), c.text() if c else ""))
+        if not confirm(self, "清理 PATH 问题项",
+                       "将删除以下 PATH 项：\n\n" + "\n".join(rows[:20]) +
+                       "\n\n写前 JSON 备份并记入撤销中心，写后回读校验。确认？",
+                       danger=True):
+            return
+        self.win.busy("正在清理 PATH…")
+        self.ext_out.setPlainText("【PATH 环境变量修复】开始执行…")
+
+        def done(r):
+            self.win.idle()
+            self._ext_log("PATH 环境变量修复", r)
+            self.scan_path()
+            if (r or {}).get("ok"):
+                info(self, "PATH 已清理", (r or {}).get("note") or "")
+            else:
+                warn(self, "PATH 清理未完全成功", (r or {}).get("note") or "")
+
+        Tasks.run(self, S.path_env_fix, done,
+                  on_fail=lambda m: (self.win.idle(), warn(self, "PATH 清理失败", m))[1])
+
+    # ---- R38 ----
+    def scan_winre(self):
+        self.win.busy("正在检测 WinRE…")
+
+        def done(r):
+            self.win.idle()
+            r = r or {}
+            self.lb_winre.setText(r.get("note") or "检测失败")
+            self.btn_winre_fix.setEnabled(bool(r.get("ok") and not r.get("enabled")
+                                               and r.get("wim_exists")))
+            self.ext_out.setPlainText("【WinRE 检测】%s" % (r.get("note") or ""))
+
+        Tasks.run(self, S.winre_scan, done,
+                  on_fail=lambda m: (self.win.idle(), warn(self, "WinRE 检测失败", m))[1])
+
+    def fix_winre(self):
+        if not self.win.admin_mode:
+            return self.win._warn_readonly()
+        if not confirm(self, "修复 WinRE 恢复环境",
+                       "将执行 reagentc /enable 启用 Windows 恢复环境（WinRE），"
+                       "写后回读状态。\n若 Winre.wim 缺失会拒绝修改并提示需 ISO 修复。确认？",
+                       danger=True):
+            return
+        self.win.busy("正在修复 WinRE…")
+        self.ext_out.setPlainText("【WinRE 修复】开始执行…")
+
+        def done(r):
+            self.win.idle()
+            r = r or {}
+            self._ext_log("WinRE 修复", r)
+            self.lb_winre.setText(r.get("note") or "")
+            self.btn_winre_fix.setEnabled(False)
+            if r.get("ok"):
+                info(self, "WinRE 已修复", r.get("note") or "")
+            else:
+                warn(self, "WinRE 修复未成功", r.get("note") or "")
+
+        Tasks.run(self, S.winre_fix, done,
+                  on_fail=lambda m: (self.win.idle(), warn(self, "WinRE 修复失败", m))[1])
+
+    # ==================================================================
+    # 页签 4：系统文件修复（R37 DISM→SFC 联合向导 + R32 chkdsk /scan）
     # ==================================================================
     def _build_file_tab(self):
         w = QWidget()
@@ -536,6 +771,25 @@ class SysRepairPage(Page):
         vv.addWidget(self.dism_out)
 
         v.addWidget(f)
+
+        # ---- R32 磁盘错误只读检查（chkdsk /scan）----
+        f2, v2 = card("磁盘错误只读检查（chkdsk /scan）")
+        v2.addWidget(notice(
+            "只读扫描文件系统错误（chkdsk /scan，不带 /f 不修复）；可能耗时几分钟，需管理员。",
+            "info"))
+        hb2 = QHBoxLayout(); hb2.setSpacing(8)
+        self.btn_chkdsk = btn("开始只读检查", "Primary", on_click=self.do_chkdsk)
+        hb2.addWidget(self.btn_chkdsk)
+        hb2.addStretch(1)
+        self.pill_chkdsk = pill("未运行", "")
+        hb2.addWidget(self.pill_chkdsk)
+        v2.addLayout(hb2)
+        self.chkdsk_out = QTextBrowser()
+        self.chkdsk_out.setMinimumHeight(170)
+        self.chkdsk_out.setStyleSheet(self._tb_qss())
+        self.chkdsk_out.setPlainText("尚未运行。点上方按钮开始只读扫描（不会修改磁盘）。")
+        v2.addWidget(self.chkdsk_out)
+        v.addWidget(f2)
         v.addStretch(1)
         self.tabs.addTab(w, "系统文件修复")
 
@@ -576,8 +830,45 @@ class SysRepairPage(Page):
                   on_fail=lambda m: (self.win.idle(), self.pill_dism.setText("失败"),
                                      warn(self, "联合修复失败", m))[2])
 
+    def do_chkdsk(self):
+        if not self.win.admin_mode:
+            return self.win._warn_readonly()
+        if not confirm(self, "磁盘只读检查",
+                       "将运行 chkdsk C: /scan（只读扫描文件系统，不修复、不写盘）。\n"
+                       "可能耗时几分钟，期间请勿关闭软件。确认开始？"):
+            return
+        self.win.busy("正在运行 chkdsk /scan（只读，可能几分钟）…")
+        self.pill_chkdsk.setText("扫描中…")
+        self.chkdsk_out.setPlainText("正在只读扫描系统盘文件系统（chkdsk /scan）…")
+
+        def done(r):
+            self.win.idle()
+            r = r or {}
+            if r.get("clean") is True:
+                self.pill_chkdsk.setText("干净")
+            elif r.get("clean") is False:
+                self.pill_chkdsk.setText("发现问题")
+            else:
+                self.pill_chkdsk.setText("完成" if r.get("ok") else "失败")
+            lines = ["【磁盘错误只读检查】%s" % (r.get("note") or "")]
+            if r.get("seconds") is not None:
+                lines.append("耗时：%s 秒" % r.get("seconds"))
+            if r.get("tail"):
+                lines.append("")
+                lines.append("── 输出尾部 ──")
+                lines.append(r["tail"])
+            self.chkdsk_out.setPlainText("\n".join(lines))
+            if r.get("ok"):
+                info(self, "磁盘检查完成", r.get("note") or "")
+            else:
+                warn(self, "磁盘检查未成功", r.get("note") or "")
+
+        Tasks.run(self, S.chkdsk_scan, done,
+                  on_fail=lambda m: (self.win.idle(), self.pill_chkdsk.setText("失败"),
+                                     warn(self, "磁盘检查失败", m))[2])
+
     # ==================================================================
-    # 页签 4：蓝屏 / 意外重启诊断（R41，只读）
+    # 页签 5：蓝屏 / 意外重启诊断（R41，只读）
     # ==================================================================
     def _build_crash_tab(self):
         w = QWidget()

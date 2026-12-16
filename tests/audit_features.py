@@ -6585,10 +6585,10 @@ try:
         and "0x0000007e" in _sf.BUGCHECK_HINTS,
         "蓝屏错误码归一化（0x1000007e→0x0000007e）+ 常见错误码解读表")
     _sr3 = win.pages.get("sysrepair")
-    chk(_sr3 is not None and _sr3.tabs.count() == 4
-        and [_sr3.tabs.tabText(i) for i in range(4)]
-        == ["Windows 更新修复", "服务与缓存修复", "系统文件修复", "蓝屏诊断"],
-        "系统修复页 4 个页签（更新 / 服务与缓存 / 系统文件 / 蓝屏诊断）")
+    chk(_sr3 is not None and _sr3.tabs.count() == 5
+        and [_sr3.tabs.tabText(i) for i in range(5)]
+        == ["Windows 更新修复", "服务与缓存修复", "文件与启动项", "系统文件修复", "蓝屏诊断"],
+        "系统修复页 5 个页签（更新 / 服务与缓存 / 文件与启动项 / 系统文件 / 蓝屏诊断）")
     chk(all(hasattr(_sr3, n) for n in (
         "btn_fix_print", "btn_fix_audio", "btn_fix_time", "btn_fix_icon",
         "btn_fix_font", "btn_fix_dism_sfc", "btn_crash_diag", "do_print_fix",
@@ -6664,6 +6664,50 @@ try:
     chk(_uc.KIND_CN.get("sysfix") == "系统修复", "撤销中心 KIND_CN 含 sysfix → 系统修复")
 except Exception as _e:
     chk(False, "R29/R40 断言异常：%r" % _e)
+
+print()
+print("=" * 62)
+print("95 系统修复扩展：R30 文件关联 / R31 PATH / R32 chkdsk / R38 WinRE / R33 闭环")
+print("=" * 62)
+try:
+    chk(all(hasattr(S, n) for n in ("file_assoc_scan", "file_assoc_fix", "path_env_scan",
+                                    "path_env_fix", "chkdsk_scan", "winre_scan", "winre_fix")),
+        "server 导出 R30/R31/R32/R38 入口")
+    import services.sysfix_ext as _sx
+    _ra2 = _sx.scan_file_assoc()
+    chk(isinstance(_ra2, dict) and _ra2.get("ok") and isinstance(_ra2.get("problems"), list),
+        "R30 scan_file_assoc 返回 {ok, problems}")
+    _rp2 = _sx.scan_path_env()
+    chk(_rp2.get("ok") and "user" in _rp2 and "machine" in _rp2
+        and "entries" in _rp2["user"],
+        "R31 scan_path_env 返回 user / machine 两段")
+    _ents2, _bad2 = _sx._analyze_path("C:\\A;C:\\A;C:\\NoSuch_XYZ_999;;%SystemRoot%\\System32")
+    chk(_bad2 == [1, 2, 3], "R31 PATH 分析：重复 / 不存在 / 空项 识别准确（%s）" % _bad2)
+    chk("reagentc /info" in _sx._WINRE_PS and "reagentc /enable" in _sx._WINRE_ENABLE_PS,
+        "R38 WinRE 脚本：reagentc /info + /enable")
+    import inspect as _ins2
+    chk('["chkdsk", drive, "/scan"]' in _ins2.getsource(_sx.chkdsk_scan),
+        "R32 chkdsk 命令固定为只读 /scan（无 /f）")
+    _sr5 = win.pages.get("sysrepair")
+    chk(all(hasattr(_sr5, n) for n in (
+        "btn_assoc_scan", "btn_assoc_fix", "tb_assoc", "scan_assoc", "fix_assoc",
+        "btn_path_scan", "btn_path_fix", "tb_path", "scan_path", "fix_path",
+        "btn_winre_scan", "btn_winre_fix", "scan_winre", "fix_winre",
+        "btn_chkdsk", "chkdsk_out", "do_chkdsk")),
+        "R30/R31/R32/R38 按钮 / 表格 / 方法齐全")
+    _sr5.scan_assoc()
+    chk(_sr5.btn_assoc_fix.isEnabled() == (_sr5.tb_assoc.rowCount() > 0),
+        "R30 文件关联：修复按钮可用性与扫描结果一致")
+    _sr5.scan_path()
+    chk(_sr5.btn_path_fix.isEnabled() == (_sr5.tb_path.rowCount() > 0),
+        "R31 PATH：清理按钮可用性与扫描结果一致")
+    chk("def fix_selected" in io.open(
+            os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                         "pages", "healthcheck.py"), encoding="utf-8").read()
+        and callable(getattr(S, "health_fix", None)),
+        "R33 体检→修复闭环已具备（health_fix + 修复所选 / 点击行跳转）")
+except Exception as _e:
+    chk(False, "系统修复扩展 95 断言异常：%r" % _e)
 
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:

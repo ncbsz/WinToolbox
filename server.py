@@ -697,6 +697,15 @@ from services.sysfix import (
     scan_critical_disabled as critical_services_scan,
     fix_critical_services as critical_services_fix,
 )
+from services.sysfix_ext import (
+    scan_file_assoc as file_assoc_scan,
+    fix_file_assoc as file_assoc_fix,
+    scan_path_env as path_env_scan,
+    fix_path_env as path_env_fix,
+    chkdsk_scan,
+    scan_winre as winre_scan,
+    fix_winre as winre_fix,
+)
 
 
 from services.power import (
