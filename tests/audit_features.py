@@ -6929,6 +6929,74 @@ try:
 except Exception as _e:
     chk(False, "99 空间树图断言异常：%r" % _e)
 
+# ================= 100 注册表清理：前导反斜杠备份 / 受保护项预检 / 汇总文案 =================
+try:
+    import winreg as _wr100
+    import services._win as _W100
+    import services.cleanup as _C100
+    _T100 = "Software\\WTB_AuditRegTest\\CLSID\\{T100}\\LocalServer32"
+    _k100 = _wr100.CreateKey(_wr100.HKEY_CURRENT_USER, _T100)
+    _wr100.SetValueEx(_k100, "", 0, _wr100.REG_SZ, '"C:\\NoSuchDir\\t100.exe"')
+    _wr100.CloseKey(_k100)
+    chk(_W100.reg_can_write("HKCU", _T100, "") == "ok",
+        "reg_can_write：可写的 HKCU 键返回 ok")
+    _bk100 = _W100._reg_backup("HKCU", "\\" + _T100, "audit100")
+    chk(bool(_bk100) and os.path.exists(_bk100),
+        "前导反斜杠路径也能备份成功（扫描器给的 HKCR path 带前导 \\）")
+    if _bk100 and os.path.exists(_bk100):
+        os.remove(_bk100)
+    _res100 = _C100.registry_issue_clean([{
+        "kind": "invalid_com_server", "hive": "HKCU", "path": "\\" + _T100,
+        "value": "", "why": "COM 类的 LocalServer32 指向的文件不存在：C:\\NoSuchDir\\t100.exe"}])
+    chk(len(_res100) == 1 and _res100[0].get("ok") and _res100[0].get("reason") == "",
+        "带前导 \\ 的无效项：备份+删除+复核成功（不再「跳过（备份失败，未删除）」）")
+    if _res100 and _res100[0].get("backup") and os.path.exists(_res100[0]["backup"]):
+        os.remove(_res100[0]["backup"])
+    try:
+        _wr100.OpenKey(_wr100.HKEY_CURRENT_USER, _T100, 0, _wr100.KEY_READ)
+        _gone100 = False
+    except FileNotFoundError:
+        _gone100 = True
+    chk(_gone100, "清理后测试键真的被删掉了")
+    try:
+        _W100._delete_tree(_wr100.HKEY_CURRENT_USER, "Software\\WTB_AuditRegTest")
+    except Exception:
+        pass
+    _res101 = _C100.registry_issue_clean([{
+        "kind": "x", "hive": "HKCU", "path": "\\" + _T100, "value": "", "why": "t"}])
+    chk(_res101[0].get("reason") == "gone" and not _res101[0].get("ok"),
+        "已不存在的项 → reason=gone（不再算删除失败）")
+    _orig_cw100 = _C100.reg_can_write
+    _orig_adm100 = _C100.is_admin
+    try:
+        _C100.reg_can_write = lambda *a, **k: "denied"
+        _C100.is_admin = lambda: True
+        _r102 = _C100.registry_issue_clean([{
+            "kind": "x", "hive": "HKCR", "path": "\\CLSID\\{X}", "value": "", "why": "t"}])
+        _C100.is_admin = lambda: False
+        _r103 = _C100.registry_issue_clean([{
+            "kind": "x", "hive": "HKCR", "path": "\\CLSID\\{X}", "value": "", "why": "t"}])
+    finally:
+        _C100.reg_can_write = _orig_cw100
+        _C100.is_admin = _orig_adm100
+    chk(_r102[0].get("reason") == "protected" and _r103[0].get("reason") == "no_admin",
+        "无写权限：管理员→protected / 非管理员→no_admin（动手前预检，不删不改）")
+    _st100 = S.registry_issue_stats([
+        {"cat": "com_ref", "weak": False, "protected": True},
+        {"cat": "com_ref", "weak": False},
+    ])
+    chk(_st100 and _st100[0][2] == 2 and _st100[0][3] == 1,
+        "registry_issue_stats：受系统保护项不计入默认勾选数")
+    _srv100 = io.open(os.path.join(_root, "server.py"), encoding="utf-8").read()
+    chk('x["protected"] = True' in _srv100,
+        "registry_issues_scan：管理员下标记受系统保护项（protected）")
+    _rt100 = io.open(os.path.join(_root, "pages", "regtool.py"), encoding="utf-8").read()
+    chk("受系统保护（管理员也无权删除），已自动跳过" in _rt100
+        and 'x["_checked"] = not bool(x.get("weak")) and not bool(x.get("protected"))' in _rt100,
+        "注册表清理：受保护项默认不勾 + 结果按原因汇总（不再逐条堆内部报错）")
+except Exception as _e:
+    chk(False, "100 注册表清理体验断言异常：%r" % _e)
+
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
     for f in FAIL:

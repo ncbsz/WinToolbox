@@ -57,6 +57,7 @@ from services._win import (
     reg_write,
     _delete_tree,
     reg_delete,
+    reg_can_write,
     svc_running,
     MEMORYSTATUSEX,
     FILETIME,
@@ -6801,6 +6802,20 @@ def registry_issues_scan(kinds=None, clsid_cap=20000, ext_cap=20000, cap=6000,
             x["cat"] = cat
             x.setdefault("weak", cat in REG_CAT_WEAK or bool(x.get("weak")))
             out.append(x)
+    # 管理员下顺手标出「受系统保护、删不掉」的项（TrustedInstaller 保护的 CLSID 等）：
+    # 界面默认不勾、清理时直接跳过，不再让用户点了以后看到一堆「删除失败」。
+    # 非管理员不标（那时 denied 只代表「没提权」，区分不了）。
+    if is_admin():
+        for x in out:
+            if x.get("protected"):
+                continue
+            try:
+                hv = x.get("hive") or ""
+                if reg_can_write(hv, (x.get("path") or "").lstrip("\\"),
+                                 x.get("value") or "") == "denied":
+                    x["protected"] = True
+            except Exception:
+                pass
     total = len(out)
     final = out[:cap_eff]
     if stats is not None:
@@ -6844,7 +6859,7 @@ def registry_issue_stats(issues):
         c = x.get("cat") or "other"
         e = cnt.setdefault(c, [0, 0])
         e[0] += 1
-        if not x.get("weak"):
+        if not x.get("weak") and not x.get("protected"):
             e[1] += 1
     rows = [(c, REG_CAT_NAMES.get(c, c), v[0], v[1]) for c, v in cnt.items()]
     rows.sort(key=lambda r: -r[2])

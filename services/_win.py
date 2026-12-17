@@ -243,6 +243,7 @@ def _delete_tree(root, sub):
 
 def reg_delete(path, value):
     hive, sub = split_hive(path)
+    sub = sub.lstrip("\\")            # 容忍 "\CLSID\..." 这类带前导反斜杠的写法
     root = _HIVE_KEYS.get(hive)
     if root is None:
         raise ValueError("不支持的注册表根：%s" % hive)
@@ -268,6 +269,35 @@ def reg_delete(path, value):
         return False
     except OSError:
         return False
+
+
+_DELETE_ACCESS = 0x00010000          # winnt.h: DELETE
+
+
+def reg_can_write(hive, sub, value=""):
+    """只读探测「这一项当前进程删得掉吗」→ "ok" / "denied" / "missing"。
+
+    用来在**动手之前**把「受系统保护（TrustedInstaller 保护，管理员也只读）」的项
+    挑出来跳过并如实说明 —— 否则会先备份成功、再删除失败，用户看到一堆
+    「删除失败」以为功能坏了（实测：Windows 自带的 CLSID 键 Administrators 只有
+    ReadKey，只有 TrustedInstaller 有 FullControl）。
+    """
+    root = _HIVE_KEYS.get(hive)
+    sub = (sub or "").strip().lstrip("\\/")
+    if winreg is None or root is None or not sub:
+        return "denied"
+    acc = winreg.KEY_SET_VALUE if value else _DELETE_ACCESS
+    try:
+        with winreg.OpenKey(root, sub, 0, acc):
+            return "ok"
+    except FileNotFoundError:
+        return "missing"
+    except PermissionError:
+        return "denied"
+    except OSError as e:
+        if getattr(e, "winerror", 0) == 5:
+            return "denied"
+        return "missing" if getattr(e, "winerror", 0) == 2 else "ok"
 
 
 # system info / metrics
@@ -467,6 +497,10 @@ def _reg_backup(hive, sub, stamp):
     """
     name = _HIVE_NAMES.get(hive)
     root = _HIVE_KEYS.get(hive)
+    # ⚠️ 必须先剥掉前导反斜杠：扫描器给出的 HKCR 项 path 形如
+    # "\CLSID\{...}\LocalServer32"，而 winreg.OpenKey 不认前导 "\"
+    # （直接 FileNotFoundError）→ 表现为整批「备份失败，未删除」。
+    sub = (sub or "").strip().lstrip("\\/")
     if winreg is None or not name or not sub or root is None:
         return ""
     d = BK_REGISTRY
@@ -532,6 +566,7 @@ def _reg_backup_both(hive, sub, stamp, json_path=""):
     """
     if winreg is None:
         return {"ok": False, "reg": "", "json": "", "msg": "当前环境无法访问注册表"}
+    sub = (sub or "").strip().lstrip("\\/")
     reg = _reg_backup(hive, sub, stamp)
     if not reg:
         return {"ok": False, "reg": "", "json": "",
@@ -1147,6 +1182,7 @@ def _reg_backup_values(hive, sub, stamp, names):
     """
     root = _HIVE_KEYS.get(hive)
     name = _HIVE_NAMES.get(hive)
+    sub = (sub or "").strip().lstrip("\\/")
     if winreg is None or root is None or not name or not sub:
         return ""
     lines = []

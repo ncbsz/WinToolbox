@@ -40,7 +40,9 @@ from services._win import (
     _reg_key_exists,
     _reg_values,
     _subkeys,
+    is_admin,
     ps,
+    reg_can_write,
     reg_delete,
     reg_read,
     run,
@@ -310,38 +312,73 @@ def reg_delete_tree(hive, sub):
 
 
 def registry_issue_clean(items, stamp=None):
-    """清理选中的无效注册表项：**先备份 → 再删 → 回读复核**，逐条如实报告。"""
+    """清理选中的无效注册表项：**先备份 → 再删 → 回读复核**，逐条如实报告。
+
+    `reason` 标明未处理的原因（界面按它汇总成一句人话，不再把内部错误堆给用户）：
+      ""          已清理
+      "gone"      扫描后已不存在（无需处理）
+      "protected" 受系统保护（TrustedInstaller 保护，管理员也无权删除）→ 动手前就跳过
+      "no_admin"  当前不是管理员，需要提权
+      "backup"    备份失败（安全起见未删除）
+      "delete"    删除失败
+      "other"     其它（不支持的 hive / 空路径 / 异常）
+    """
     stamp = stamp or time.strftime("%Y%m%d_%H%M%S")
     out = []
+    _adm = is_admin()
     for it in items or []:
         hive, path = it.get("hive"), (it.get("path") or "")
         value = it.get("value")
         rec = {"kind": it.get("kind"), "why": it.get("why"),
-               "hive": hive, "path": path, "value": value, "ok": False, "note": ""}
+               "hive": hive, "path": path, "value": value, "ok": False,
+               "note": "", "reason": ""}
         if hive not in ("HKLM", "HKCU", "HKCR") or not path:
             rec["note"] = "拒绝（不受支持的 hive 或空路径）"
+            rec["reason"] = "other"
             out.append(rec)
             continue
-        bk = _reg_backup(hive, path, stamp)          # 备份失败就不删
+        sub = path.lstrip("\\")           # 扫描器给的 HKCR path 带前导 "\"
+        # 动手前先探测写权限：受系统保护 / 缺管理员权限的项直接跳过并说明原因，
+        # 不再走「备份成功 → 删除失败」让用户以为功能坏了。
+        can = reg_can_write(hive, sub, value or "")
+        if can == "missing":
+            rec["note"] = "已不存在（无需处理）"
+            rec["reason"] = "gone"
+            out.append(rec)
+            continue
+        if can == "denied":
+            if _adm:
+                rec["note"] = "受系统保护（无写入权限），已跳过"
+                rec["reason"] = "protected"
+            else:
+                rec["note"] = "需要管理员权限，已跳过"
+                rec["reason"] = "no_admin"
+            out.append(rec)
+            continue
+        bk = _reg_backup(hive, sub, stamp)          # 备份失败就不删
         if not bk:
-            rec["note"] = "跳过（备份失败，未删除）"
+            rec["note"] = "备份失败（安全起见未删除）"
+            rec["reason"] = "backup"
             out.append(rec)
             continue
         rec["backup"] = bk
         try:
-            ok = reg_delete(hive + path, value)
+            ok = reg_delete(hive + "\\" + sub, value)
         except Exception as e:
             rec["note"] = "删除异常：%s" % str(e)[:60]
+            rec["reason"] = "delete"
             out.append(rec)
             continue
         if not ok:
             rec["note"] = "删除失败"
+            rec["reason"] = "delete"
             out.append(rec)
             continue
         # 回读复核：值/键真的没了吗
-        ex, _t, _d = reg_read(hive + path, value if value else "")
+        ex, _t, _d = reg_read(hive + "\\" + sub, value if value else "")
         if value and ex:
             rec["note"] = "复核失败：值仍存在"
+            rec["reason"] = "delete"
             out.append(rec)
             continue
         rec["ok"] = True

@@ -337,7 +337,8 @@ class RegistryToolsPage(Page):
             self.win.idle()
             self.issues = list(r or [])
             for x in self.issues:
-                x["_checked"] = not bool(x.get("weak"))
+                # 低置信项 / 受系统保护项（管理员也删不掉）都默认不勾
+                x["_checked"] = not bool(x.get("weak")) and not bool(x.get("protected"))
             self._issue_stats = dict(stats)
             self._fill_issue_cat()
             self._render_issues()
@@ -396,6 +397,10 @@ class RegistryToolsPage(Page):
                                 "、".join(S.REG_CAT_NAMES.get(c, c) for c in sk[:3]),
                                 "…" if len(sk) > 3 else "",
                                 s.get("shown") or 0))
+        _prot_n = sum(1 for x in (self.issues or []) if x.get("protected"))
+        if _prot_n:
+            msgs_info.append("有 %d 项<b>受系统保护</b>（Windows 组件，管理员也无权删除）"
+                             "→ 已默认不勾，清理时会自动跳过，不会报错。" % _prot_n)
         if msgs_warn or msgs_info:
             c_warn = T.get_color("WARN", self.win.dark)
             c_info = T.get_color("TEXT2", self.win.dark)
@@ -424,7 +429,7 @@ class RegistryToolsPage(Page):
         self.mp_issue_cat.set_items(
             [(None, "全部", "不过滤（= 不勾任何具体分类）")]
             + [(cid, "%s（%d）" % (name, cnt),
-                "%s\n共 %d 项，其中 %d 项默认已勾选（低置信项需自行确认）"
+                "%s\n共 %d 项，其中 %d 项默认已勾选（低置信 / 受系统保护项默认不勾）"
                 % (S.REG_CAT_DESC.get(cid, ""), cnt, strong))
                for cid, name, cnt, strong in S.registry_issue_stats(self.issues)])
 
@@ -445,6 +450,7 @@ class RegistryToolsPage(Page):
             if want and (x.get("cat") or "") not in want:
                 continue
             weak = bool(x.get("weak"))
+            protected = bool(x.get("protected"))
             if fold and weak:
                 _fold_n += 1
                 _cn = x.get("cat") or ""
@@ -458,8 +464,9 @@ class RegistryToolsPage(Page):
             chk.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
             chk.setCheckState(Qt.Checked if x.get("_checked") else Qt.Unchecked)
             chk.setData(Qt.UserRole, idx)
-            chk.setToolTip("低置信项：默认不勾，确认它确实没用了再勾"
-                           if weak else "")
+            chk.setToolTip("低置信项：默认不勾，确认它确实没用了再勾" if weak else
+                           ("受系统保护（管理员也无权删除），默认不勾；清理时也会自动跳过"
+                            if protected else ""))
             t.setItem(i, 0, chk)
             loc = "%s%s" % (x["hive"], x["path"])
             for col, val in ((1, S.REG_CAT_NAMES.get(x.get("cat"), x.get("cat") or "")),
@@ -542,10 +549,14 @@ class RegistryToolsPage(Page):
         detail = "\n".join("· %s：%d 项" % (k, n)
                            for k, n in sorted(by.items(), key=lambda p: -p[1]))
         low = [x for x in sel if x.get("weak")]
+        prot = [x for x in sel if x.get("protected")]
         extra = ""
         if low:
-            extra = ("\n\n⚠️ 其中 %d 项属于<b>低置信</b>项（本来默认没勾）—— "
-                     "删掉可能影响仍在使用的程序，请确认清楚。" % len(low))
+            extra += ("\n\n⚠️ 其中 %d 项属于<b>低置信</b>项（本来默认没勾）—— "
+                      "删掉可能影响仍在使用的程序，请确认清楚。" % len(low))
+        if prot:
+            extra += ("\n\n· 其中 %d 项<b>受系统保护</b>（管理员也无权删除），"
+                      "清理时会自动跳过。" % len(prot))
         if not confirm(self, "清理无效注册表项",
                        "将处理 %d 项，按分类：\n%s\n\n"
                        "每一项都会先导出 .reg 备份到 backup 目录，"
@@ -574,12 +585,33 @@ class RegistryToolsPage(Page):
             except Exception:
                 pass        # 刻意静默：记账失败不能把"清理完成"的提示搞没
             self.scan_issues()
-            msg = "已清理 %d 项" % len(ok)
+            # 结果按原因汇总（不把内部报错逐条堆给用户）：受系统保护 / 缺管理员 /
+            # 已不存在都属正常跳过；只有备份失败、删除失败才列明细。
+            msg = ("已清理 %d 项" % len(ok)) if ok else "没有清理任何项"
             if bad:
-                msg += "，%d 项未处理：\n" % len(bad) + "\n".join(
-                    "· %s（%s）" % ((x.get("why") or "")[:40], x.get("note"))
-                    for x in bad[:8])
-            info(self, msg + "\n\n备份可在「备份还原中心」一键还原。")
+                groups = {}
+                for x in bad:
+                    groups.setdefault(x.get("reason") or "other", []).append(x)
+                labels = (
+                    ("protected", "受系统保护（管理员也无权删除），已自动跳过"),
+                    ("no_admin", "需要管理员权限，请以管理员身份重新运行"),
+                    ("gone", "已不存在，无需处理"),
+                    ("backup", "备份失败，安全起见未删除"),
+                    ("delete", "删除失败"),
+                    ("other", "其它原因未处理"),
+                )
+                lines = []
+                for k, lab in labels:
+                    xs = groups.get(k) or []
+                    if not xs:
+                        continue
+                    lines.append("· %s：%d 项" % (lab, len(xs)))
+                    if k in ("backup", "delete", "other"):
+                        for x in xs[:2]:
+                            lines.append("    %s（%s）" % (
+                                (x.get("why") or "")[:44], x.get("note") or ""))
+                msg += "\n\n未处理 %d 项：\n%s" % (len(bad), "\n".join(lines))
+            info(self, "清理结果", msg + "\n\n备份可在「备份还原中心」一键还原。")
 
         Tasks.run(self, lambda: S.registry_issue_clean(sel), done,
                   on_fail=lambda m: (self.win.idle(), warn(self, "清理失败", m))[1])
