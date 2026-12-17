@@ -300,13 +300,15 @@ class FloatMonitor(QWidget):
 
     # ---------------------------------------------------------------- 数据
     def refresh(self):
-        if self._busy or not self.isVisible():
+        """分两路并行取数：快数据（CPU/主频/内存）先上屏，慢数据
+        （perf_stats 首次 PDH 冷启动可达 2~3s / 网络 1.2s / 显存）后台补齐。
+        旧实现串行取 6 个源，首次打开要等 4~5 秒小窗才有数字。"""
+        if not self.isVisible():
             return
-        self._busy = True
         self._tick_i += 1
         slow = (self._tick_i % 2 == 1)          # 网络 2 秒一次
 
-        def work():
+        def work_fast():
             out = {}
             try:
                 out["cpu"] = S.cpu_percent()
@@ -323,6 +325,10 @@ class FloatMonitor(QWidget):
                 out["mem_total_gb"] = m.ullTotalPhys / _GB
             except Exception:
                 pass
+            return out
+
+        def work_slow():
+            out = {}
             try:
                 p = S.perf_stats() or {}
                 out["cpu_temp"] = p.get("cpu_temp")
@@ -352,13 +358,39 @@ class FloatMonitor(QWidget):
                     pass
             return out
 
-        Tasks.run(self, work, self._got,
-                  on_fail=lambda _m: setattr(self, "_busy", False))
+        if not getattr(self, "_busy_fast", False):
+            self._busy_fast = True
+            Tasks.run(self, work_fast, self._part_got_fast,
+                      on_fail=lambda _m: setattr(self, "_busy_fast", False))
+        if not getattr(self, "_busy_slow", False):
+            self._busy_slow = True
+            Tasks.run(self, work_slow, self._part_got_slow,
+                      on_fail=lambda _m: setattr(self, "_busy_slow", False))
+
+    def _merge(self, d):
+        if d:
+            self._last.update(d)
+        self._render(self._last)
+
+    def _part_got_fast(self, d):
+        self._busy_fast = False
+        try:
+            self._merge(d or {})
+        except RuntimeError:
+            pass
+
+    def _part_got_slow(self, d):
+        self._busy_slow = False
+        try:
+            self._merge(d or {})
+        except RuntimeError:
+            pass
 
     def _got(self, d):
-        self._busy = False
+        """兼容旧调用：整包数据回来（一次性合并并渲染）。"""
         self._last = d or {}
         self._render(self._last)
+        self._busy_fast = self._busy_slow = False
 
     @staticmethod
     def _mbs(v):
