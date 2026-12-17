@@ -361,6 +361,7 @@ from services.disk import (
     _ata_taskfile,
     _ata_scsi_cdb,
     _parse_ata_smart,
+    _parse_ata_thresholds,
     _ata_smart,
     _ata_smart_via_ata,
     _ata_smart_via_scsi,
@@ -706,6 +707,14 @@ from services.sysfix_ext import (
     chkdsk_scan,
     scan_winre as winre_scan,
     fix_winre as winre_fix,
+)
+
+from services.sysfix_adv import (
+    adv_diag_all as adv_diag_readonly,
+    diag_wmi_state as wmi_state_diag,
+    diag_bcd_state as bcd_state_diag,
+    diag_acl_state as acl_state_diag,
+    diag_update_tasks_state as upd_tasks_diag,
 )
 
 

@@ -32,6 +32,93 @@ class SysRepairPage(Page):
         self._build_ext_tab()
         self._build_file_tab()
         self._build_crash_tab()
+        self._build_adv_tab()
+
+    # ==================================================================
+    # 页签 6：高级诊断（只读：R34 WMI / R35 BCD / R36 ACL / R39 更新任务）
+    # ==================================================================
+    def _build_adv_tab(self):
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setContentsMargins(0, 10, 0, 0)
+        v.setSpacing(12)
+
+        f, vv = card("高级诊断（只读）")
+        vv.addWidget(notice(
+            "只读检测：WMI 仓库 / 引导 BCD / 权限 ACL / 更新编排任务。"
+            "不改任何系统设置，异常只给文字处置建议。", "info"))
+        hb = QHBoxLayout()
+        hb.setSpacing(8)
+        self.btn_adv = btn("开始只读检测", "Primary", on_click=self.do_adv_diag)
+        hb.addWidget(self.btn_adv)
+        hb.addStretch(1)
+        self.pill_adv = pill("未检测", "")
+        hb.addWidget(self.pill_adv)
+        vv.addLayout(hb)
+
+        self.tb_adv = make_table(["检查项", "结果", "详情"])
+        self.tb_adv.setMinimumHeight(170)
+        vv.addWidget(self.tb_adv)
+
+        self.adv_out = QTextBrowser()
+        self.adv_out.setMinimumHeight(150)
+        self.adv_out.setStyleSheet(self._tb_qss())
+        self.adv_out.setPlainText("尚未检测。点「开始只读检测」查看 WMI / BCD / ACL / 更新任务状态。")
+        vv.addWidget(self.adv_out)
+
+        v.addWidget(f)
+        v.addStretch(1)
+        self.tabs.addTab(w, "高级诊断")
+
+    def do_adv_diag(self):
+        self.win.busy("正在做只读检测（WMI / BCD / ACL / 更新任务）…")
+        self.pill_adv.setText("检测中…")
+        Tasks.run(self, S.adv_diag_readonly, self._got_adv,
+                  on_fail=lambda m: (self.win.idle(), self.pill_adv.setText("检测失败"),
+                                     warn(self, "高级诊断失败", m))[2])
+
+    def _got_adv(self, r):
+        self.win.idle()
+        r = r or {}
+        items = r.get("items") or []
+        rows = []
+        for it in items:
+            rows.append([it.get("name") or "", it.get("title") or "",
+                         "；".join((it.get("lines") or [])[:2])])
+        fill_table(self.tb_adv, rows)
+        self.tb_adv.setColumnWidth(0, 120)
+        self.tb_adv.setColumnWidth(1, 260)
+        bad = int(r.get("bad") or 0)
+        self.pill_adv.setText(("需注意 %d 项 · 共 %d 项" % (bad, len(items))) if bad
+                              else ("全部正常 · %d 项" % len(items)))
+        out = [r.get("note") or ""]
+        for it in items:
+            out.append("")
+            out.append("【%s】%s" % (it.get("name") or "", it.get("title") or ""))
+            for ln in (it.get("lines") or []):
+                out.append("  · " + str(ln))
+        self.adv_out.setPlainText("\n".join(out).strip())
+
+    # 搜索结果标题关键词 → 页签下标（精确到功能：搜「蓝屏」→ 蓝屏诊断，搜「打印」→ 服务与缓存修复）
+    _TAB_KW = (
+        (5, ("wmi", "bcd", "acl", "权限", "updateorchestrator", "更新计划任务",
+             "编排任务", "高级诊断", "只读检测")),
+        (4, ("蓝屏", "意外重启", "minidump", "dump")),
+        (3, ("dism", "sfc", "chkdsk", "磁盘错误", "系统文件")),
+        (2, ("文件关联", "默认程序", "path", "环境变量", "winre", "恢复环境")),
+        (1, ("打印", "音频", "声音", "时间", "图标", "字体", "关键服务", "缩略图")),
+        (0, ("更新", "esp", "残留", "0x", "错误码", "阶段", "修复历史")),
+    )
+
+    def focus_feature(self, title):
+        """全局搜索点进本页时切到对应页签。"""
+        t = (title or "").lower()
+        if not t:
+            return
+        for idx, kws in self._TAB_KW:
+            if idx < self.tabs.count() and any(k in t for k in kws):
+                self.tabs.setCurrentIndex(idx)
+                return
 
     # ==================================================================
     # 页签 1：Windows 更新修复

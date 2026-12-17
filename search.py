@@ -301,6 +301,15 @@ SEARCH_EXTRA = {
         ("蓝屏诊断", "读 Minidump/MEMORY.DMP + 事件 41/1001/6008 给中文排查方向"),
         ("蓝屏", "蓝屏 / 意外重启只读诊断"),
         ("修复历史", "修复前记原状态，可在撤销中心回滚服务启动类型"),
+        ("WMI 仓库", "只读检测：winmgmt 服务状态 + 仓库一致性校验（不改仓库）"),
+        ("WMI 检测", "只读诊断：WMI 服务 / 仓库是否正常"),
+        ("引导 BCD", "只读检测：固件类型 / bcdedit 可读性 / ESP 是否存在"),
+        ("BCD", "引导配置（BCD）只读检测（不改 BCD）"),
+        ("权限 ACL", "只读检测：用户目录 / System32 ACL、桌面可列举、Deny 项"),
+        ("ACL 权限", "ACL 只读体检（icacls / Get-Acl 口径）"),
+        ("更新编排任务", "只读检测 UpdateOrchestrator 计划任务是否缺失（不自动重建）"),
+        ("UpdateOrchestrator", "Windows 更新编排计划任务缺失检测"),
+        ("高级诊断", "系统修复 → 高级诊断（只读：WMI / BCD / ACL / 更新任务）"),
     ),
     # 1.7 系统快照：搜索"快照/回滚/时间点/还原系统状态"都命中
     "snapshot": (
@@ -464,6 +473,7 @@ class SearchBox(QWidget):
                 it = QListWidgetItem("%s  ——  %s" % (e.title, e.page))
                 it.setToolTip(e.desc)
                 it.setData(Qt.UserRole, e.key)
+                it.setData(Qt.UserRole + 1, e.title)     # 供点进页面后定位页签
                 self.popup.addItem(it)
             self.popup.setCurrentRow(0)
         w = max(280, self.width())
@@ -484,17 +494,20 @@ class SearchBox(QWidget):
             it = self.popup.item(row)
             key = it.data(Qt.UserRole)
             if key:
-                self._commit(key)
+                self._commit(key, it.data(Qt.UserRole + 1))
 
     def _on_clicked(self, item):
         key = item.data(Qt.UserRole)
         if key:
-            self._commit(key)
+            self._commit(key, item.data(Qt.UserRole + 1))
 
-    def _commit(self, key):
+    def _commit(self, key, title=None):
         self._close()
         self.ed.clear()
         self.win.goto(key)
+        fn = getattr(self.win, "_search_focus_tab", None)
+        if callable(fn):
+            fn(key, title)                   # 定位到功能所在页签（如 蓝屏 → 蓝屏诊断）
         self.win.setFocus()                      # 焦点交还主窗口
 
     def _move(self, d):

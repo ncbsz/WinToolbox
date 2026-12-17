@@ -6,6 +6,7 @@
 # -*- coding: utf-8 -*-
 """
 """
+import concurrent.futures
 import ctypes
 import ctypes.wintypes as wt
 import glob
@@ -367,16 +368,18 @@ def _nvme_smart(disk_no):
             pass
 
 
-def _ata_taskfile():
-    """返回 ATA **SMART READ DATA**（命令 0xB0/子命令 0xD0）要填的 8 字节任务文件。
+def _ata_taskfile(subcmd=None):
+    """返回 ATA **SMART READ DATA / READ THRESHOLDS**（命令 0xB0）要填的 8 字节任务文件。
+    `subcmd` 默认 0xD0（READ DATA）；READ THRESHOLDS 传 0xD1，其余寄存器（含固定签名）相同。
     """
-    return (_ATA_SMART_READ_DATA, 0x01,
+    return (_ATA_SMART_READ_DATA if subcmd is None else subcmd, 0x01,
             _ATA_SMART_LBA_HIGH, _ATA_SMART_LBA_MID, _ATA_SMART_LBA_HIGH,
             0x00, _ATA_CMD_SMART, 0x00)
 
 
-def _ata_scsi_cdb():
+def _ata_scsi_cdb(subcmd=None):
     """返回 **ATA PASS-THROUGH(16)**（opcode 0x85）的 16 字节 CDB。
+    `subcmd` 默认 0xD0（READ DATA）；READ THRESHOLDS 传 0xD1（只换 FEATURES 字节）。
                    （bit0 = EXTEND，这里必须 0：不用 48 位扩展寄存器）
         [2]  0x2E  bit5 CK_COND | bit3 T_DIR(设备→主机) | bit2 BYT_BLOK |
                    T_LENGTH(bit1-0) = 2（长度放在 FEATURES 寄存器）
@@ -401,7 +404,7 @@ def _ata_scsi_cdb():
     """
     _cdb = bytearray(16)
     for _i, _v in ((0, 0x85), (1, 0x08), (2, 0x2E),
-                   (3, _ATA_SMART_READ_DATA), (5, 0x01),
+                   (3, _ATA_SMART_READ_DATA if subcmd is None else subcmd), (5, 0x01),
                    (7, _ATA_SMART_LBA_HIGH), (9, _ATA_SMART_LBA_MID),
                    (11, _ATA_SMART_LBA_HIGH), (14, _ATA_CMD_SMART)):
         _cdb[_i] = _v
@@ -490,9 +493,23 @@ def _parse_ata_smart(raw):
     hours = _raw32(0x09)
     if hours is not None and not (0 <= hours <= 200000):
         hours = None                      # 明显离谱（盘没填 / 计数器回绕）→ 当读不到
+    # ---- 通电次数（0x0D）与主机总读写量（0xF1 写入 / 0xF2 读取，LBA 数）--------
     power_cycles = _raw32(0x0D)
     if power_cycles is not None and not (0 <= power_cycles <= 10000000):
         power_cycles = None
+    # 0xF1/0xF2 是 6 字节 LBA 计数（**不是**低 4 字节），按 512 字节/扇区换算。
+    # 0 或缺失多为厂商没填 → 当读不到（显示 —，不报「0 字节」假数据）。
+    def _total_bytes(aid):
+        r6 = attrs.get(aid)
+        if r6 is None or len(r6) < 6:
+            return None
+        n = int.from_bytes(r6[:6], "little")
+        if not (0 < n < (1 << 40)):
+            return None
+        return n * 512
+
+    data_write = _total_bytes(0xF1)
+    data_read = _total_bytes(0xF2)
     media_err = _raw32(0x05)
     if media_err is not None and not (0 <= media_err <= 2 ** 31 - 1):
         media_err = None
@@ -514,6 +531,8 @@ def _parse_ata_smart(raw):
         "wear": wear,
         "hours": hours,
         "power_cycles": power_cycles,
+        "data_read": data_read,
+        "data_write": data_write,
         "media_err": media_err,
         "pending": pending,
         "uncorr": uncorr,
@@ -553,8 +572,12 @@ def _ata_smart(disk_no):
     try:
         res = _ata_smart_via_ata(h)
         if res:
+            _apply_ata_thresholds(res, _ata_read_block(h, _ATA_SMART_READ_THRESHOLDS))
             return res
-        return _ata_smart_via_scsi(h)
+        res = _ata_smart_via_scsi(h)
+        if res:
+            _apply_ata_thresholds(res, _ata_read_block(h, _ATA_SMART_READ_THRESHOLDS, "scsi"))
+        return res
     except Exception:
         return None                       # 刻意静默：读不到就当没发生
     finally:
@@ -636,6 +659,83 @@ def _ata_smart_via_scsi(h):
     if req.DataTransferLength <= 0:       # 有驱动回填 0 表示"一个字节都没读到"
         return None
     return _parse_ata_smart(data.raw[:512])
+
+
+_ATA_SMART_READ_THRESHOLDS = 0xD1
+
+
+def _parse_ata_thresholds(raw):
+    """解析 SMART READ THRESHOLDS 512 字节：2 字节修订号后 30×12 字节，
+    每条 byte0 = 属性 ID、byte1 = 阈值。全 0 / 长度不足 → {}。"""
+    if not raw or len(raw) < 362:
+        return {}
+    if not any(raw):
+        return {}
+    out = {}
+    for i in range(30):
+        off = 2 + i * 12
+        aid = raw[off]
+        if aid:
+            out[aid] = raw[off + 1]
+    return out
+
+
+def _ata_read_block(h, subcmd, via="ata"):
+    """同句柄再读一个 512 字节 SMART 块（READ THRESHOLDS 0xD1）。
+    失败静默返回 None（阈值只是辅助列，读不到时界面显示「—」）。"""
+    for _flags in ((_ATA_FLAGS_DATA_IN, _ATA_FLAGS_DATA_IN | _ATA_FLAGS_DRDY_REQUIRED)
+                   if via == "ata" else (None,)):
+        data = ctypes.create_string_buffer(512)
+        ctypes.memset(data, 0, 512)
+        ret = wt.DWORD(0)
+        if via == "ata":
+            req = _ATA_PASS_THROUGH_DIRECT()
+            ctypes.memset(ctypes.byref(req), 0, ctypes.sizeof(req))
+            req.Length = ctypes.sizeof(req)
+            req.AtaFlags = _flags
+            req.DataTransferLength = 512
+            req.TimeOutValue = _ATA_SMART_TIMEOUT
+            req.DataBuffer = ctypes.cast(data, ctypes.c_void_p)
+            for _i, _v in enumerate(_ata_taskfile(subcmd)):
+                req.CurrentTaskFile[_i] = _v
+            _sz = ctypes.sizeof(req)
+            ok = _k32.DeviceIoControl(h, _IOCTL_ATA_PASS_THROUGH_DIRECT,
+                                      ctypes.byref(req), _sz, ctypes.byref(req), _sz,
+                                      ctypes.byref(ret), None)
+            if not ok or (req.CurrentTaskFile[6] & 0x01):
+                continue
+            if not (0 < req.DataTransferLength <= 512):
+                continue
+        else:
+            req = _SCSI_PASS_THROUGH_DIRECT()
+            ctypes.memset(ctypes.byref(req), 0, ctypes.sizeof(req))
+            req.Length = ctypes.sizeof(req)
+            req.CdbLength = 16
+            req.SenseInfoLength = 0
+            req.DataIn = _SCSI_IOCTL_DATA_IN
+            req.DataTransferLength = 512
+            req.TimeOutValue = _ATA_SMART_TIMEOUT
+            req.DataBuffer = ctypes.cast(data, ctypes.c_void_p)
+            for _i, _v in enumerate(_ata_scsi_cdb(subcmd)):
+                req.Cdb[_i] = _v
+            _sz = ctypes.sizeof(req)
+            ok = _k32.DeviceIoControl(h, _IOCTL_SCSI_PASS_THROUGH_DIRECT,
+                                      ctypes.byref(req), _sz, ctypes.byref(req), _sz,
+                                      ctypes.byref(ret), None)
+            if (not ok) or req.ScsiStatus != 0x00 or req.DataTransferLength <= 0:
+                continue
+        raw = bytes(data.raw[:512])
+        if any(raw):
+            return raw
+    return None
+
+
+def _apply_ata_thresholds(res, raw):
+    """把阈值表写进属性行（thresh 键）；读不到时不写。"""
+    th = _parse_ata_thresholds(raw) if raw else {}
+    for a in res.get("attrs") or []:
+        a["thresh"] = th.get(a.get("id"))
+    return res
 
 
 _DISK_SMART = {"v": None, "t": 0.0, "err": ""}
@@ -804,23 +904,102 @@ def disk_smart_last_error():
     return _DISK_SMART.get("err") or ""
 
 
+_SMART_CACHE_TTL = 180
+
+
+def _smart_direct_probe(r):
+    """单块盘直读 NVMe 日志页 / ATA 属性表（只读；不修改 r，返回要合并到 row 的字段）。
+
+    · NVMe 成功：真实 已用寿命/温度/通电小时/通电次数/主机读写量/属性表；
+    · ATA 直读：归一化磨损/温度/通电小时/通电次数/重映射/待映射/不可校正/属性表
+      （含阈值）/主机读写量；
+    · 读不到：返回空（或清缺省键）—— 调用方并发调用，某块盘卡住不拖累别的盘。
+    """
+    out = {}
+    dev = r.get("dev")
+    _bn = ((r.get("bus") or "") + " " + (r.get("name") or "")).lower()
+    nv = _nvme_smart(dev)
+    if isinstance(nv, dict) and nv.get("ok") is False:
+        # 直读失败：只对「确实是 NVMe、且温度有但通电时长/损耗都没有」的盘给一句提示
+        if (_is_nvme_bus(r) and r.get("hours") is None and r.get("wear") is None
+                and r.get("temp") is not None):
+            out["sm_note"] = ("这块盘的固件/驱动不提供通电时长与损耗数据"
+                              "（NVMe SMART 直读未成功：%s）"
+                              % (nv.get("error") or "未知原因"))
+    elif nv:
+        out["nvme"] = True
+        out["attrs"] = nv.get("attrs") or []
+        out["spare"] = nv.get("spare")
+        out["crit"] = nv.get("crit")
+        out["media_err"] = nv.get("media_err")
+        out["data_read"] = nv.get("data_read")
+        out["data_write"] = nv.get("data_write")
+        out["_drop_rw"] = True        # NVMe 没有 ATA 的读写错误计数
+        if nv.get("temp") is not None:
+            out["temp"] = nv["temp"]
+        if nv.get("power_cycles") is not None:
+            out["power_cycles"] = nv["power_cycles"]
+        if nv.get("hours") is not None:
+            out["hours"] = nv["hours"]
+        if nv.get("wear") is not None:
+            out["wear"] = nv["wear"]
+            out["wear_src"] = "nvme"
+        if not nv.get("health_ok", True):
+            out["health"] = "警告"
+        return out
+    # ATA 主路径：NVMe 盘（含名字带 NVMe 的 USB 桥接盘）不走 ATA —— 发过去只会
+    # 每档等 5s 超时（两档 ATA + 一层 SCSI 最坏 15s），而且 NVMe 盘本来就不认 ATA。
+    if "nvme" in _bn:
+        out["pending"] = None
+        out["uncorr"] = None
+        out["attrs"] = []
+        if r.get("media_err") is None:
+            out["media_err"] = None
+        return out
+    at = _ata_smart(dev)
+    if not at:
+        out["pending"] = None
+        out["uncorr"] = None
+        out["attrs"] = []
+        if r.get("media_err") is None:
+            out["media_err"] = None
+        return out
+    out["ata"] = True
+    out["attrs"] = at.get("attrs") or []
+    if at.get("wear") is not None:
+        out["wear"] = at["wear"]
+        out["wear_src"] = "ata"
+    if at.get("hours") is not None:
+        out["hours"] = at["hours"]
+    if at.get("power_cycles") is not None:
+        out["power_cycles"] = at["power_cycles"]
+    if at.get("temp") is not None:
+        out["temp"] = at["temp"]
+    out["media_err"] = at.get("media_err")
+    out["pending"] = at.get("pending")
+    out["uncorr"] = at.get("uncorr")
+    if at.get("data_read") is not None:
+        out["data_read"] = at["data_read"]
+    if at.get("data_write") is not None:
+        out["data_write"] = at["data_write"]
+    return out
+
+
 def disk_smart(force=False):
     """物理磁盘健康 + SMART 计数器（Get-PhysicalDisk + Get-StorageReliabilityCounter）。
 
-    返回 [{dev, name, media, bus, health, op, size, temp, hours, wear, read_err, write_err}]
+    返回 [{dev, name, media, bus, health, op, size, temp, hours, wear, read_err, write_err, ...}]
     · health/media/bus 任何权限可读；
     · temp/hours/wear 需要管理员，非管理员返回 None（三态，绝不假装 0）；
-    · 会话内缓存 60s：PowerShell 往返 1~2s，不必每拍都跑；
-    · 分两句 PowerShell：先快速列盘，再读慢速计数器。USB 桥接盘（如 Realtek
-      RTL9210）可能让 Get-StorageReliabilityCounter 卡到超时 —— 若合在一句里，
-      整句超时后连磁盘列表都拿不到（界面全空），所以必须分开、各自超时。
+    · 会话内缓存 _SMART_CACHE_TTL 秒（切页签直接用缓存，点「刷新」才强制重读）；
+    · 3 路并行 + 独立超时：基础枚举（快）/ 计数器（USB 盘不查，避免桥接芯片挂起）/
+      每盘直读（NVMe 日志页 / ATA 属性表）。总耗时 ≈ 最慢的一路，不再相加。
     """
     now = time.monotonic()
-    if (not force) and _DISK_SMART["v"] is not None and now - _DISK_SMART["t"] < 60:
+    if (not force) and _DISK_SMART["v"] is not None and now - _DISK_SMART["t"] < _SMART_CACHE_TTL:
         return _DISK_SMART["v"]
     _DISK_SMART["err"] = ""
 
-    # ---- 第 1 句：物理盘清单（只读基础字段，快） ----
     base_script = (
         "$out=@();"
         "Get-PhysicalDisk | ForEach-Object {"
@@ -836,53 +1015,15 @@ def disk_smart(force=False):
         " } };"
         "$out | ConvertTo-Json -Compress"
     )
-    rc, out = ps(base_script, timeout=25)
-    rows = []
-    try:
-        data = json.loads((out or "").strip() or "[]")
-        if isinstance(data, dict):
-            data = [data]
-        for x in data or []:
-            rows.append({
-                "dev": x.get("dev"), "name": _strip_bus_prefix(x.get("name") or ""),
-                "media": x.get("media") or "", "bus": x.get("bus") or "",
-                "health": x.get("health") or "", "op": x.get("op") or "",
-                "size": x.get("size") or 0,
-                "fw": (x.get("fw") or "").strip(),
-                "serial": (x.get("serial") or "").strip(),
-                "letters": (x.get("letters") or "").strip(),
-                "power_cycles": None,
-                "temp": None, "hours": None, "wear": None,
-                # 磨损值的来源：wmi(驱动) / nvme(直读) / ata(直读)。
-                # 用途见下面「驱动给的 0 不可信」那段 —— 光看 wear 值分不清
-                # 「真的没磨损」和「驱动没填」。
-                "wear_src": None,
-                "read_err": None, "write_err": None,
-                # 全局 SMART 预测失败标记（1 = 有盘报 PredictFailure）
-                "predict_fail": False,
-            })
-    except Exception:
-        rows = []
-    if not rows:
-        _why = (("PowerShell 超时或执行失败（rc=%s）" % rc) if rc != 0
-                else "没有枚举到物理磁盘（Get-PhysicalDisk 无返回）")
-        _DISK_SMART["err"] = _why
-        try:
-            log_write("operation", "磁盘健康：%s 输出=%r" % (_why, (out or "")[:200]))
-        except Exception:
-            pass                            # 刻意静默：日志写不进不该挡报错
-        return rows
-
-    # ---- 第 2 句：温度 / 通电时长 / 磨损 / 读写错误（慢，独立超时） ----
-    # SMART 预测失败（DiskInfo 判「不良」的原始信号）：任一盘报 True 就记 1。
-    # 每盘号对不上，所以只取**全局**标记，逐盘靠 HealthStatus 那一路（WMI 已综合）。
+    # 计数器：排除 USB 盘（桥接芯片的 Get-StorageReliabilityCounter 可能挂起到超时；
+    # 这些盘的温度/寿命走 NVMe 直读，直读不到就显示「—」）。
     extra_script = (
         "$pf=0;"
         "try{ if(Get-CimInstance -Namespace root\\wmi "
         "-ClassName MSStorageDriver_FailurePredictStatus -ErrorAction Stop | "
         "Where-Object { $_.PredictFailure -eq $true }){ $pf=1 } }catch{};"
         "$out=@();"
-        "Get-PhysicalDisk | ForEach-Object {"
+        "Get-PhysicalDisk | Where-Object { $_.BusType -ne 'USB' } | ForEach-Object {"
         " $r = Get-StorageReliabilityCounter -PhysicalDisk $_ -ErrorAction SilentlyContinue;"
         " $out += [pscustomobject]@{"
         "  dev=[int]$_.DeviceId; predict=$pf;"
@@ -894,136 +1035,123 @@ def disk_smart(force=False):
         " } };"
         "$out | ConvertTo-Json -Compress"
     )
-    rc2, out2 = ps(extra_script, timeout=35)
-    extra = {}
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=6)
     try:
-        data2 = json.loads((out2 or "").strip() or "[]")
-        if isinstance(data2, dict):
-            data2 = [data2]
-        for x in data2 or []:
+        fb = pool.submit(ps, base_script, 20)
+        fe = pool.submit(ps, extra_script, 12)
+        try:
+            rc, out = fb.result(timeout=22)
+        except Exception:
+            rc, out = -1, "TIMEOUT"
+        rows = []
+        try:
+            data = json.loads((out or "").strip() or "[]")
+            if isinstance(data, dict):
+                data = [data]
+            for x in data or []:
+                rows.append({
+                    "dev": x.get("dev"), "name": _strip_bus_prefix(x.get("name") or ""),
+                    "media": x.get("media") or "", "bus": x.get("bus") or "",
+                    "health": x.get("health") or "", "op": x.get("op") or "",
+                    "size": x.get("size") or 0,
+                    "fw": (x.get("fw") or "").strip(),
+                    "serial": (x.get("serial") or "").strip(),
+                    "letters": (x.get("letters") or "").strip(),
+                    "power_cycles": None,
+                    "temp": None, "hours": None, "wear": None,
+                    # 磨损值的来源：wmi(驱动) / nvme(直读) / ata(直读)。
+                    "wear_src": None,
+                    "read_err": None, "write_err": None,
+                    "predict_fail": False,
+                })
+        except Exception:
+            rows = []
+        if not rows:
+            _why = (("PowerShell 超时或执行失败（rc=%s）" % rc) if rc != 0
+                    else "没有枚举到物理磁盘（Get-PhysicalDisk 无返回）")
+            _DISK_SMART["err"] = _why
             try:
-                extra[int(x.get("dev"))] = x
-            except (TypeError, ValueError):
+                log_write("operation", "磁盘健康：%s 输出=%r" % (_why, (out or "")[:200]))
+            except Exception:
                 pass
-    except Exception:
+            return rows
+
+        # 直读并发（和计数器同一时间跑）
+        futs = [(r, pool.submit(_smart_direct_probe, r)) for r in rows]
+
+        # 计数器结果（最多再等 ~13s；超时只丢附加字段）
+        try:
+            rc2, out2 = fe.result(timeout=13)
+        except Exception:
+            rc2, out2 = -1, "TIMEOUT"
         extra = {}
         try:
-            log_write("operation", "磁盘健康：计数器读取失败 rc=%s 输出=%r"
-                      % (rc2, (out2 or "")[:160]))
+            data2 = json.loads((out2 or "").strip() or "[]")
+            if isinstance(data2, dict):
+                data2 = [data2]
+            for x in data2 or []:
+                try:
+                    extra[int(x.get("dev"))] = x
+                except (TypeError, ValueError):
+                    pass
         except Exception:
-            pass                            # 刻意静默：附加字段失败不影响盘列表
-    for r in rows:
-        try:
-            x = extra.get(int(r.get("dev"))) or {}
-        except (TypeError, ValueError):
-            x = {}
-        # 合理性校验：拿到的 0 或离谱值一律当「不可信」（界面显示 —，不报假数据）
-        _t = x.get("temp")
-        try:
-            _t = float(_t) if _t is not None else None
-        except (TypeError, ValueError):
-            _t = None
-        if _t is not None and not (0.0 < _t <= 110.0):
-            _t = None
-        _h = x.get("hours")
-        try:
-            _h = int(_h) if _h is not None else None
-        except (TypeError, ValueError, OverflowError):
-            _h = None
-        if _h is not None and not (0 <= _h <= 200000):
-            _h = None
-        _w = x.get("wear")
-        try:
-            _w = int(_w) if _w is not None else None
-        except (TypeError, ValueError, OverflowError):
-            _w = None
-        if _w is not None and not (0 <= _w <= 100):
-            _w = None
-        r["temp"] = _t
-        r["hours"] = _h
-        r["wear"] = _w
-        r["wear_src"] = ("wmi" if _w is not None else None)
-        r["read_err"] = x.get("read_err")
-        r["write_err"] = x.get("write_err")
-        r["predict_fail"] = bool(x.get("predict"))
+            extra = {}
+            try:
+                log_write("operation", "磁盘健康：计数器读取失败 rc=%s 输出=%r"
+                          % (rc2, (out2 or "")[:160]))
+            except Exception:
+                pass
+        for r in rows:
+            try:
+                x = extra.get(int(r.get("dev"))) or {}
+            except (TypeError, ValueError):
+                x = {}
+            _t = x.get("temp")
+            try:
+                _t = float(_t) if _t is not None else None
+            except (TypeError, ValueError):
+                _t = None
+            if _t is not None and not (0.0 < _t <= 110.0):
+                _t = None
+            _h = x.get("hours")
+            try:
+                _h = int(_h) if _h is not None else None
+            except (TypeError, ValueError, OverflowError):
+                _h = None
+            if _h is not None and not (0 <= _h <= 200000):
+                _h = None
+            _w = x.get("wear")
+            try:
+                _w = int(_w) if _w is not None else None
+            except (TypeError, ValueError, OverflowError):
+                _w = None
+            if _w is not None and not (0 <= _w <= 100):
+                _w = None
+            r["temp"] = _t
+            r["hours"] = _h
+            r["wear"] = _w
+            r["wear_src"] = ("wmi" if _w is not None else None)
+            r["read_err"] = x.get("read_err")
+            r["write_err"] = x.get("write_err")
+            r["predict_fail"] = bool(x.get("predict"))
 
-    # NVMe 主路径：直读规范日志页取真实磨损（驱动的 ReliabilityCounter.Wear 常恒为 0）
-    for r in rows:
-        nv = _nvme_smart(r.get("dev"))
-        if isinstance(nv, dict) and nv.get("ok") is False:
-            # 直读失败：只对「确实是 NVMe、且温度有但通电时长/损耗都没有」的盘给一句
-            # 可操作提示（温度来自 WMI/驱动，说明系统看得见这块盘，只是没吐 NVMe 日志页）。
-            # 直读**成功**但字段为 0 时不加这条 —— 那可能是新盘真的「已用 0%」，别误报。
-            if (_is_nvme_bus(r) and r.get("hours") is None and r.get("wear") is None
-                    and r.get("temp") is not None):
-                r["sm_note"] = ("这块盘的固件/驱动不提供通电时长与损耗数据"
-                                "（NVMe SMART 直读未成功：%s）"
-                                % (nv.get("error") or "未知原因"))
-            continue
-        if not nv:
-            continue
-        r["nvme"] = True
-        r["attrs"] = nv.get("attrs") or []      # NVMe 是日志页，没有 ATA 属性表
-        r["spare"] = nv.get("spare")
-        r["crit"] = nv.get("crit")
-        r["media_err"] = nv.get("media_err")
-        r["data_read"] = nv.get("data_read")    # 数据读取量（NVMe 真正的指标）
-        r["data_write"] = nv.get("data_write")  # 数据写入量
-        # NVMe 没有 ATA 的「读错误/写错误」计数器（只有「介质错误」），把这两个
-        # 从 PowerShell 拿来的空值键删掉 —— 否则界面会显示「读错误 —」误导用户
-        # 以为没读到，其实这指标对 NVMe 根本不存在（AIDA64 也不显示）。
-        r.pop("read_err", None)
-        r.pop("write_err", None)
-        if nv.get("temp") is not None:
-            r["temp"] = nv["temp"]
-        if nv.get("power_cycles") is not None:
-            r["power_cycles"] = nv["power_cycles"]
-        if nv.get("hours") is not None:
-            r["hours"] = nv["hours"]
-        if nv.get("wear") is not None:
-            r["wear"] = nv["wear"]       # 真实 Percentage Used，覆盖驱动的 0
-            r["wear_src"] = "nvme"
-        if not nv.get("health_ok", True):
-            r["health"] = "警告"
-    # ATA 主路径（SATA 机械盘 / SATA SSD / USB 桥接盘）：直读 SMART 属性表。
-    # 为什么必须直读：Get-StorageReliabilityCounter 在 SATA 盘上 Wear 常恒为 0，
-    # 界面只能显示「健康度 —」。直读拿到的是盘自己报的归一化值，比驱动可信。
-    # 读不到（NVMe 盘 / RAID 虚拟盘 / 非管理员 / 桥接芯片不认 ATA）就跳过，
-    # 绝不因为这里失败抛出异常或影响其它行。
-    for r in rows:
-        if r.get("nvme"):
-            continue      # NVMe 已给出规范日志页的权威值，不必再打 ATA 通道
-        at = _ata_smart(r.get("dev"))
-        if not at:
-            # 三态对称：读不到也把键补成 None，别留「键不存在」这种半状态
-            # （将来谁写 x["pending"] 而不是 x.get("pending") 就会 KeyError）。
-            # _disk_health_verdict 用 int(r.get(k) or 0)，None 安全；
-            # _disk_hist_append 不看这几个键，不受影响。
-            r["pending"] = None
-            r["uncorr"] = None
-            r["attrs"] = []
-            r.setdefault("media_err", None)
-            continue
-        r["ata"] = True
-        r["attrs"] = at.get("attrs") or []
-        # 磨损/温度/通电小时：只有真读到才覆盖（驱动的 0 / None 一律让位）
-        if at.get("wear") is not None:
-            r["wear"] = at["wear"]
-            r["wear_src"] = "ata"
-        if at.get("hours") is not None:
-            r["hours"] = at["hours"]
-        if at.get("power_cycles") is not None:
-            r["power_cycles"] = at["power_cycles"]
-        if at.get("temp") is not None:
-            r["temp"] = at["temp"]
-        # 这三项是 ATA 独有（NVMe 那边叫 media_err，语义相近但不共用），直接赋值
-        r["media_err"] = at.get("media_err")
-        r["pending"] = at.get("pending")
-        r["uncorr"] = at.get("uncorr")
-    # ⚠️ 驱动给的 Wear=0 **不可信**：多数 NVMe 驱动根本不填这个字段（恒 0），
-    # 而 0 磨损正好换算成「健康 100%」—— 一块用了两年的盘会被显示成全新。
-    # 只有在直读（nvme / ata）拿到真值时，0 才算真的「没磨损」。
-    # 读不到就保持 None → 界面显示「—」，并告诉用户原因（以管理员运行可读）。
+        # 合并每块盘的直读结果
+        for r, f in futs:
+            try:
+                up = f.result(timeout=16)
+            except Exception:
+                up = {}
+            if up.pop("_drop_rw", False):
+                r.pop("read_err", None)
+                r.pop("write_err", None)
+            r.update(up)
+    finally:
+        try:
+            pool.shutdown(wait=False, cancel_futures=True)
+        except TypeError:
+            pool.shutdown(wait=False)
+
+    # ⚠️ 驱动给的 Wear=0 不可信（多数 NVMe 驱动恒填 0；只有直读来源的 0 才作真）
     for r in rows:
         if r.get("wear") == 0 and r.get("wear_src") == "wmi":
             r["wear"] = None
@@ -1045,7 +1173,6 @@ def disk_smart(force=False):
     _DISK_SMART["v"] = rows
     _DISK_SMART["t"] = now
     return rows
-
 
 def _age_cutoff(min_age_hours):
     """把「最小年龄（小时）」转成 mtime 截止时间戳；0/无效 → None（不限制）。"""

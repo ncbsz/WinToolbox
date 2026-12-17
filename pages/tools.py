@@ -98,7 +98,7 @@ class DiskToolsPage(Page):
         self.cb_smart.setMinimumWidth(280)
         self.cb_smart.currentIndexChanged.connect(lambda _i: self._fill_smart())
         bar.addWidget(self.cb_smart)
-        bar.addWidget(btn("刷新", "Primary", on_click=self.smart_refresh))
+        bar.addWidget(btn("刷新", "Primary", on_click=lambda _c=False: self.smart_refresh(True)))
         bar.addStretch(1)
         self.pill_smart = pill("未读取", "")
         bar.addWidget(self.pill_smart)
@@ -150,6 +150,23 @@ class DiskToolsPage(Page):
         v.addWidget(self.lb_trend)
         return w
 
+    _TAB_KW = (
+        (5, ("磁盘健康", "smart", "硬盘健康", "固态", "通电", "健康度")),
+        (0, ("空文件夹",)), (1, ("重复文件",)), (2, ("占用分析", "文件夹占用")),
+        (3, ("磁盘占用", "磁盘扫描")), (4, ("粉碎",)), (6, ("树图", "空间树")),
+        (7, ("重命名",)),
+    )
+
+    def focus_feature(self, title):
+        """全局搜索点进本页时切到对应页签（搜「磁盘健康」→ 磁盘健康页签）。"""
+        t = (title or "").lower()
+        if not t:
+            return
+        for idx, kws in self._TAB_KW:
+            if idx < self.tabs.count() and any(k in t for k in kws):
+                self.tabs.setCurrentIndex(idx)
+                return
+
     def _on_tools_tab(self, idx):
         """切到「磁盘健康」时若还没有数据 → 自动读一次（不必先手动点刷新）。"""
         try:
@@ -159,12 +176,12 @@ class DiskToolsPage(Page):
                 return
             if not self.isVisible():
                 return
-            self.smart_refresh()
+            self.smart_refresh(False)          # 切页用缓存（180s 内秒开），点刷新才重读
         except Exception:
             pass                             # 刻意静默：自动触发失败不影响切页
 
-    def smart_refresh(self):
-        """读 SMART（force=True 绕过 60s 缓存），并往历史里记一条。
+    def smart_refresh(self, force=True):
+        """读 SMART（默认 force=True 绕过缓存），并往历史里记一条。
 
         ⚠️ 写历史放在**这里**而不是 `_got_smart_all`：后者是纯渲染函数，
         测试/预览也会调它，放里面会把造出来的假数据写进用户的历史文件
@@ -180,10 +197,11 @@ class DiskToolsPage(Page):
             self.win.idle()
             # 空结果时保留原因（PowerShell 超时 / 无返回），别只给一张空表
             self._smart_err = "" if r else S.disk_smart_last_error()
-            try:
-                S.smart_history(append=r or [])
-            except Exception:
-                pass                         # 刻意静默：记历史失败不该挡住详情
+            if force:                        # 切页走缓存时不重复记历史（避免灌水）
+                try:
+                    S.smart_history(append=r or [])
+                except Exception:
+                    pass                     # 刻意静默：记历史失败不该挡住详情
             self._got_smart_all(r)
 
         def _fail(m):
@@ -192,7 +210,7 @@ class DiskToolsPage(Page):
             self.win.idle()
             warn(self, m)
 
-        Tasks.run(self, lambda: S.disk_smart(force=True), _done, on_fail=_fail)
+        Tasks.run(self, lambda: S.disk_smart(force=bool(force)), _done, on_fail=_fail)
 
     def _got_smart_all(self, rows):
         rows = rows or []

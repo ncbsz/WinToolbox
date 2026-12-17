@@ -6585,10 +6585,11 @@ try:
         and "0x0000007e" in _sf.BUGCHECK_HINTS,
         "蓝屏错误码归一化（0x1000007e→0x0000007e）+ 常见错误码解读表")
     _sr3 = win.pages.get("sysrepair")
-    chk(_sr3 is not None and _sr3.tabs.count() == 5
-        and [_sr3.tabs.tabText(i) for i in range(5)]
-        == ["Windows 更新修复", "服务与缓存修复", "文件与启动项", "系统文件修复", "蓝屏诊断"],
-        "系统修复页 5 个页签（更新 / 服务与缓存 / 文件与启动项 / 系统文件 / 蓝屏诊断）")
+    chk(_sr3 is not None and _sr3.tabs.count() == 6
+        and [_sr3.tabs.tabText(i) for i in range(6)]
+        == ["Windows 更新修复", "服务与缓存修复", "文件与启动项", "系统文件修复",
+            "蓝屏诊断", "高级诊断"],
+        "系统修复页 6 个页签（更新 / 服务与缓存 / 文件与启动项 / 系统文件 / 蓝屏诊断 / 高级诊断）")
     chk(all(hasattr(_sr3, n) for n in (
         "btn_fix_print", "btn_fix_audio", "btn_fix_time", "btn_fix_icon",
         "btn_fix_font", "btn_fix_dism_sfc", "btn_crash_diag", "do_print_fix",
@@ -6719,8 +6720,9 @@ try:
     _dsm96 = _dsm96[:_dsm96.find("\ndef ")]
     chk("def disk_smart_last_error(" in _dsrc96, "disk_smart_last_error 存在")
     chk("Get-StorageReliabilityCounter" in _dsm96
-        and _dsm96.count("ps(") >= 2,
-        "disk_smart 拆成两句 PowerShell（基础枚举 + 计数器）")
+        and "pool.submit(ps, base_script" in _dsm96
+        and "pool.submit(ps, extra_script" in _dsm96,
+        "disk_smart 两句脚本并行提交（基础枚举 + 计数器，保留 Get-StorageReliabilityCounter）")
     chk('_DISK_SMART["err"]' in _dsm96, "disk_smart 记录失败原因到 _DISK_SMART['err']")
     chk(callable(getattr(S, "disk_smart_last_error", None)),
         "server 导出 disk_smart_last_error")
@@ -6799,6 +6801,92 @@ try:
     _pg97.deleteLater()
 except Exception as _e:
     chk(False, "97 磁盘健康字段断言异常：%r" % _e)
+
+# ---- 98 磁盘读取性能 / 阈值+ATA 读写量 / 搜索直达页签 / 高级只读诊断 ----
+print()
+print("98 读取性能并行 + 阈值列 + 搜索直达页签 + R34/R35/R36/R39 只读检测")
+try:
+    _d98 = io.open(os.path.join(_root, "services", "disk.py"), encoding="utf-8").read()
+    chk("ThreadPoolExecutor" in _d98 and "def _smart_direct_probe(" in _d98
+        and "Where-Object { $_.BusType -ne 'USB' }" in _d98,
+        "disk_smart 并行（线程池 + 单盘直读探针 + 计数器排除 USB）")
+    chk("_SMART_CACHE_TTL" in _d98 and "Where-Object { $_.BusType -ne 'USB' }" in _d98,
+        "磁盘缓存 TTL + USB 盘不走 Get-StorageReliabilityCounter")
+    chk('if "nvme" in _bn:' in _d98 or "if \"nvme\" in _bn:" in _d98,
+        "NVMe 盘（含 USB 桥接）不再尝试 ATA 直读（避免 5s×3 超时）")
+    chk(S._ata_taskfile(0xD1)[0] == 0xD1 and S._ata_taskfile()[0] == 0xD0
+        and S._ata_scsi_cdb(0xD1)[3] == 0xD1 and S._ata_scsi_cdb()[3] == 0xD0,
+        "ATA 任务文件 / CDB 支持 READ THRESHOLDS 子命令 0xD1（默认仍 0xD0）")
+    _th98 = S._parse_ata_thresholds(bytes([0, 0, 5, 10] + [0] * 510))
+    chk(_th98 == {5: 10}, "阈值解析：属性 0x05 阈值 10（%r）" % (_th98,))
+    chk(S._parse_ata_thresholds(bytes(512)) == {}, "阈值全 0 不误报")
+    # ATA 0xF1(写) / 0xF2(读)：6 字节 LBA 计数 → 字节
+    _a98 = bytearray(512)
+    _a98[2] = 0x05; _a98[5] = 100          # slot0: id5 raw = 100
+    _a98[2 + 12] = 0xF1; _a98[2 + 12 + 5:2 + 12 + 11] = (2000).to_bytes(6, "little")
+    _a98[2 + 24] = 0xF2; _a98[2 + 24 + 5:2 + 24 + 11] = (3000).to_bytes(6, "little")
+    _pa98 = S._parse_ata_smart(bytes(_a98)) or {}
+    chk(_pa98.get("data_write") == 2000 * 512 and _pa98.get("data_read") == 3000 * 512,
+        "ATA 0xF1/0xF2 换算主机写入/读取量（%r/%r）"
+        % (_pa98.get("data_write"), _pa98.get("data_read")))
+
+    # 搜索直达页签
+    _s98 = io.open(os.path.join(_root, "search.py"), encoding="utf-8").read()
+    _ap98 = io.open(os.path.join(_root, "app.py"), encoding="utf-8").read()
+    chk("Qt.UserRole + 1" in _s98 and "_search_focus_tab" in _s98
+        and "def _search_focus_tab" in _ap98,
+        "搜索条目带标题 + 提交后调 _search_focus_tab 定位页签")
+    _sr98 = win.pages.get("sysrepair")
+    _sr98.focus_feature("蓝屏诊断")
+    _ok_b = _sr98.tabs.currentIndex() == 4
+    _sr98.focus_feature("打印队列修复")
+    _ok_p = _sr98.tabs.currentIndex() == 1
+    _sr98.focus_feature("PATH 环境变量体检")
+    _ok_pa = _sr98.tabs.currentIndex() == 2
+    _sr98.focus_feature("DISM→SFC 联合修复")
+    _ok_d = _sr98.tabs.currentIndex() == 3
+    _sr98.focus_feature("WMI 仓库")
+    _ok_w = _sr98.tabs.currentIndex() == 5
+    chk(_ok_b and _ok_p and _ok_pa and _ok_d and _ok_w,
+        "focus_feature：蓝屏→4 / 打印→1 / PATH→2 / DISM→3 / WMI→5")
+    # 高级只读诊断（R34/R35/R36/R39）
+    chk(all(callable(getattr(S, n, None)) for n in (
+            "adv_diag_readonly", "wmi_state_diag", "bcd_state_diag",
+            "acl_state_diag", "upd_tasks_diag")),
+        "server 导出 adv_diag_readonly 与 4 个只读检测入口")
+    _adv98 = S.adv_diag_readonly()
+    _it98 = _adv98.get("items") or []
+    chk(_adv98.get("ok") and len(_it98) == 4
+        and [x.get("name") for x in _it98] == ["WMI 仓库", "引导 BCD", "权限 ACL", "更新编排任务"],
+        "adv_diag_all 返回 4 项（WMI / BCD / ACL / 更新任务）")
+    chk(all(x.get("level") in ("ok", "warn") and x.get("title") for x in _it98),
+        "每项只读检测都有 level 与中文结论")
+    # 页面渲染
+    _sr98._got_adv(_adv98)
+    chk(_sr98.tb_adv.rowCount() == 4 and "只读" in _sr98.adv_out.toPlainText()
+        and _sr98.pill_adv.text() != "未检测",
+        "高级诊断页渲染：4 行表格 + 输出 + pill")
+    # 阈值列上屏 / ATA 读写量上屏 / 磁盘健康页签直达
+    _pg98 = A.DiskToolsPage(_W97())
+    _pg98.focus_feature("磁盘健康")
+    chk(_pg98.tabs.tabText(_pg98.tabs.currentIndex()) == "磁盘健康",
+        "tools.focus_feature：搜「磁盘健康」→ 磁盘健康页签")
+    _pg98._got_smart_all([{
+        "dev": 0, "name": "SATA T", "bus": "SATA", "ata": True, "health": "Healthy",
+        "verdict": "良好", "health_pct": 97, "temp": 38, "hours": 100, "power_cycles": 9,
+        "wear": 3, "data_read": 3000 * 512, "data_write": 2000 * 512,
+        "attrs": [{"id": 0x05, "name": "重映射扇区数", "value": 100, "worst": 100,
+                   "raw": 0, "thresh": 10, "fail": False}]}])
+    chk(_pg98.tb_smart.item(0, 4).text() == "10", "SMART 表阈值列显示真实值 10")
+    chk(_pg98._smart_cells["read"].text() != "—" and _pg98._smart_cells["write"].text() != "—",
+        "ATA 主机读取量/写入量上屏")
+    _pg98.deleteLater()
+    # 页面切页用缓存、手动刷新强制刷新
+    _pgt98 = io.open(os.path.join(_root, "pages", "tools.py"), encoding="utf-8").read()
+    chk("self.smart_refresh(False)" in _pgt98 and "S.disk_smart(force=bool(force))" in _pgt98,
+        "切页签用缓存（force=False），按钮才强制重读")
+except Exception as _e:
+    chk(False, "98 性能/阈值/搜索/高级诊断断言异常：%r" % _e)
 
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:

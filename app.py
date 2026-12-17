@@ -1631,6 +1631,32 @@ class MainWindow(FramelessWindow):
                   on_fail=lambda m: (self.idle(),
                                      info(self, "检查更新失败", _friendly_net_err(m)))[1])
 
+    def _search_focus_tab(self, key, title):
+        """搜索点进页面后：切到该功能所在的页签。优先调页面的 focus_feature；
+        没实现的页退化为按页签文字匹配。延后一拍，等懒建页面完成。"""
+        def _apply():
+            try:
+                p = self.pages.get(key)
+                if p is None:
+                    return
+                fn = getattr(p, "focus_feature", None)
+                if callable(fn):
+                    fn(title or "")
+                    return
+                t = (title or "").strip()
+                if not t:
+                    return
+                for tw in p.findChildren(QTabWidget):
+                    for i in range(tw.count()):
+                        tt = tw.tabText(i)
+                        if tt and (tt in t or t in tt):
+                            tw.setCurrentIndex(i)
+                            return
+            except Exception:
+                pass                         # 附加定位失败不影响正常切页
+
+        QTimer.singleShot(30, _apply)
+
     def goto_index(self, i):
         self.goto(self.NAV[i][0])
 
