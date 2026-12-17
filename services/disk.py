@@ -1191,8 +1191,11 @@ def dir_size(path, cap=200000, min_age_hours=0):
 
     ⚠️ 用 `os.scandir` 递归，**不**用 `os.walk` + `os.path.getsize`：Windows 的
     `DirEntry.stat()` 直接读目录项里已缓存的属性，不必为每个文件再单独走一次
-    系统调用。实测 `wu_cache`（1.7 GB / 上万文件）：19.4s → 4s 左右，
-    垃圾扫描整轮从 50s 降到可接受范围。
+    系统调用。实测 `wu_cache`（1.7 GB / 上万文件）：19.4s → 4s 左右。
+
+    子目录多的大树（Windows 更新缓存实测 12.5 万文件 / 14.7 万目录）用线程池
+    并行遍历：NTFS 目录枚举是 IO 等待，8 线程实测 34.6s → 21s；小目录仍走
+    单线程（起线程池的固定开销不值）。
     """
     total = 0
     n = 0
@@ -1200,29 +1203,82 @@ def dir_size(path, cap=200000, min_age_hours=0):
         return 0, 0
     cutoff = _age_cutoff(min_age_hours)
 
-    def _walk(p):
-        nonlocal total, n
+    def _scan_one(p, out):
+        """扫单层：文件大小/数量累加进 out=[bytes, files]，返回子目录列表。"""
+        t = cnt = 0
+        subs = []
         try:
             with os.scandir(p) as it:
                 for e in it:
-                    if n > cap:
-                        return
+                    if cnt > cap:
+                        break
                     try:
                         if e.is_dir(follow_symlinks=False):
-                            _walk(e.path)
+                            subs.append(e.path)
                             continue
                         st = e.stat(follow_symlinks=False)
                     except OSError:
                         continue        # 读不到就跳过（不猜大小）
                     if cutoff is not None and st.st_mtime > cutoff:
                         continue
-                    total += st.st_size
-                    n += 1
+                    t += st.st_size
+                    cnt += 1
         except OSError:
             pass                        # 子目录无权限/已消失：跳过，不影响其它目录
+        out[0] += t
+        out[1] += cnt
+        return subs
 
-    _walk(path)
-    return total, n
+    _o = [0, 0]
+    subs = _scan_one(path, _o)
+    total += _o[0]
+    n += _o[1]
+    if not subs:
+        return total, n
+
+    if len(subs) < 4:
+        stack = subs
+        while stack and n <= cap:
+            o = [0, 0]
+            stack.extend(_scan_one(stack.pop(), o))
+            total += o[0]
+            n += o[1]
+        return total, n
+
+    # 大目录：线程池并行遍历（每个调用独立状态，线程安全）
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    lock = threading.Lock()
+    state = {"bytes": 0, "files": 0, "pending": len(subs)}
+    done = threading.Event()
+    workers = min(8, max(2, os.cpu_count() or 4))
+    ex = ThreadPoolExecutor(max_workers=workers)
+
+    def _walk(p):
+        o = [0, 0]
+        kids = _scan_one(p, o)
+        with lock:
+            state["bytes"] += o[0]
+            state["files"] += o[1]
+            stop = state["files"] > cap
+        if not stop:
+            for k in kids:
+                with lock:
+                    state["pending"] += 1
+                ex.submit(_walk, k)
+        with lock:
+            state["pending"] -= 1
+            if state["pending"] <= 0:
+                done.set()
+
+    for s in subs:
+        ex.submit(_walk, s)
+    done.wait()
+    try:
+        ex.shutdown(wait=False, cancel_futures=True)
+    except TypeError:
+        ex.shutdown(wait=False)
+    return total + state["bytes"], n + state["files"]
 
 
 def recycle_bin_size():

@@ -3683,11 +3683,63 @@ def net_diagnose():
     def add(name, ok, detail):
         steps.append({"name": name, "ok": ok, "detail": detail})
 
-    # ⚠️ PowerShell 的**单引号不插值**。早先这里写的是
-    #    表达式本身，界面上「网卡状态」的详情永远是一串 `$($_.Name)|...`，
-    #    也就是「名字读不到文字」。**必须用双引号**才会展开变量。
-    rc, out = ps("Get-NetAdapter | Where-Object Status -eq 'Up' | "
-                 'ForEach-Object { "$($_.Name)|$($_.LinkSpeed)|$($_.InterfaceDescription)" }')
+    # 4 个 PowerShell 查询合并成一次进程启动（原来 4 次 ps 各 1.5~2.5s = 8s+），
+    # 并与 ping / nslookup / netsh 并行跑 → 整段从 8s 降到 ~3s。
+    # ⚠️ PowerShell 的**单引号不插值**。网卡那行必须用双引号才会展开变量
+    #    （早先写成单引号，界面上「网卡状态」的详情永远是一串 $($_.Name)|...）。
+    _script = (
+        "$a = (Get-NetAdapter | Where-Object Status -eq 'Up' | "
+        'ForEach-Object { "$($_.Name)|$($_.LinkSpeed)|$($_.InterfaceDescription)" }) -join "`n";'
+        "$b = (Get-NetIPConfiguration | Where-Object {$_.IPv4Address} | "
+        "ForEach-Object { $_.InterfaceAlias + ' IP=' + $_.IPv4Address.IPAddress + "
+        "' GW=' + $_.IPv4DefaultGateway.NextHop }) -join '; ';"
+        "$c = (Get-DnsClientServerAddress -AddressFamily IPv4 | "
+        "Where-Object {$_.ServerAddresses} | "
+        "ForEach-Object { $_.InterfaceAlias + ' DNS=' + ($_.ServerAddresses -join ',') }) -join '; ';"
+        "$d = (Get-NetFirewallProfile | ForEach-Object { $_.Name + '=' + $_.Enabled }) -join '; ';"
+        "Write-Output ('@@A@@' + $a); Write-Output ('@@B@@' + $b); "
+        "Write-Output ('@@C@@' + $c); Write-Output ('@@D@@' + $d)"
+    )
+    import concurrent.futures as _cf
+    _out = ""
+    _prc, _pout = -1, ""
+    _nrc, _nout = -1, ""
+    _wrc, _wout = -1, ""
+    with _cf.ThreadPoolExecutor(max_workers=4) as _ex:
+        _f_ps = _ex.submit(ps, _script, 30)
+        _f_ping = _ex.submit(run, ["ping", "-n", "1", "-w", "1500", "114.114.114.114"], 10)
+        _f_ns = _ex.submit(run, ["nslookup", "www.baidu.com"], 10)
+        _f_ws = _ex.submit(run, ["netsh", "winsock", "show", "catalog"], 10)
+        try:
+            _rc, _out = _f_ps.result(timeout=35)
+        except Exception:
+            _out = ""
+        try:
+            _prc, _pout = _f_ping.result(timeout=12)
+        except Exception:
+            _prc, _pout = -1, ""
+        try:
+            _nrc, _nout = _f_ns.result(timeout=12)
+        except Exception:
+            _nrc, _nout = -1, ""
+        try:
+            _wrc, _wout = _f_ws.result(timeout=12)
+        except Exception:
+            _wrc, _wout = -1, ""
+
+    _parts = {"A": [], "B": "", "C": "", "D": ""}
+    for _ln in (_out or "").splitlines():
+        _ln = _ln.rstrip("\r")
+        if _ln.startswith("@@A@@"):
+            _parts["A"].append(_ln[5:])
+        elif _ln.startswith("@@B@@"):
+            _parts["B"] = _ln[5:].strip()
+        elif _ln.startswith("@@C@@"):
+            _parts["C"] = _ln[5:].strip()
+        elif _ln.startswith("@@D@@"):
+            _parts["D"] = _ln[5:].strip()
+    out = "\n".join(_parts["A"])
+
     adapters = []
     for _l in (out or "").splitlines():
         _l = _l.strip()
@@ -3714,16 +3766,11 @@ def net_diagnose():
     add("网卡状态", bool(adapters),
         ("; ".join(adapters) if adapters else "未检测到已连接(Up)的网卡"))
 
-    rc, out = ps("(Get-NetIPConfiguration | Where-Object {$_.IPv4Address} | "
-                 "ForEach-Object { $_.InterfaceAlias + ' IP=' + $_.IPv4Address.IPAddress + "
-                 "' GW=' + $_.IPv4DefaultGateway.NextHop }) -join '; '")
-    ipinfo = out.strip()
-    add("IP / 网关配置", bool(re.search(r"IP=\d+\.\d+\.\d+\.\d+", ipinfo)), ipinfo or "未获取到 IPv4 配置")
+    ipinfo = _parts["B"]
+    add("IP / 网关配置", bool(re.search(r"IP=\d+\.\d+\.\d+\.\d+", ipinfo)),
+        ipinfo or "未获取到 IPv4 配置")
 
-    rc, out = ps("(Get-DnsClientServerAddress -AddressFamily IPv4 | "
-                 "Where-Object {$_.ServerAddresses} | "
-                 "ForEach-Object { $_.InterfaceAlias + ' DNS=' + ($_.ServerAddresses -join ',') }) -join '; '")
-    add("DNS 服务器", bool(out.strip()), out.strip() or "未配置 DNS")
+    add("DNS 服务器", bool(_parts["C"]), _parts["C"] or "未配置 DNS")
 
     hosts = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"),
                          r"System32\drivers\etc\hosts")
@@ -3745,18 +3792,17 @@ def net_diagnose():
     proxy_on = bool(ex and int(data or 0) == 1)
     add("系统代理", not proxy_on, "已启用代理(可能异常)" if proxy_on else "未启用代理")
 
-    rc, out = ps("(Get-NetFirewallProfile | ForEach-Object { $_.Name + '=' + $_.Enabled }) -join '; '")
-    add("防火墙状态", True, out.strip() or "未知")
+    add("防火墙状态", True, _parts["D"] or "未知")
 
-    rc, out = run(["ping", "-n", "1", "-w", "1500", "114.114.114.114"])
-    add("外网连通(ping 114.114.114.114)", rc == 0 and ("TTL" in out.upper()),
-        "可达" if rc == 0 and "TTL" in out.upper() else "不可达")
+    add("外网连通(ping 114.114.114.114)",
+        _prc == 0 and ("TTL" in _pout.upper()),
+        "可达" if _prc == 0 and "TTL" in _pout.upper() else "不可达")
 
-    rc, out = run(["nslookup", "www.baidu.com"])
-    add("DNS 解析(www.baidu.com)", rc == 0 and "Address" in out, "解析正常" if rc == 0 else "解析失败")
+    add("DNS 解析(www.baidu.com)",
+        _nrc == 0 and "Address" in _nout,
+        "解析正常" if _nrc == 0 else "解析失败")
 
-    rc, out = run(["netsh", "winsock", "show", "catalog"])
-    lsp = len([l for l in out.splitlines() if l.strip()])
+    lsp = len([l for l in _wout.splitlines() if l.strip()])
     add("Winsock/LSP 协议链", lsp < 120, "条目 %d" % lsp)
 
     score = sum(1 for s in steps if s["ok"])
@@ -5000,9 +5046,27 @@ def _feature_custom_plans(plans):
             if (p.get("guid") or "").lower() not in builtin and not p.get("active")]
 
 
-def feature_probe():
+_FEATURE_PROBE_CACHE = os.path.join(DATA, "feature_probe_cache.json")
+_FEATURE_PROBE_TTL = 6 * 3600.0
+
+
+def feature_probe(force=False):
     """逐项探测本机功能可用性。返回 `[{group, name, state, note, fix}]`。
+
+    `force=False` 时优先用 6 小时内的缓存：概览页后台只想要健康度汇总，
+    不必每次启动都重新起 PowerShell / powercfg / pnputil（约 4 秒）。
+    「功能自检」页手动点重新检测时传 `force=True` 重扫。
     """
+    if not force:
+        try:
+            with open(_FEATURE_PROBE_CACHE, "r", encoding="utf-8") as f:
+                c = json.load(f) or {}
+            if time.time() - float(c.get("ts") or 0) < _FEATURE_PROBE_TTL:
+                rows = c.get("rows")
+                if isinstance(rows, list) and rows:
+                    return rows
+        except Exception:
+            pass
     admin = is_admin()
     ver = win_version()
     # 三件较慢的事并行：PowerShell 合并探测 / powercfg / pnputil。
@@ -5795,6 +5859,12 @@ def feature_probe():
     _add("其它", "文件解锁", _file_unlock)
     _add("其它", "游戏模式自定义", _game_mode)
 
+    try:
+        os.makedirs(os.path.dirname(_FEATURE_PROBE_CACHE), exist_ok=True)
+        with open(_FEATURE_PROBE_CACHE, "w", encoding="utf-8") as f:
+            json.dump({"ts": time.time(), "rows": out}, f, ensure_ascii=False)
+    except Exception:
+        pass
     return out
 
 
@@ -5860,6 +5930,89 @@ def _glob_dirs(pattern):
         return []
 
 
+# ---- 垃圾目录体积缓存（启动后台扫描 / 一键体检 / 清理页会重复扫同一批目录）----
+# wu_cache 这类大目录单次遍历要 20 秒（12.5 万文件 / 14.7 万目录），启动后台扫描
+# 和概览页自动体检各扫一遍就是 40 秒。只缓存 **无年龄过滤（age<=0）** 的目录项：
+# 结果只取决于目录内容，用「TTL 30 分钟 + 顶层目录 mtime 未变」判定有效。
+_JUNK_SIZE_CACHE = {}
+_JUNK_SIZE_LOCK = threading.Lock()
+_JUNK_INFLIGHT = {}                 # key → Event：同一目录并发请求只扫一遍
+_JUNK_SIZE_TTL = 1800.0
+_JUNK_CACHE_FILE = os.path.join(DATA, "junk_size_cache.json")
+
+
+def _junk_cache_load_locked():
+    if _JUNK_SIZE_CACHE:
+        return
+    try:
+        with open(_JUNK_CACHE_FILE, "r", encoding="utf-8") as f:
+            d = json.load(f) or {}
+        for k, v in d.items():
+            if isinstance(v, (list, tuple)) and len(v) == 4:
+                _JUNK_SIZE_CACHE[k] = [v[0], float(v[1]), int(v[2]), int(v[3])]
+    except Exception:
+        pass
+
+
+def _junk_cache_save_locked():
+    try:
+        os.makedirs(os.path.dirname(_JUNK_CACHE_FILE), exist_ok=True)
+        with open(_JUNK_CACHE_FILE, "w", encoding="utf-8") as f:
+            json.dump(_JUNK_SIZE_CACHE, f, ensure_ascii=False)
+    except Exception:
+        pass
+
+
+def junk_size_cache_clear():
+    """清理垃圾后调用：目录内容变了，体积缓存作废。"""
+    with _JUNK_SIZE_LOCK:
+        _JUNK_SIZE_CACHE.clear()
+        try:
+            os.remove(_JUNK_CACHE_FILE)
+        except OSError:
+            pass
+
+
+def _junk_dir_size_cached(tid, path, age):
+    try:
+        top_m = os.stat(path).st_mtime_ns
+    except OSError:
+        return dir_size(path, min_age_hours=age)
+    key = "%s|%s" % (tid, path)
+    now = time.time()
+    with _JUNK_SIZE_LOCK:
+        _junk_cache_load_locked()
+        e = _JUNK_SIZE_CACHE.get(key)
+        if e and e[0] == top_m and now - e[1] < _JUNK_SIZE_TTL:
+            return int(e[2]), int(e[3])
+        ev = _JUNK_INFLIGHT.get(key)
+        if ev is None:
+            ev = threading.Event()
+            _JUNK_INFLIGHT[key] = ev
+            owner = True
+        else:
+            owner = False
+    if not owner:
+        # 启动后台扫描 / 概览页自动体检会同时要 wu_cache：只让一个线程扫，
+        # 其它等它（否则两个 20 秒的目录遍历并发跑两遍）。
+        ev.wait(timeout=180)
+        with _JUNK_SIZE_LOCK:
+            e = _JUNK_SIZE_CACHE.get(key)
+            if e:
+                return int(e[2]), int(e[3])
+        return dir_size(path, min_age_hours=age)
+    try:
+        size, n = dir_size(path, min_age_hours=age)
+        with _JUNK_SIZE_LOCK:
+            _JUNK_SIZE_CACHE[key] = [top_m, now, int(size), int(n)]
+            _junk_cache_save_locked()
+        return size, n
+    finally:
+        with _JUNK_SIZE_LOCK:
+            _JUNK_INFLIGHT.pop(key, None)
+        ev.set()
+
+
 def junk_item_size(tid, age_scale=1.0):
     """只扫描一个垃圾项（供 UI 逐项并行统计）。按档位过滤文件年龄。"""
     if tid == "recyclebin":
@@ -5885,7 +6038,10 @@ def junk_item_size(tid, age_scale=1.0):
                 size += s
                 n += m
             return dict(t, size=size, files=n)
-        size, n = dir_size(t["path"], min_age_hours=age)
+        if age <= 0:
+            size, n = _junk_dir_size_cached(tid, t["path"], age)
+        else:
+            size, n = dir_size(t["path"], min_age_hours=age)
         return dict(t, size=size, files=n)
     return None
 
@@ -11002,16 +11158,59 @@ def _wmi_perf_fallback():
 
 def _fast_fetch():
     """1 秒级：CPU 温度 + GPU 温度 + GPU 聚合占用 + 磁盘实时活动。
-    （全部在后台线程调用，PowerShell / nvidia-smi 的开销不会卡住界面）"""
-    disks, agg = disk_activity()
-    if disks is None:
-        disks = _wmi_perf_fallback()
-        agg = (sum((d["util"] or 0) for d in disks) / len(disks)) if disks else None
-    nv = _nvidia_smi_cached()
+
+    四项互相独立（各自建 PDH 查询 / 起 nvidia-smi，首次实测 1~10s 波动），
+    并行取 → 首次耗时 ≈ 最慢一项；之后命中 _fast_cache 直接 0s。
+    """
+    box = {}
+
+    def _w_disk():
+        try:
+            disks, agg = disk_activity()
+            if disks is None:
+                disks = _wmi_perf_fallback()
+                agg = (sum((d["util"] or 0) for d in disks) / len(disks)) if disks else None
+            box["disks"], box["disk"] = disks, agg
+        except Exception:
+            box["disks"], box["disk"] = None, None
+
+    def _w_nv():
+        try:
+            box["nv"] = _nvidia_smi_cached()
+        except Exception:
+            box["nv"] = []
+
+    def _w_gpu():
+        try:
+            box["gpu"] = _gpu_aggregate_cached()
+        except Exception:
+            box["gpu"] = None
+        try:
+            box["gpu_utils"] = _gpu_engine_utils()
+        except Exception:
+            box["gpu_utils"] = {}
+
+    def _w_temp():
+        try:
+            box["cpu_temp"] = cpu_temp()
+        except Exception:
+            box["cpu_temp"] = None
+
+    ths = []
+    for fn in (_w_disk, _w_nv, _w_gpu, _w_temp):
+        t = threading.Thread(target=fn, daemon=True)
+        ths.append(t)
+        t.start()
+    for t in ths:
+        t.join(timeout=20)
+    nv = box.get("nv") or []
     gpu_temp = next((g["temp"] for g in nv if g.get("temp") is not None), None)
-    return {"cpu_temp": cpu_temp(), "disks": disks, "disk": agg,
-            "gpu": _gpu_aggregate_cached(), "gpu_temp": gpu_temp,
-            "gpu_utils": _gpu_engine_utils(), "gpus": [],
+    disks = box.get("disks")
+    return {"cpu_temp": box.get("cpu_temp"),
+            "disks": disks if disks is not None else [],
+            "disk": box.get("disk"),
+            "gpu": box.get("gpu"), "gpu_temp": gpu_temp,
+            "gpu_utils": box.get("gpu_utils") or {}, "gpus": [],
             "realtime": True}
 
 

@@ -1133,17 +1133,21 @@ class MainWindow(FramelessWindow):
         ids = [t["id"] for t in S.junk_targets(scale)] + ["recyclebin"]
 
         def work():
+            # 并行扫各垃圾项：旧实现串行，被 wu_cache 单个大目录拖到 40 秒；
+            # 并行后总耗时 ≈ 最慢一项（再叠加 junk_item_size 的体积缓存）
+            try:
+                from concurrent.futures import ThreadPoolExecutor
+                with ThreadPoolExecutor(max_workers=6) as ex:
+                    rows = list(ex.map(
+                        lambda tid: _one(tid), ids))
+            except Exception:
+                rows = [_one(tid) for tid in ids]
             out = []
             ok = 0
             err = 0
-            for tid in ids:
-                try:
-                    r = S.junk_item_size(tid, scale)
-                except Exception:
-                    err += 1          # 单个目标失败不影响其它（预扫不该影响启动）
-                    continue
+            for r in rows:
                 if r is None:
-                    err += 1
+                    err += 1          # 单个目标失败不影响其它（预扫不该影响启动）
                     continue
                 out.append(r)
                 ok += 1
@@ -1152,6 +1156,12 @@ class MainWindow(FramelessWindow):
             # 用户以为已经干净了，实际是根本没读到（与「假健康 100%」同类问题：
             # 用默认值冒充测得的数据）。
             return None if (ok == 0 and err) else out
+
+        def _one(tid):
+            try:
+                return S.junk_item_size(tid, scale)
+            except Exception:
+                return None
 
         def done(rows):
             if token != self._junk_boot_token:

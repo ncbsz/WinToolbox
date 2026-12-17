@@ -218,6 +218,12 @@ def clean_junk(ids, age_scale=1.0, recycle=False):
                         "note": note})
     if "recyclebin" in ids and not any(r["id"] == "recyclebin" for r in results):
         ps("Clear-RecycleBin -Force -ErrorAction SilentlyContinue")
+    # 目录内容变了 → 垃圾体积缓存作废（下次扫描重新量）
+    try:
+        import server as _srvmod
+        _srvmod.junk_size_cache_clear()
+    except Exception:
+        pass
     return results
 
 

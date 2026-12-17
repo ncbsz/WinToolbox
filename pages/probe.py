@@ -99,7 +99,7 @@ class FeatureProbePage(Page):
             return
         self.n_pill.setText("检测中…")
         self.win.busy("正在检测功能可用性…")
-        Tasks.run(self, lambda: S.feature_probe(), self._got,
+        Tasks.run(self, lambda: S.feature_probe(force=True), self._got,
                   on_fail=lambda m: (self.win.idle(),
                                      self.load_fail(self.n_pill, "检测结果", m))[1])
 
