@@ -1323,7 +1323,9 @@ def _scan_roots(roots=None):
             # 为真，会被当成环境变量名去 os.environ.get("C:\\") → 拿空串 →
             # 这个盘被**静默丢掉**（扫 0 个，还看不出哪儿错了）。
             p = r[:2].upper() + "\\"
-        elif r.isupper():
+        elif r.isupper() and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", r):
+            # 只认纯变量名（PROGRAMFILES 之类）。中文/路径里的大写字母也会让
+            # isupper() 为真（如 "D:\桌面\电脑调试软件"），不能当环境变量查。
             p = os.environ.get(r, "")
         else:
             p = os.path.expandvars(os.path.expanduser(r))

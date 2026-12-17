@@ -482,7 +482,14 @@ _lk = threading.Lock()
 _st2 = {"live": 0, "peak": 0, "calls": 0}
 
 
+_AUDIT_DNS_DOMAIN = "wtb-audit-probe.invalid"   # 计数桩只认这个域名，避开后台体检的 dns_test("local")
+
+
 def _counting_probe(ip, domain, timeout=1.5, measured=3, comm=False):
+    if domain != _AUDIT_DNS_DOMAIN:
+        # 概览页后台「一键体检」会在另一线程并发调 dns_test("local")，域名是默认的
+        # www.baidu.com；不过滤会撞进下面的 calls 计数（实测 7 台变 13/14 次）。
+        return {"ok": True, "ms": 10.0, "answer": "1.2.3.4"}
     with _lk:
         _st2["live"] += 1
         _st2["calls"] += 1
@@ -497,7 +504,7 @@ _stub_srv("_dns_probe", _counting_probe)
 try:
     _n = len(S.DNS_SERVERS["domestic"])
     _t0 = _time.time()
-    _rr = S.dns_test("domestic", "www.baidu.com")
+    _rr = S.dns_test("domestic", _AUDIT_DNS_DOMAIN)
     _dt = _time.time() - _t0
     print("  %d 台 / 单次 0.20s → 实测 %.2fs，并发峰值 %d（串行应 %.1fs）"
           % (_n, _dt, _st2["peak"], _n * 0.20))
@@ -542,7 +549,7 @@ _cf2.ThreadPoolExecutor = _BoomTpe
 _stub_srv("_dns_probe", _counting_probe)
 try:
     _st2.update(live=0, peak=0, calls=0)
-    _rr2 = S.dns_test("foreign", "www.baidu.com")
+    _rr2 = S.dns_test("foreign", _AUDIT_DNS_DOMAIN)
     _n2 = len(S.DNS_SERVERS["foreign"])
     chk(len(_rr2) == _n2, "环境类异常 → 串行兜底仍返回全部结果（%d 条）" % len(_rr2))
     chk(_st2["calls"] == _n2, "兜底每台探测一次（%d 次）" % _st2["calls"])
@@ -6887,6 +6894,40 @@ try:
         "切页签用缓存（force=False），按钮才强制重读")
 except Exception as _e:
     chk(False, "98 性能/阈值/搜索/高级诊断断言异常：%r" % _e)
+
+# ================= 99 空间树图：盘根子目录下钻（dirname 尾斜杠修复） =================
+try:
+    class _W99(QWidget):
+        dark = False
+        def busy(self, *a): pass
+        def idle(self, *a): pass
+    _pg99 = A.DiskToolsPage(_W99())
+    _pg99._tree_sizes = {
+        "d:": (3000, 30),
+        "d:\\桌面": (2000, 20),
+        "d:\\桌面\\a": (1500, 10),
+        "d:\\文档": (1000, 10),
+    }
+    _pg99._tree_roots = ["D:\\"]
+    _pg99._tree_cur = None
+    _ch99 = _pg99._tree_children_of("d:")
+    chk(len(_ch99) == 2 and {c["path"] for c in _ch99} == {"d:\\桌面", "d:\\文档"},
+        "空间树图：盘根 d: 能查到直接子目录（dirname 尾斜杠归一）")
+    _pg99._tree_cur = "d:"
+    chk(len(_pg99._tree_nodes()) == 2,
+        "空间树图：下钻 D:\\ 列出子目录（不再提示没有可继续下钻）")
+    _pg99._tree_cur = "d:\\桌面"
+    _pg99._tree_single = False
+    _pg99.tree_up()
+    chk(_pg99._tree_cur == "d:", "空间树图：上级从子目录回到盘根")
+    chk(_pg99._tree_disp("d:") == "D:\\", "空间树图：盘根显示为 D:\\")
+    _pg99.deleteLater()
+    _d99 = io.open(os.path.join(_root, "pages", "tools.py"), encoding="utf-8").read()
+    chk("_tree_single" in _d99
+        and 'os.path.dirname(k).rstrip("\\\\/") == path' in _d99,
+        "空间树图：单根扫描自动进入根 + dirname 归一比较")
+except Exception as _e:
+    chk(False, "99 空间树图断言异常：%r" % _e)
 
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:

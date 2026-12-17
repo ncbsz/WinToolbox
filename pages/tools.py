@@ -769,6 +769,7 @@ class DiskToolsPage(Page):
         self._tree_sizes = {}
         self._tree_roots = []
         self._tree_cur = None
+        self._tree_single = False
         self._tree_live = {"files": 0, "dirs": 0, "bytes": 0}
         self._tree_timer = QTimer(self)
         self._tree_timer.setInterval(400)
@@ -796,6 +797,7 @@ class DiskToolsPage(Page):
         self._tree_sizes = {}
         self._tree_roots = []
         self._tree_cur = None
+        self._tree_single = False
         self._tree_live = {"files": 0, "dirs": 0, "bytes": 0}
         self.tree_view.set_data([])
         self.lb_tree_crumb.setText("正在扫描…")
@@ -820,11 +822,21 @@ class DiskToolsPage(Page):
                 self.lb_tree_crumb.setText("（未扫到目录）")
                 self.lb_tree_stat.setText("")
             else:
+                # 整盘 / 单根扫描：直接展示根目录下的子目录，省一次点击
+                if len(self._tree_roots) == 1:
+                    k0 = S._norm_path(self._tree_roots[0])
+                    if k0 and self._tree_children_of(k0):
+                        self._tree_cur = k0
+                        self._tree_single = True
                 self.tree_view.set_data(self._tree_nodes())
-                self.lb_tree_crumb.setText(
-                    "已扫描 %d 个目录 / %d 个文件 / 合计 %s"
-                    % (len(self._tree_sizes), self._tree_live["files"],
-                       fmt_bytes(r.get("total", 0))))
+                _stat = ("已扫描 %d 个目录 / %d 个文件 / 合计 %s"
+                         % (len(self._tree_sizes), self._tree_live["files"],
+                            fmt_bytes(r.get("total", 0))))
+                if self._tree_cur:
+                    self.lb_tree_crumb.setText(
+                        "当前目录：%s · %s" % (self._tree_disp(self._tree_cur), _stat))
+                else:
+                    self.lb_tree_crumb.setText(_stat)
                 self.lb_tree_stat.setText("")
 
         Tasks.run(self,
@@ -852,10 +864,22 @@ class DiskToolsPage(Page):
         for k, (b, f) in self._tree_sizes.items():
             if k == path or not b:
                 continue
-            if os.path.dirname(k) == path:
+            # ⚠️ 必须 rstrip：盘根 key 是 "d:"（_norm_path 去尾斜杠），
+            # 而 os.path.dirname("d:\\桌面") 返回 "d:\\" —— 直接 == 永远不等，
+            # 导致整盘扫描后点 D:\ 提示「没有可继续下钻的子目录」。
+            if os.path.dirname(k).rstrip("\\/") == path:
                 out.append({"path": k, "bytes": b, "files": f,
                             "name": os.path.basename(k.rstrip("\\/")) or k})
         return out
+
+    @staticmethod
+    def _tree_disp(p):
+        """路径显示：盘根 "d:" 显示成 "D:\\"，其它原样。"""
+        if not p:
+            return ""
+        if len(p) == 2 and p[1] == ":":
+            return p.upper() + "\\"
+        return p
 
     def _tree_nodes(self):
         """当前层的直接子项（顶层 = 各扫描根；下钻 = 当前目录的直接子目录）。"""
@@ -890,20 +914,26 @@ class DiskToolsPage(Page):
         if not self._tree_children_of(path):
             return info(self, "这个目录下没有可继续下钻的子目录。")
         self._tree_cur = path
+        self._tree_single = False
         self.tree_view.set_data(self._tree_nodes())
-        self.lb_tree_crumb.setText("当前目录：%s" % path)
+        self.lb_tree_crumb.setText("当前目录：%s" % self._tree_disp(path))
 
     def tree_up(self):
         if self._tree_cur is None:
             return
-        parent = os.path.dirname(self._tree_cur.rstrip("\\/"))
+        if getattr(self, "_tree_single", False) and self._tree_roots \
+                and self._tree_cur == S._norm_path(self._tree_roots[0]):
+            return                             # 单根扫描：已在最上层
+        parent = os.path.dirname(self._tree_cur).rstrip("\\/")
         if parent and parent in self._tree_sizes and parent != self._tree_cur:
             self._tree_cur = parent
+        elif len(self._tree_roots) == 1:
+            self._tree_cur = S._norm_path(self._tree_roots[0])   # 单根：停在根上
         else:
             self._tree_cur = None
         self.tree_view.set_data(self._tree_nodes())
         self.lb_tree_crumb.setText(
-            "当前目录：%s" % self._tree_cur if self._tree_cur
+            "当前目录：%s" % self._tree_disp(self._tree_cur) if self._tree_cur
             else "顶层（%s）" % " · ".join(
                 os.path.basename(r.rstrip("\\/")) or r for r in self._tree_roots))
 
