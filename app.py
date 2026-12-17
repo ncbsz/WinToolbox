@@ -146,6 +146,7 @@ def _pi_static_imports():
     import pages.clipboard         # noqa: F401
     import pages.snapshot          # noqa: F401  1.7 系统快照
     import pages.sysrepair         # noqa: F401  1.7 系统修复
+    import pages.floatpage         # noqa: F401  1.7 桌面悬浮窗设置页
     import pages.settings          # noqa: F401
     import floatwin                # noqa: F401  1.7 悬浮窗（app 里是函数内 import）
 

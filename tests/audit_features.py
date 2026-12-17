@@ -7054,6 +7054,19 @@ try:
         and "WindowStaysOnTopHint" in _fw_src101 and "float_corner" in _fw_src101
         and "float_top" in _fw_src101,
         "floatwin：支持贴四角（set_corner）/ 自由拖动 / 置顶开关（set_top）")
+    # PyInstaller 静态线索：NAV 每个页面模块都必须在 app.py 里有一条静态
+    # import（overview 在文件头，其余在 _pi_static_imports），否则打包版该页
+    # ImportError → _build 静默留空（页面永远空白）。
+    _app101 = io.open(os.path.join(_root, "app.py"), encoding="utf-8").read()
+    _miss101 = []
+    for _k101, _n101, _spec101 in win.NAV:
+        _mod101 = _spec101.split(":")[0]
+        if ("import %s" % _mod101) not in _app101 \
+                and ("from %s" % _mod101) not in _app101:
+            _miss101.append(_mod101)
+    chk(not _miss101,
+        "每个 NAV 页面模块都在 app.py 有静态 import 线索（漏了打包版页面空白）：%s"
+        % (_miss101 or "无"))
     _FP101.settings_save = _FP_SAVE_OLD
 except Exception as _e:
     chk(False, "101 悬浮窗入口断言异常：%r" % _e)
