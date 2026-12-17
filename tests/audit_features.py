@@ -2934,9 +2934,8 @@ _rt_scan = _app_src[_app_src.find("class RegistryToolsPage"):]
 _rt_scan = _rt_scan[:_rt_scan.find("\nclass ")]
 chk(bool(_rt_scan), "切到注册表工具页源码段")
 chk("lb_issue_trunc" in _rt_scan, "结果区有「读没读全」提示位")
-chk("不限" in _rt_scan, "上限下拉含「不限」")
-chk("auto_wide" in _rt_scan, "只勾 1 类会自动放开上限（并在界面写明）")
-chk("capped_cats" in _rt_scan, "界面按 server 的 stats 判触顶（不再用 _issue_per 猜）")
+chk("per_cat=0" in _rt_scan, "一键扫描不截断（per_cat=0，不再有「每类最多列出」下拉）")
+chk("REG_CAT_DEFAULT" in _rt_scan, "一键扫描固定用常用分类（市面「标准扫描」口径）")
 _st2 = S.registry_issue_stats(_r_cat)
 chk(_st2 and _st2[0][0] == "com_ref" and _st2[0][2] == len(_r_cat),
     "分类汇总条数正确：%s" % (_st2[:1],))
@@ -2976,22 +2975,18 @@ _icx_src15 = _cx_src.find("class SysToolsPage")
 _st_seg = _cx_src[_icx_src15:_cx_src.find("class PoliciesPage", _icx_src15)]
 _sp_i = _cx_src.find("class SettingsPage")
 _se_seg = _cx_src[_sp_i:_cx_src.find("\nclass ", _sp_i + 20)]
-for _frag, _why in (("issue_cats", "有分类勾选框"),
-                    ("issue_cat_preset", "有「只勾推荐 / 全选 / 全不选 / 反选」"),
-                    ("mp_issue_cat", "有分类过滤下拉（多选）"),
-                    ("_render_issues", "有按分类渲染"),
+for _frag, _why in (("_render_issues", "有渲染结果表"),
                     ("_on_issue_check", "勾选状态会回写原数据"),
-                    ("REG_CAT_NAMES", "显示分类中文名")):
+                    ("REG_CAT_NAMES", "显示分类中文名"),
+                    ("btn_issue_clean", "有清理按钮")):
     chk(_frag in _rt_seg, "无效项清理：%s" % _why)
-chk("cb_issue_cat" not in _rt_seg,
-    "单选 QComboBox 已换成 MultiPick（18 类时单选太难用），不留两处入口")
-chk("invert" in _rt_seg, "扫描范围有「反选」预设")
-chk("not any(want.values())" in _rt_seg,
-    "反选若得空集会回落到推荐组（而不是留下扫不了的状态）")
+chk("issue_cats" not in _rt_seg and "cb_fold" not in _rt_seg
+    and "mp_issue_cat" not in _rt_seg,
+    "注册表清理已简化为「一键扫描 / 一键清理」（去掉 18 类勾选 / 折叠 / 分类过滤）")
+chk("REG_CAT_DEFAULT" in _rt_seg,
+    "扫描固定用常用分类（REG_CAT_DEFAULT，市面「标准扫描」口径）")
 chk("_checked" in _rt_seg and "item.data(Qt.UserRole)" in _rt_seg,
     "勾选状态存在原列表（表格重建/排序后不丢）")
-chk("按分类" in _rt_seg and "只处理" in _rt_seg,
-    "文案说明了「清理只处理当前列表里勾选的项」")
 _kc = _cx_src[_cx_src.find("KIND_CN = {"):_cx_src.find("KIND_CN = {") + 900]
 chk(all(k in _kc for k in ("invalid_com_server", "invalid_shellex",
                            "invalid_apppath", "invalid_service")),
@@ -3433,34 +3428,11 @@ for _frag, _why in (("set_items", "能重建选项"),
                     ("清空选择", "菜单里有「清空选择」"),
                     ("空集合 = 全部", "注释写明了空集语义")):
     chk(_frag in _mp_seg, "MultiPick %s（%s）" % (_why, _frag))
-chk("MultiPick" in _rt_seg, "注册表页真的用了 MultiPick")
-chk("self.mp_issue_cat.picked()" in _rt_seg,
-    "渲染按**集合**过滤（`not in want`，不是单选比较）")
-chk('if want and (x.get("cat") or "") not in want' in _rt_seg,
-    "过滤条件是多选语义：不在集合里就跳过")
-# registry_issue_stats 第 4 项是「其中可勾选条数」，别当描述文案用
-_chk4 = _rt_seg[_rt_seg.find("def _fill_issue_cat"):
-                _rt_seg.find("def _fill_issue_cat") + 900]
-chk("strong" in _chk4 or "可勾选" in _chk4,
-    "下拉副文本用的是「可勾选条数」（stats 的第 4 项）")
-chk("REG_CAT_DESC" in _chk4, "副文本带上分类说明（来自 REG_CAT_DESC）")
-# 勾选框计数实时联动
-chk("cb.toggled.connect" in _rt_seg,
-    "手动勾选也更新「已勾选 N / 18」计数（不只预设按钮触发）")
-chk("getattr(self, \"lb_issue_cat\", None)" in _rt_seg,
-    "计数更新有 getattr 兜底（勾选框在 lb 创建前就 setChecked 过）")
-chk("一个都没勾" in _rt_seg and "已勾选 全部" in _rt_seg,
-    "0 勾与全选都有明确文案，不再只是干巴巴的数字")
-# 四个预设：recommend 走else 分支（默认值），所以**别断言字符串出现**——
-# 那会逼着代码写重复分支。断言「四种模式都有明确归宿」即可。
-_irt_seg16 = _rt_seg.find("def issue_cat_preset")
-_ip = _rt_seg[_irt_seg16:_rt_seg.find("def _issue_cats_sync", _irt_seg16)]
-chk("elif mode ==" in _ip or ("mode ==" in _ip and _ip.count("mode ==") >= 3),
-    "预设是显式分支而非层层 else（%d 处mode ==）" % _ip.count("mode =="))
-chk("else:" in _ip and "recommend" in _rt_seg,
-    "剩下那个走else 默认分支（= 只勾推荐）")
-for _mode in ("all", "none", "invert"):
-    chk('mode == "%s"' % _mode in _ip, "有 %s 预设" % _mode)
+chk("MultiPick" in _cx_src, "MultiPick 控件仍在（其它页使用）")
+chk("issue_cat_preset" not in _rt_seg and "_fill_issue_cat" not in _rt_seg,
+    "注册表清理不再有分类勾选 / 过滤下拉（已简化为市面式一键扫描+清理）")
+chk("REG_CAT_DEFAULT" in _rt_seg and "per_cat=0" in _rt_seg,
+    "一键扫描：常用分类 + 不截断")
 
 print()
 print("㉛ Defender：**全关闭**（8 服务/驱动 + 策略 + 4 计划任务）")
@@ -4960,15 +4932,9 @@ try:
     _w66 = _W66()
     _rp66 = A.RegistryToolsPage(_w66)
     _rp66.setAttribute(_Qt2.WA_DontShowOnScreen, True)
-    _n_all = len(_rp66.issue_cats)
-    _n_ck = sum(1 for cb in _rp66.issue_cats.values() if cb.isChecked())
-    chk(_n_all > 0 and _n_ck == _n_all,
-        "注册表页初始勾选全部分类（%d/%d）—— 低置信类不勾就压根不扫，"
-        "用户只会以为扫描不全" % (_n_ck, _n_all))
-    _rp66.issue_cat_preset("recommend")
-    _n_rec = sum(1 for cb in _rp66.issue_cats.values() if cb.isChecked())
-    chk(_n_rec == len(S.REG_CAT_DEFAULT) and _n_rec < _n_all,
-        "「只勾推荐的」回到 %d 类（给想快/保守的人留的路）" % _n_rec)
+    chk(hasattr(_rp66, "btn_issue_scan") and hasattr(_rp66, "btn_issue_clean")
+        and not hasattr(_rp66, "issue_cats"),
+        "注册表清理页：一键扫描 / 一键清理，无分类勾选框")
     _rp66.deleteLater()
 except Exception as _e66:
     chk(False, "66 组异常：%r" % (_e66,))
@@ -5027,12 +4993,10 @@ try:
                          why="t%d" % i, weak=(i % 2 == 0), _checked=(i % 2 != 0))
                     for i in range(10)]
     _rp67._render_issues()
-    chk(_rp67.cb_fold.isChecked() and _rp67.tb_issue.rowCount() == 5,
-        "注册表：低置信默认折叠（10 项 → 5 行，实测 1093/1171 是低置信）")
-    chk("已折叠 5 条" in _rp67.lb_fold.text(),
-        "折叠提示写明折叠了多少条（否则用户以为扫漏了）")
-    _rp67.cb_fold.setChecked(False)
-    chk(_rp67.tb_issue.rowCount() == 10, "取消折叠 → 低置信项全部显示")
+    chk(_rp67.tb_issue.rowCount() == 10, "注册表：结果全部直接显示（不再折叠）")
+    _nck67 = sum(1 for _i67 in range(10)
+                 if _rp67.tb_issue.item(_i67, 0).checkState() == _Qt.Checked)
+    chk(_nck67 == 5, "低置信项默认不勾（10 项里 5 项低置信 → 勾 5 项，实为 %d）" % _nck67)
     _rp67.deleteLater()
 except Exception as _e67:
     chk(False, "67 组（折叠）异常：%r" % (_e67,))
@@ -6991,9 +6955,9 @@ try:
     chk('x["protected"] = True' in _srv100,
         "registry_issues_scan：管理员下标记受系统保护项（protected）")
     _rt100 = io.open(os.path.join(_root, "pages", "regtool.py"), encoding="utf-8").read()
-    chk("受系统保护（管理员也无权删除），已自动跳过" in _rt100
-        and 'x["_checked"] = not bool(x.get("weak")) and not bool(x.get("protected"))' in _rt100,
-        "注册表清理：受保护项默认不勾 + 结果按原因汇总（不再逐条堆内部报错）")
+    chk('x["_checked"] = not bool(x.get("weak")) and not bool(x.get("protected"))' in _rt100
+        and "已自动跳过" in _rt100 and "一键清理" in _rt100,
+        "注册表清理：受保护项默认不勾 + 一键清理结果汇总（系统保护/已不存在自动跳过）")
 except Exception as _e:
     chk(False, "100 注册表清理体验断言异常：%r" % _e)
 

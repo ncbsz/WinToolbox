@@ -145,191 +145,58 @@ class RegistryToolsPage(Page):
         bar.addWidget(self.btn_issue_scan)
         self.ctl_issue = ScanCtl(self.btn_issue_scan,
                                  lambda *_: self.scan_issues())
-        bar.addWidget(QLabel("每类最多列出"))
-        self.cb_issue_per = QComboBox()
-        self.cb_issue_per.setSizeAdjustPolicy(QComboBox.AdjustToContents)
-        for label, val in (("200 条", 200), ("400 条", 400), ("1000 条", 1000),
-                           ("不限", 0)):
-            self.cb_issue_per.addItem(label, val)
-        self.cb_issue_per.setCurrentIndex(1)
-        self.cb_issue_per.setToolTip(
-            "按类限量，避免某一类刷屏把别的类挤掉。选「不限」则不截断；"
-            "只勾一个小类时也会**自动放开**上限（选了某一类就该看到它的全部）。"
-            "真的触顶时，结果区会明确写出来。")
-        bar.addWidget(self.cb_issue_per)
         bar.addStretch(1)
         self.pill_issue = pill("未扫描", "")
         bar.addWidget(self.pill_issue)
         v.addLayout(bar)
-        # 「读没读全」的如实提示：截断了 / 枚举被上限卡住，都在这里写明。
-        # （旧版把上限藏在上面那个下拉的 tooltip 里，结果区毫无提示 ——
-        #   用户指着 400 条问「怎么不是全部」。）
+        # 扫描被截断 / 枚举被上限卡住时的如实提示（默认隐藏）
         self.lb_issue_trunc = QLabel("")
         self.lb_issue_trunc.setObjectName("Muted")
         self.lb_issue_trunc.setWordWrap(True)
         self.lb_issue_trunc.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.lb_issue_trunc.setVisible(False)
         v.addWidget(self.lb_issue_trunc)
-
-        # 扫描范围：先勾要查的小类，再扫 —— 全量一把梭既慢又会让某一类刷屏
-        f0, b0 = card("扫描范围")
-        g = QGridLayout()
-        g.setHorizontalSpacing(18)
-        g.setVerticalSpacing(6)
-        self.issue_cats = {}
-        for k, (cid, name, desc, dflt, risk) in enumerate(S.REG_CATEGORIES):
-            low = (risk == "weak")
-            cb = QCheckBox(name + ("（低置信）" if low else ""))
-            # ⚠️ 初始**全勾**（不是只勾 dflt 那 12 类）：扫不扫、勾不勾是两件事。
-            # 曾经默认只扫 12 类，结果 931 项（防火墙 863 / COM 接口 68 / MUI 54…）
-            # 压根不出现在列表里，用户以为「扫描不全」（实际是没扫）。
-            # 「低置信」只影响**单项是否默认打勾**（`weak` → 不勾），不影响扫不扫。
-            # 想快/保守就点「只勾推荐的」回到 12 类。
-            cb.setChecked(True)
-            cb.setToolTip(desc + ("\n\n低置信：默认勾选扫描，但结果里的条目默认不勾\n"
-                                 "（确认用途后再逐项勾选）" if low else ""))
-            # 手动勾选也要更新计数，否则「已勾选 N / 18」会停在预设那一刻的数字
-            cb.toggled.connect(lambda _v: self._issue_cats_sync())
-            g.addWidget(cb, k // 2, k % 2)
-            self.issue_cats[cid] = cb
-        b0.addLayout(g)
-        rc = QHBoxLayout()
-        for label, mode in (("只勾推荐的", "recommend"), ("全选", "all"),
-                            ("全不选", "none"), ("反选", "invert")):
-            rc.addWidget(btn(label, on_click=lambda _=0, m=mode:
-                             self.issue_cat_preset(m)))
-        rc.addStretch(1)
-        self.lb_issue_cat = QLabel("")
-        self.lb_issue_cat.setObjectName("Muted")
-        rc.addWidget(self.lb_issue_cat)
-        b0.addLayout(rc)
-        v.addWidget(f0)
-
-        # 结果区：可按分类过滤，清理只作用于**当前列表里勾选**的项
-        bar2 = QHBoxLayout()
-        bar2.addWidget(QLabel("只显示分类"))
-        # ⚠️ 用 MultiPick（多选下拉）而不是 QComboBox —— 后者天生单选，
-        # 18 个分类时想同时看「COM + 文件类型」就得把其余 16 个取消选择，
-        # 交互成本高得离谱。留空 = 全部。
-        self.mp_issue_cat = MultiPick(self.win.dark,
-                                      on_change=self._render_issues)
-        bar2.addWidget(self.mp_issue_cat.btn)
-        bar2.addStretch(1)
-        self.lb_issue_show = QLabel("")
-        self.lb_issue_show.setObjectName("Muted")
-        bar2.addWidget(self.lb_issue_show)
-        v.addLayout(bar2)
         v.addWidget(notice(
-            "先勾小类再扫描，扫完可以「按分类」同时看多个分类；"
-            "「清理勾选项」只处理当前列表里勾上的项。"
-            "删除前自动导出 .reg 备份，备份失败就不删。", "info"))
+            "一键扫描常见无效注册表项（COM / 文件关联 / 启动项 / 右键扩展等）；"
+            "清理前自动备份 .reg，备份失败不删。", "info"))
         f, box = card("无效注册表项")
-        # 折叠低置信项：实测 1171 项里 1093 项是低置信（默认不打勾、不参与批量
-        # 清理），全展开会把真正该处理的那 78 项淹掉。默认折叠，想看全就取消勾选。
-        _fh = QHBoxLayout()
-        self.cb_fold = QCheckBox("折叠低置信项")
-        self.cb_fold.setChecked(True)
-        self.cb_fold.setToolTip("低置信项数量大、删除有风险，默认不勾也不参与批量清理；\n"
-                                "取消勾选可逐条查看（会很长）")
-        self.cb_fold.toggled.connect(lambda _v: self._render_issues())
-        _fh.addWidget(self.cb_fold)
-        self.lb_fold = QLabel("")
-        self.lb_fold.setObjectName("Muted")
-        _fh.addWidget(self.lb_fold, 1)
-        box.addLayout(_fh)
         self.tb_issue = make_table(["", "分类", "类型", "位置", "值", "说明"],
                                    sortable=True)
         attach_reveal(self.tb_issue, lambda t, r: t.item(r, 3).text())
         self.tb_issue.setColumnWidth(0, 34)
         self.tb_issue.itemChanged.connect(self._on_issue_check)
-        self.tb_issue.set_empty_text("还没有扫描结果 —— 选好分类后点上方「扫描无效项」")
+        self.tb_issue.set_empty_text("点上方「开始扫描」检测无效注册表项")
         box.addWidget(self.tb_issue, 1)
         v.addWidget(f, 1)
         hb = QHBoxLayout()
-        self.btn_issue_clean = btn("清理勾选项", "Danger", on_click=self.clean_issues)
+        self.btn_issue_clean = btn("一键清理", "Danger", on_click=self.clean_issues)
         self.btn_issue_clean.setEnabled(False)
         hb.addWidget(self.btn_issue_clean)
         self.btn_issue_all = select_all_button(self.tb_issue,
                                               on_changed=self._issue_sel)
         hb.addWidget(self.btn_issue_all)
-        # 导出报告：**只读**操作，只把检测结果摊成一份 HTML，不删任何东西
-        self.btn_issue_export = btn("导出报告", on_click=self.export_issue_report)
-        self.btn_issue_export.setToolTip(
-            "把当前扫描结果导出成单文件 HTML（可直接打印成 PDF）\n"
-            "只列出检测结果，不做任何删除")
-        hb.addWidget(self.btn_issue_export)
         hb.addStretch(1)
         self.lb_issue = QLabel("")
         self.lb_issue.setObjectName("Muted")
         hb.addWidget(self.lb_issue)
         v.addLayout(hb)
-        self._issue_per = 400
-        self._issue_stats = {}         # 上一次扫描的「读没读全」实情（server 回填）
-        self._issue_auto_wide = False  # 上次扫描是否因「只勾 1 类」自动放开了上限
-        self._issue_cats_sync()
+        self._issue_per = 0
+        self._issue_stats = {}
+        self._issue_auto_wide = False
         return w
 
-    def issue_cat_preset(self, mode):
-        """扫描范围的快捷勾选：只勾推荐 / 全选 / 全不选 / 反选。
-        """
-        cur = {cid: bool(cb.isChecked()) for cid, cb in self.issue_cats.items()}
-        if mode == "invert":
-            want = {cid: not v for cid, v in cur.items()}
-            # 反选后一个都没勾 → 扫不了，直接把「推荐」那组填回去更有用
-            if not any(want.values()):
-                want = {cid: bool(dflt) for cid, _n, _d, dflt, _r
-                        in S.REG_CATEGORIES}
-        elif mode == "all":
-            want = {cid: True for cid in self.issue_cats}
-        elif mode == "none":
-            want = {cid: False for cid in self.issue_cats}
-        else:                                          # recommend（默认）
-            want = {cid: bool(dflt) for cid, _n, _d, dflt, _r
-                    in S.REG_CATEGORIES}
-        for cid in self.issue_cats:
-            cb = self.issue_cats[cid]
-            if cb:
-                cb.setChecked(want[cid])
-        self._issue_cats_sync()
-
-    def _issue_cats_sync(self):
-        # ⚠️ 现在由每个勾选框的 `toggled` 直接触发，而勾选框是在
-        # `lb_issue_cat` **创建之前**就setChecked 的 —— 顺序上安全，
-        # 但加个 getattr 兜底更稳（构造中途真被调到也不会 AttributeError）。
-        n = sum(1 for cb in self.issue_cats.values() if cb.isChecked())
-        lb = getattr(self, "lb_issue_cat", None)
-        if lb is None:
-            return
-        lb.setText("已勾选 %d / %d 类" % (n, len(self.issue_cats)))
-        if n == 0:
-            lb.setText("⚠ 一个都没勾 —— 点「开始扫描」会提示先选几类")
-        elif n == len(self.issue_cats):
-            lb.setText("已勾选 全部 %d 类（会比较慢，且低置信类也在内）" % n)
-
     def scan_issues(self):
-        picks = [cid for cid, cb in self.issue_cats.items() if cb.isChecked()]
-        if not picks:
-            return info(self, "没有勾选任何扫描范围",
-                        "至少勾一个小类再点「开始扫描」。")
-        per = self.cb_issue_per.currentData()
-        per = 400 if per is None else int(per)
-        # 只勾一个小类 → 自动放开上限。选了某一类就该看到它的**全部**，
-        # 而不是被 400 条截掉（用户 2026-10-12 的原话就是这个）。
-        # 自动放宽会在结果区写明，不是偷偷改。
-        auto_wide = len(picks) == 1 and per > 0
-        if auto_wide:
-            per = 0
-        self._issue_per = per
+        # 一键扫描：固定扫常用类别（与市面注册表清理的「标准扫描」一致），
+        # 不再让用户先勾 18 个小类。
+        picks = list(S.REG_CAT_DEFAULT)
         self._issue_stats = {}
-        self._issue_auto_wide = auto_wide
         lb_t = getattr(self, "lb_issue_trunc", None)
         if lb_t is not None:
             lb_t.setVisible(False)
-        self.win.busy("正在扫描 %d 类无效注册表项…" % len(picks))
+        self.win.busy("正在扫描无效注册表项…")
         self.tb_issue.setRowCount(0)
         self.issues = []
         self.pill_issue.setText("扫描中…")
-        self._issue_cats_sync()
 
         stats = {}                     # 出参：回填「读没读全」的实情
 
@@ -337,125 +204,50 @@ class RegistryToolsPage(Page):
             self.win.idle()
             self.issues = list(r or [])
             for x in self.issues:
-                # 低置信项 / 受系统保护项（管理员也删不掉）都默认不勾
+                # 低置信项 / 受系统保护项（管理员也删不掉）默认不勾
                 x["_checked"] = not bool(x.get("weak")) and not bool(x.get("protected"))
             self._issue_stats = dict(stats)
-            self._fill_issue_cat()
             self._render_issues()
             self._show_issue_trunc(stats)
             if not self.issues:
-                info(self, "这几类里没有发现无效项。",
-                     "可以换几类再扫，或勾上低置信的分类（它们数量多、风险也高）。")
+                info(self, "没有发现无效注册表项", "系统很干净，无需清理。")
 
         Tasks.run(self, lambda: S.registry_issues_scan(
-            kinds=picks, per_cat=per, should_stop=self.ctl_issue.stop_flag,
+            kinds=picks, per_cat=0, should_stop=self.ctl_issue.stop_flag,
             stats=stats),
             done, ctl=self.ctl_issue, on_fail=lambda m: (self.win.idle(), warn(self, "扫描失败", m))[1])
 
     def _show_issue_trunc(self, stats):
-        """把「没读全 / 没勾选」如实写在结果区 —— 绝不能让用户以为这就是全部。
-        """
+        """扫描被截断 / 枚举被上限卡住时如实提示（否则用户以为扫全了）。"""
         lb = getattr(self, "lb_issue_trunc", None)
         if lb is None:
             return
         s = stats or {}
-        msgs_warn = []                   # 原有三类警告（capped / truncated / enum_trunc）
-        msgs_info = []                   # 新增：未勾选分类 / 自动放宽上限（中性提示）
-        if getattr(self, "_issue_auto_wide", False):
-            msgs_info.append("本次只勾了 1 类 → 已<b>自动放开</b>「每类最多列出」上限，"
-                             "列出该类的全部条目。")
-        caps = s.get("capped_cats") or {}
-        if caps:
-            names = "、".join("%s(%d)" % (S.REG_CAT_NAMES.get(c, c), n)
-                              for c, n in list(caps.items())[:6])
-            # 上限值可能为 0（不限）—— 那种情况下 server 不会报 capped，
-            # 但这里也兜一手，免得印出「正好卡在上限 0」这种怪话。
-            lim_txt = s.get("per_cat") if s.get("per_cat") else "不限"
-            msgs_warn.append("⚠ 以下分类<b>正好卡在上限 %s</b>，实际数量只多不少：%s —— "
-                             "把「每类最多列出」设为「不限」再扫一次可看全。"
-                             % (lim_txt, names))
+        msgs = []
         if s.get("truncated"):
-            msgs_warn.append("⚠ 共扫到 %s 条，超过全局上限 %s，只显示了前 %s 条 —— "
-                             "建议少勾几类再扫。" % (s.get("total"), s.get("cap"),
-                                                 s.get("shown")))
+            msgs.append("⚠ 共扫到 %s 条，超过显示上限 %s，只显示了前 %s 条。"
+                        % (s.get("total"), s.get("cap"), s.get("shown")))
         en = s.get("enum_trunc") or []
         if en:
             where = "、".join(str(x.get("where")) for x in en[:3])
-            # `_SCAN_TRUNC_MAX` 是**记录条数上限**，不是「真实截断处数」。
-            # 记满时就只写得出 200 条，文案必须写「至少 200 处」，
-            # 否则用户会把这当作精确值。
             _n_en = len(en)
             _more = "至少 " if _n_en >= S._SCAN_TRUNC_MAX else ""
-            msgs_warn.append("⚠ %s%d 处枚举被读取上限卡住（如 %s…），"
-                             "这些位置里可能还有没读到的项。"
-                             % (_more, _n_en, where))
-        sk = s.get("skipped_cats") or []
-        if sk:
-            msgs_info.append("另有 %d 个分类本次<b>没勾选</b>（%s%s），"
-                             "它们里的项不在上面这 %d 项中 —— 想看请勾上再扫。"
-                             % (len(sk),
-                                "、".join(S.REG_CAT_NAMES.get(c, c) for c in sk[:3]),
-                                "…" if len(sk) > 3 else "",
-                                s.get("shown") or 0))
-        _prot_n = sum(1 for x in (self.issues or []) if x.get("protected"))
-        if _prot_n:
-            msgs_info.append("有 %d 项<b>受系统保护</b>（Windows 组件，管理员也无权删除）"
-                             "→ 已默认不勾，清理时会自动跳过，不会报错。" % _prot_n)
-        if msgs_warn or msgs_info:
-            c_warn = T.get_color("WARN", self.win.dark)
-            c_info = T.get_color("TEXT2", self.win.dark)
-            parts = []
-            if msgs_warn:
-                parts.append('<span style="color:%s;">%s</span>'
-                             % (c_warn, "<br>".join(msgs_warn)))
-            if msgs_info:
-                parts.append('<span style="color:%s;">%s</span>'
-                             % (c_info, "<br>".join(msgs_info)))
-            lb.setText("<br>".join(parts))
-            # 颜色写在 rich text 的 span 里（整段一个色会串色）；
-            # 这里清掉行内样式，让 QLabel#Muted 的默认色兜底。
-            lb.setStyleSheet("")
+            msgs.append("⚠ %s%d 处枚举被读取上限卡住（如 %s…），"
+                        "可能还有没读到的项。" % (_more, _n_en, where))
+        if msgs:
+            lb.setText("<br>".join(msgs))
             lb.setVisible(True)
         else:
             lb.setVisible(False)
 
-    def _fill_issue_cat(self):
-        """按本次结果重建「分类」多选下拉（带各类条数）。
-
-        ⚠️ `registry_issue_stats` 返回的是
-        `(分类 id, 中文名, 条数, 其中可勾选条数)` —— 第 4 项是**可勾选数**
-        （低置信项默认不勾），不是描述文案，别拿它当副文本。
-        """
-        self.mp_issue_cat.set_items(
-            [(None, "全部", "不过滤（= 不勾任何具体分类）")]
-            + [(cid, "%s（%d）" % (name, cnt),
-                "%s\n共 %d 项，其中 %d 项默认已勾选（低置信 / 受系统保护项默认不勾）"
-                % (S.REG_CAT_DESC.get(cid, ""), cnt, strong))
-               for cid, name, cnt, strong in S.registry_issue_stats(self.issues)])
-
     def _render_issues(self):
-        # MultiPick 语义：**空集合 = 全部**（与「不勾任何一项」等价）
-        want = self.mp_issue_cat.picked()
-        # 折叠低置信项（默认开）：1093/1171 是低置信，全展开把该处理的 78 项淹掉
-        _cf = getattr(self, "cb_fold", None)
-        fold = bool(_cf is not None and _cf.isChecked())
         t = self.tb_issue
         t.blockSignals(True)
         t.setSortingEnabled(False)
         t.setRowCount(0)
-        shown = 0
-        _fold_n = 0
-        _fold_cats = {}
         for idx, x in enumerate(self.issues):
-            if want and (x.get("cat") or "") not in want:
-                continue
             weak = bool(x.get("weak"))
             protected = bool(x.get("protected"))
-            if fold and weak:
-                _fold_n += 1
-                _cn = x.get("cat") or ""
-                _fold_cats[_cn] = _fold_cats.get(_cn, 0) + 1
-                continue
             i = t.rowCount()
             t.insertRow(i)
             # ⚠️ UserRole 只存**下标整数**：SortItem 排序后行号会变，
@@ -465,7 +257,7 @@ class RegistryToolsPage(Page):
             chk.setCheckState(Qt.Checked if x.get("_checked") else Qt.Unchecked)
             chk.setData(Qt.UserRole, idx)
             chk.setToolTip("低置信项：默认不勾，确认它确实没用了再勾" if weak else
-                           ("受系统保护（管理员也无权删除），默认不勾；清理时也会自动跳过"
+                           ("受系统保护（管理员也无权删除），清理时会自动跳过"
                             if protected else ""))
             t.setItem(i, 0, chk)
             loc = "%s%s" % (x["hive"], x["path"])
@@ -479,34 +271,12 @@ class RegistryToolsPage(Page):
                 if col == 1 and weak:
                     it.setForeground(QBrush(QColor(T.get_color("WARN", self.win.dark))))
                 t.setItem(i, col, it)
-            shown += 1
         t.setSortingEnabled(True)
         for col, wd in ((0, 34), (1, 160), (2, 130), (3, 320), (4, 140), (5, 360)):
             t.setColumnWidth(col, wd)
         t.blockSignals(False)
-        # 折叠提示：必须说清「少了多少、都在哪几类」，否则用户会以为扫漏了
-        # （这正是「感觉扫描不完」的另一种成因）。
-        _lb = getattr(self, "lb_fold", None)
-        if _lb is not None:
-            if _fold_n:
-                _top = "、".join("%s %d" % (S.REG_CAT_NAMES.get(c, c), n)
-                                 for c, n in sorted(_fold_cats.items(),
-                                                    key=lambda kv: -kv[1])[:3])
-                _lb.setText("已折叠 %d 条低置信项（%s%s）—— 默认不勾、不参与批量清理"
-                            % (_fold_n, _top, "…" if len(_fold_cats) > 3 else ""))
-                _lb.setVisible(True)
-            else:
-                _lb.setVisible(False)
-        # ⚠️ 别用 `cnt >= self._issue_per` 判「触顶」—— 选「不限」时 _issue_per=0，
-        #    那样每个分类都会被误判成触顶。触顶实情由 server 的 stats 给出。
-        caps = (getattr(self, "_issue_stats", {}) or {}).get("capped_cats") or {}
-        over = [S.REG_CAT_NAMES.get(c, c) for c in caps]
-        self.pill_issue.setText(
-            "共 %d 项" % len(self.issues) +
-            (" · %s 已达单类上限" % "、".join(over[:2]) if over else ""))
-        self.lb_issue_show.setText("当前显示 %d 项%s"
-                                   % (shown, "（已按分类过滤）" if want else ""))
-        self.btn_issue_clean.setEnabled(bool(shown))
+        self.pill_issue.setText("共 %d 项" % len(self.issues))
+        self.btn_issue_clean.setEnabled(bool(self.issues))
         if hasattr(self, "btn_issue_all"):
             self.btn_issue_all._refresh()
         self._issue_sel()
@@ -528,8 +298,8 @@ class RegistryToolsPage(Page):
             it = self.tb_issue.item(r, 0)
             if it and it.checkState() == Qt.Checked:
                 n += 1
-        self.lb_issue.setText("当前列表已选 %d 项（每项都会先备份）" % n if n
-                              else "当前列表未选择")
+        self.lb_issue.setText("已勾选 %d 项（每项先备份）" % n if n
+                              else "未勾选任何项")
 
     def clean_issues(self):
         sel = []
@@ -542,26 +312,15 @@ class RegistryToolsPage(Page):
                 sel.append(self.issues[idx])
         if not sel:
             return info(self, "没有勾选任何项。")
-        by = {}
-        for x in sel:
-            nm = S.REG_CAT_NAMES.get(x.get("cat"), "其它")
-            by[nm] = by.get(nm, 0) + 1
-        detail = "\n".join("· %s：%d 项" % (k, n)
-                           for k, n in sorted(by.items(), key=lambda p: -p[1]))
         low = [x for x in sel if x.get("weak")]
-        prot = [x for x in sel if x.get("protected")]
         extra = ""
         if low:
-            extra += ("\n\n⚠️ 其中 %d 项属于<b>低置信</b>项（本来默认没勾）—— "
-                      "删掉可能影响仍在使用的程序，请确认清楚。" % len(low))
-        if prot:
-            extra += ("\n\n· 其中 %d 项<b>受系统保护</b>（管理员也无权删除），"
-                      "清理时会自动跳过。" % len(prot))
+            extra = ("\n\n⚠️ 其中 %d 项为低置信项，删掉可能影响仍在使用的程序，"
+                     "请确认清楚。" % len(low))
         if not confirm(self, "清理无效注册表项",
-                       "将处理 %d 项，按分类：\n%s\n\n"
-                       "每一项都会先导出 .reg 备份到 backup 目录，"
-                       "<b>备份失败则不删除</b>，删完还会回读复核。%s"
-                       % (len(sel), detail, extra), danger=True):
+                       "将清理 %d 项无效注册表项。\n\n"
+                       "每项都会先导出 .reg 备份（备份失败则不删），删完回读复核。%s"
+                       % (len(sel), extra), danger=True):
             return
         self.win.busy("正在清理（逐项备份并复核）…")
 
@@ -585,32 +344,23 @@ class RegistryToolsPage(Page):
             except Exception:
                 pass        # 刻意静默：记账失败不能把"清理完成"的提示搞没
             self.scan_issues()
-            # 结果按原因汇总（不把内部报错逐条堆给用户）：受系统保护 / 缺管理员 /
-            # 已不存在都属正常跳过；只有备份失败、删除失败才列明细。
             msg = ("已清理 %d 项" % len(ok)) if ok else "没有清理任何项"
-            if bad:
-                groups = {}
-                for x in bad:
-                    groups.setdefault(x.get("reason") or "other", []).append(x)
-                labels = (
-                    ("protected", "受系统保护（管理员也无权删除），已自动跳过"),
-                    ("no_admin", "需要管理员权限，请以管理员身份重新运行"),
-                    ("gone", "已不存在，无需处理"),
-                    ("backup", "备份失败，安全起见未删除"),
-                    ("delete", "删除失败"),
-                    ("other", "其它原因未处理"),
-                )
-                lines = []
-                for k, lab in labels:
-                    xs = groups.get(k) or []
-                    if not xs:
-                        continue
-                    lines.append("· %s：%d 项" % (lab, len(xs)))
-                    if k in ("backup", "delete", "other"):
-                        for x in xs[:2]:
-                            lines.append("    %s（%s）" % (
-                                (x.get("why") or "")[:44], x.get("note") or ""))
-                msg += "\n\n未处理 %d 项：\n%s" % (len(bad), "\n".join(lines))
+            skipped = [x for x in bad if x.get("reason") in ("protected", "gone")]
+            if skipped:
+                msg += "，%d 项系统保护/已不存在已自动跳过" % len(skipped)
+            fail = [x for x in bad if x.get("reason") not in ("protected", "gone")]
+            if fail:
+                why = {}
+                for x in fail:
+                    k = {"no_admin": "需要管理员权限",
+                         "backup": "备份失败，安全起见未删",
+                         "delete": "删除失败"}.get(x.get("reason") or "", "未处理")
+                    why[k] = why.get(k, 0) + 1
+                msg += "\n\n" + "；".join("%s %d 项" % (k, n)
+                                            for k, n in why.items())
+                for x in fail[:2]:
+                    msg += "\n· %s（%s）" % ((x.get("why") or "")[:44],
+                                            x.get("note") or "")
             info(self, "清理结果", msg + "\n\n备份可在「备份还原中心」一键还原。")
 
         Tasks.run(self, lambda: S.registry_issue_clean(sel), done,
@@ -1213,9 +963,7 @@ footer{color:#9CA3AF;font-size:11px;margin-top:22px;text-align:center}
         for t in (self.tb_issue, self.tb_cm, self.tb_cm_off, self.tb_rp, self.tb_lnk):
             t.setRowCount(0)
         self.issues, self.cm_rows, self.lnk_rows, self.rps = [], [], [], []
-        if hasattr(self, "mp_issue_cat"):        # 分类筛选跟着旧结果清空
-            self.mp_issue_cat.clear()
-        for lb in ("lb_issue", "lb_issue_show"):
+        for lb in ("lb_issue",):
             obj = getattr(self, lb, None)
             if obj is not None:
                 obj.setText("")
