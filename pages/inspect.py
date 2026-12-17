@@ -41,8 +41,8 @@ class InspectPage(Page):
     def __init__(self, win):
         super().__init__(win)
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 12, 16, 12)
-        root.setSpacing(10)
+        root.setContentsMargins(20, 18, 20, 18)
+        root.setSpacing(12)
 
         root.addWidget(notice(
             "一键核对硬件与电池健康（只读，不改系统）；结论分正常 / 注意 / 建议退换三档，"

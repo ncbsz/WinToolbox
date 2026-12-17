@@ -1145,10 +1145,15 @@ class _ColFit(QObject):
             if self._user or self._base is None:
                 self._base = cur
             if not self._user:
-                # 替代 stretchLastSection：余量补给末列，但每列仍可拖
-                extra = vw - tot
+                # 替代 stretchLastSection：余量补给末列，但每列仍可拖。
+                # 先把低于 min_widths 的列抬到下限（初始 100px 会把「本机文件 / 计划」
+                # 这类表头裁掉）；抬完若超出视口则交给溢出分支按比例压缩。
+                adj = [max(cur[i], self._min_of(i)) for i in range(n)]
+                extra = vw - sum(adj)
                 if extra > 0:
-                    self._set_widths(cur[:-1] + [cur[-1] + extra])
+                    self._set_widths(adj[:-1] + [adj[-1] + extra])
+                elif adj != cur:
+                    self._set_widths(adj)
             return
         # 溢出：若是用户拖出来的、且窗口没变窄 → 尊重用户，交给横向滚动条
         if self._user and prev_vw and vw >= prev_vw:

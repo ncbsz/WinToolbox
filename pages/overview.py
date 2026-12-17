@@ -26,6 +26,7 @@ import ui_icons as _UI
 import server as S
 from ui_base import (Page, Tasks, ScanCtl, warn, info, confirm, confirm_ex,
                      batch_run, safety_confirm, plain_name, fit_labels,
+                     fit_wrap_height,
                      fit_kv_text, elide_keep_words, copy_text, attach_reveal,
                      attach_row_menu, reveal_in_explorer, file_icon,
                      open_with_default, exe_from_cmd, _row_menu, _table_tsv,
@@ -578,6 +579,7 @@ class OverviewPage(Page):
         rows.sort(key=lambda r: -(r.get("cpu") or 0))
         if not rows:
             lb.setText("")
+            fit_wrap_height(lb)
             return
         _c1 = T.get_color("TEXT2", self.win.dark)
         _c2 = T.get_color("TEXT3", self.win.dark)
@@ -588,6 +590,7 @@ class OverviewPage(Page):
                 '<span style="color:%s">%s</span> '
                 '<span style="color:%s">%.0f%%</span>' % (_c2, nm, _c1, r["cpu"]))
         lb.setText("　".join(_parts))
+        fit_wrap_height(lb)          # 文字变化后重算换行高度（否则第二行被裁）
 
     def _fix_metric_widths(self):
         """一次性把数值标签的最小宽度锁到「最宽可能值」，之后不再改动。
@@ -641,6 +644,14 @@ class OverviewPage(Page):
         if not getattr(self, "_metric_rl_pending", False):
             self._metric_rl_pending = True
             QTimer.singleShot(120, self._relayout_metrics_later)
+        QTimer.singleShot(0, self._refit_wrap_labels)
+
+    def _refit_wrap_labels(self):
+        """窗口宽度变了 → 重算动态换行标签（Top3 进程 / 内存占用）的最小高度。"""
+        for _n in ("top3_lb", "memc_lab"):
+            lb = getattr(self, _n, None)
+            if lb is not None:
+                fit_wrap_height(lb)
 
     def _relayout_metrics_later(self):
         self._metric_rl_pending = False
@@ -1375,6 +1386,13 @@ footer{color:#9CA3AF;font-size:11px;margin-top:22px;text-align:center}
                 return
             p.setText(txt); p.setObjectName(name)
             _st = p.style(); _st.unpolish(p); _st.polish(p)
+            # 状态标签文案会变长（"已暂停" → "已按预期关闭"）：把最小宽同步到
+            # 新文字需要的宽度（含 QSS padding），否则被行内布局压扁显示不全。
+            try:
+                p.setMinimumWidth(0)
+                p.setMinimumWidth(p.sizeHint().width())
+            except Exception:
+                pass
         off = (d or {}).get("effectively_off")
         if off is True:
             _set("defender", "已按预期关闭", "PillOk")
@@ -1537,6 +1555,7 @@ footer{color:#9CA3AF;font-size:11px;margin-top:22px;text-align:center}
                 self.memc_lab.setText("内存占用 %.1f%%（%.1f / %.1f GB）" % (
                     pct, (m.ullTotalPhys - m.ullAvailPhys) / 1024.0 ** 3,
                     m.ullTotalPhys / 1024.0 ** 3))
+                fit_wrap_height(self.memc_lab)
                 self.memc_bar.setValue(int(round(pct)))
             self._v_cpu, self._v_mem = cpu, pct          # 雷达图用
 

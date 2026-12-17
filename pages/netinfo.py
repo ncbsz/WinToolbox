@@ -50,8 +50,8 @@ class NetInfoPage(Page):
     def __init__(self, win):
         super().__init__(win)
         root = QVBoxLayout(self)
-        root.setContentsMargins(20, 14, 20, 14)
-        root.setSpacing(10)
+        root.setContentsMargins(20, 18, 20, 18)
+        root.setSpacing(12)
         self.data = {}
 
         root.addWidget(notice(
@@ -70,7 +70,8 @@ class NetInfoPage(Page):
         # ---- 适配器与 IP ----
         c1, v1 = card("网络适配器与 IP")
         self.t_ad = make_table(["网卡", "状态", "类型", "链路速率", "MAC",
-                                "IPv4", "IPv6", "网关", "DNS"], sortable=True)
+                                "IPv4", "IPv6", "网关", "DNS"], sortable=True,
+                               min_widths={3: 78})
         self.t_ad.set_empty_text("点「刷新」读取网卡信息")
         v1.addWidget(self.t_ad)
         root.addWidget(c1, 1)

@@ -53,7 +53,7 @@ class DeepCleanPage(Page):
         # 也被 min_widths 锁在 68px，不会被压缩到「定位」两字被裁。
         self.tb = make_table(["", "名称", "可释放大小", "是否可还原", "风险", "操作", "说明"],
                              multi=True,
-                             min_widths={1: 120, 3: 110, 4: 56, 5: 68, 6: 140})
+                             min_widths={1: 120, 2: 88, 3: 110, 4: 56, 5: 68, 6: 140})
         self.tb.itemChanged.connect(self._sync_sel)
         self.tb.setColumnWidth(0, 34)
         self.tb.setColumnWidth(1, 190)

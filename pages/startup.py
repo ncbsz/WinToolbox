@@ -142,7 +142,7 @@ class StartupPage(Page):
 
         # ---------------- 开机启动项 ----------------
         w1 = QWidget(); l1 = QVBoxLayout(w1)
-        l1.setContentsMargins(14, 14, 14, 14); l1.setSpacing(10)
+        l1.setContentsMargins(14, 12, 14, 12); l1.setSpacing(10)
         l1.addWidget(notice(
             "「禁用」只关闭自启、不删条目，随时可再启用。", "info"))
         b1 = QHBoxLayout()
@@ -162,6 +162,7 @@ class StartupPage(Page):
         self.su_filter.addItems(["全部", "仅已启用", "仅已禁用"])
         self.su_filter.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         self.su_filter.setMaximumWidth(130)
+        self.su_filter.setMinimumWidth(94)   # 760 宽下被压到 76 会把「全部」裁成省略
         self.su_filter.currentIndexChanged.connect(lambda *_: self.paint_startup())
         b1.addWidget(self.su_filter)
         self.s_n = pill("0 项", "")
@@ -176,7 +177,7 @@ class StartupPage(Page):
 
         # ---------------- 系统服务 ----------------
         w2 = QWidget(); l2 = QVBoxLayout(w2)
-        l2.setContentsMargins(14, 14, 14, 14); l2.setSpacing(10)
+        l2.setContentsMargins(14, 12, 14, 12); l2.setSpacing(10)
         b2 = QHBoxLayout()
         self.sq = QLineEdit(); self.sq.setPlaceholderText("按名称过滤"); self.sq.setMaximumWidth(240)
         self.sq.textChanged.connect(self.paint_services)
@@ -205,7 +206,7 @@ class StartupPage(Page):
 
         # ---------------- 计划任务 ----------------
         w3 = QWidget(); l3 = QVBoxLayout(w3)
-        l3.setContentsMargins(14, 14, 14, 14); l3.setSpacing(10)
+        l3.setContentsMargins(14, 12, 14, 12); l3.setSpacing(10)
         b3 = QHBoxLayout()
         self.tq = QLineEdit(); self.tq.setPlaceholderText("按任务名 / 路径过滤")
         self.tq.setMaximumWidth(240)
@@ -364,6 +365,11 @@ class StartupPage(Page):
         fill_table(self.t1, rows, tooltips=tips, icons=icons, keys=keys)
         n_off = sum(1 for x in self.startup if not x.get("enabled"))
         self.s_n.setText("%d 项 · 禁用 %d" % (len(self.startup), n_off))
+        # 文字变长后把最小宽同步到新 sizeHint（否则行内布局把它压到 50px，显示不全）
+        try:
+            self.s_n.setMinimumWidth(self.s_n.sizeHint().width())
+        except Exception:
+            pass
         # 列宽：前四列收窄，把剩下的宽度尽量留给「命令」（它最长且最常被看）
         for c, w in ((0, 218), (1, 148), (2, 66), (3, 186), (5, 66)):
             self.t1.setColumnWidth(c, w)
@@ -544,6 +550,10 @@ class StartupPage(Page):
         lst = [s for s in getattr(self, "services", [])
                if not kw or kw in (s["name"] + s["display"]).lower()]
         self.sv_n.setText(str(len(lst)))
+        try:
+            self.sv_n.setMinimumWidth(self.sv_n.sizeHint().width())
+        except Exception:
+            pass
         # 安全等级（R08，只读知识库）：可关 / 慎关 / 别碰 / 未知；悬停看后果
         rows, tips = [], []
         for s in lst:
@@ -688,6 +698,10 @@ class StartupPage(Page):
         lst = [t for t in getattr(self, "tasks", [])
                if not kw or kw in (t["name"] + " " + t["path"]).lower()]
         self.tk_n.setText(str(len(lst)))
+        try:
+            self.tk_n.setMinimumWidth(self.tk_n.sizeHint().width())
+        except Exception:
+            pass
 
         def _full(t):
             return (t["path"].rstrip("\\") + "\\" + t["name"]) if t["path"] != "\\" \

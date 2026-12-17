@@ -65,7 +65,7 @@ class SoftwarePage(Page):
         outer.addWidget(self.tabs, 1)
         _w1 = QWidget()
         root = QVBoxLayout(_w1)          # 原来的 root 改挂到第一个页签上
-        root.setContentsMargins(14, 14, 14, 14)
+        root.setContentsMargins(14, 12, 14, 12)
         root.setSpacing(12)
         self.tabs.addTab(_w1, "已安装软件")
 
@@ -447,6 +447,7 @@ class SoftwarePage(Page):
         for key, (b, label) in self._seg_btns.items():
             try:
                 b.setText("%s (%d)" % (label, cnt.get(key, 0)))
+                b.setMinimumWidth(b.sizeHint().width())   # 数字变化后防被压扁
             except Exception:                                # noqa: BLE001
                 pass
 

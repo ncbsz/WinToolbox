@@ -90,7 +90,7 @@ class DiskToolsPage(Page):
         """
         w = QWidget()
         v = QVBoxLayout(w)
-        v.setContentsMargins(14, 14, 14, 14)
+        v.setContentsMargins(14, 12, 14, 12)
         v.setSpacing(10)
         bar = QHBoxLayout()
         bar.addWidget(QLabel("物理磁盘"))
@@ -112,7 +112,7 @@ class DiskToolsPage(Page):
         # 盘详情卡（参照 CrystalDiskInfo 字段：型号/固件/序列号/盘符 + 接口/传输模式/
         # 标准/容量 + 健康度/温度/通电次数/通电时间 + 主机读写量/已用寿命）
         self._smart_cells = {}
-        _f, _fv = card()
+        self._f_smart, _fv = card()
         _g = QGridLayout()
         _g.setHorizontalSpacing(8)
         _g.setVerticalSpacing(6)
@@ -129,11 +129,17 @@ class DiskToolsPage(Page):
             _vl = QLabel("—")
             _vl.setObjectName("KVVal")
             _vl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            if _k in ("model", "serial"):
+                # 型号/序列号可能很长（如 E823_8FA6_… 64 字符）：允许折行，
+                # 不再把整页最小宽顶宽导致文字被裁。
+                _vl.setWordWrap(True)
+                _vl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+                _vl.setMinimumWidth(0)
             _g.addWidget(_kl, _r, _c * 2)
             _g.addWidget(_vl, _r, _c * 2 + 1)
             _g.setColumnStretch(_c * 2 + 1, 1)
             self._smart_cells[_k] = _vl
-        v.addWidget(_f)
+        v.addWidget(self._f_smart)
         self.tb_smart = make_table(["ID", "属性", "当前", "最差", "阈值", "原始值", "状态"])
         self.tb_smart.set_empty_text("切到本页会自动读取；也可点上面「刷新」")
         self.tb_smart.setColumnWidth(0, 58)
@@ -306,17 +312,27 @@ class DiskToolsPage(Page):
             "wear": ("%d%%" % wear) if wear is not None else "—",
         }
         for _k, _lb in cells.items():
-            _lb.setText(vals_map.get(_k, "—"))
+            _txt = vals_map.get(_k, "—")
+            _lb.setText(_txt)
+            _lb.setToolTip(_txt if _txt != "—" else "")
+        try:
+            fit_labels(getattr(self, "_f_smart", None))
+        except Exception:
+            pass
         try:
             restyle(self.pill_smart, {"良好": "PillOk", "注意": "PillWarn",
                                       "不良": "PillErr"}.get(verdict, "Pill"))
             self.pill_smart.setText(verdict or "未知")
+            self.pill_smart.setMinimumWidth(self.pill_smart.sizeHint().width())
         except Exception:
             pass
         head = " · ".join([x for x in (row.get("name"), row.get("bus"),
                                        row.get("health")) if x])
-        self.lb_smart.setText("%s · %d 条属性" % (head, len(attrs)) if attrs
-                              else "%s · 无属性表（NVMe 或被驱动拦住）" % head)
+        # 顶栏只放短信息（型号/总线/健康已在上面的详情卡里）；原来把三样拼在
+        # 一起顶到 430px，把右侧挤压后自己也被裁。
+        self.lb_smart.setText(("%d 条属性" % len(attrs)) if attrs
+                              else "无属性表（NVMe/驱动）")
+        self.lb_smart.setToolTip(head + (" · %d 条属性" % len(attrs) if attrs else ""))
         parts = []
         for key, nm in (("media_err", "重映射(05)"), ("pending", "待映射(C5)"),
                         ("uncorr", "不可校正(C6)"), ("wear", "已用寿命%")):
@@ -343,7 +359,7 @@ class DiskToolsPage(Page):
         """
         w = QWidget()
         v = QVBoxLayout(w)
-        v.setContentsMargins(14, 14, 14, 14)
+        v.setContentsMargins(14, 12, 14, 12)
         v.setSpacing(10)
         bar = QHBoxLayout()
         bar.addWidget(btn("选择文件…", on_click=self._rename_pick_files))
@@ -715,12 +731,13 @@ class DiskToolsPage(Page):
         """磁盘空间矩形树图：只读展示 + 悬停 tooltip + 单击下钻 + 右键定位。"""
         w = QWidget()
         v = QVBoxLayout(w)
-        v.setContentsMargins(14, 14, 14, 14)
+        v.setContentsMargins(14, 12, 14, 12)
         v.setSpacing(10)
         bar = QHBoxLayout()
         bar.addWidget(QLabel("扫描范围"))
         self.cb_tree_scope = QComboBox()
-        self.cb_tree_scope.addItem("常用位置（桌面/下载/文档 + Program Files）", "default")
+        self.cb_tree_scope.addItem("常用位置（桌面/下载/文档…）", "default")
+        self.cb_tree_scope.setToolTip("常用位置 = 桌面 / 下载 / 文档 + Program Files 等目录")
         self.cb_tree_scope.addItem("整个磁盘", "drive")
         bar.addWidget(self.cb_tree_scope)
         self.cb_tree_drive = QComboBox()
@@ -901,7 +918,7 @@ class DiskToolsPage(Page):
     def _build_empty(self):
         w = QWidget()
         v = QVBoxLayout(w)
-        v.setContentsMargins(14, 14, 14, 14)
+        v.setContentsMargins(14, 12, 14, 12)
         v.setSpacing(10)
         bar = QHBoxLayout()
         self.btn_empty = btn("开始扫描", "Primary")
@@ -1032,7 +1049,7 @@ class DiskToolsPage(Page):
     def _build_dup(self):
         w = QWidget()
         v = QVBoxLayout(w)
-        v.setContentsMargins(14, 14, 14, 14)
+        v.setContentsMargins(14, 12, 14, 12)
         v.setSpacing(10)
         bar = QHBoxLayout()
         self.btn_dup = btn("开始扫描", "Primary")
@@ -1269,7 +1286,7 @@ class DiskToolsPage(Page):
     def _build_usage(self):
         w = QWidget()
         v = QVBoxLayout(w)
-        v.setContentsMargins(14, 14, 14, 14)
+        v.setContentsMargins(14, 12, 14, 12)
         v.setSpacing(10)
         bar = QHBoxLayout()
         self.btn_usage = btn("开始扫描", "Primary")
@@ -1290,7 +1307,7 @@ class DiskToolsPage(Page):
         f, box = card("占用 Top 目录")
         self.tb_usage = make_table(["目录", "占用", "占比", "文件数"], sortable=True)
         attach_reveal(self.tb_usage, lambda t, r: t.item(r, 0).text())
-        self.tb_usage.setColumnWidth(0, 34)
+        self.tb_usage.setColumnWidth(0, 300)   # 原来 34px 连「目录」表头都放不下
         box.addWidget(self.tb_usage, 1)
         v.addWidget(f, 1)
         return w
@@ -1343,7 +1360,7 @@ class DiskToolsPage(Page):
     def _build_diskscan(self):
         w = QWidget()
         v = QVBoxLayout(w)
-        v.setContentsMargins(14, 14, 14, 14)
+        v.setContentsMargins(14, 12, 14, 12)
         v.setSpacing(10)
         bar = QHBoxLayout()
         bar.addWidget(QLabel("选择磁盘"))
@@ -1793,7 +1810,7 @@ class DiskToolsPage(Page):
     def _build_shred(self):
         w = QWidget()
         v = QVBoxLayout(w)
-        v.setContentsMargins(14, 14, 14, 14)
+        v.setContentsMargins(14, 12, 14, 12)
         v.setSpacing(10)
         v.addWidget(notice(
             "不可恢复：多轮随机数据覆写后删除；只处理单个文件，需管理员权限。", "warn"))

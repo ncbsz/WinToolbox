@@ -138,7 +138,7 @@ class RegistryToolsPage(Page):
     def _build_issues(self):
         w = QWidget()
         v = QVBoxLayout(w)
-        v.setContentsMargins(14, 14, 14, 14)
+        v.setContentsMargins(14, 12, 14, 12)
         v.setSpacing(10)
         bar = QHBoxLayout()
         self.btn_issue_scan = btn("开始扫描", "Primary")
@@ -741,7 +741,7 @@ footer{color:#9CA3AF;font-size:11px;margin-top:22px;text-align:center}
     def _build_cm(self):
         w = QWidget()
         v = QVBoxLayout(w)
-        v.setContentsMargins(14, 14, 14, 14)
+        v.setContentsMargins(14, 12, 14, 12)
         v.setSpacing(10)
         bar = QHBoxLayout()
         self.btn_cm = btn("开始扫描", "Primary")
@@ -925,7 +925,7 @@ footer{color:#9CA3AF;font-size:11px;margin-top:22px;text-align:center}
         """
         w = QWidget()
         v = QVBoxLayout(w)
-        v.setContentsMargins(14, 14, 14, 14)
+        v.setContentsMargins(14, 12, 14, 12)
         v.setSpacing(10)
         bar = QHBoxLayout()
         self.btn_rp_refresh = btn("刷新列表", "Primary", on_click=self.scan_rp)
@@ -1047,7 +1047,7 @@ footer{color:#9CA3AF;font-size:11px;margin-top:22px;text-align:center}
     def _build_lnk(self):
         w = QWidget()
         v = QVBoxLayout(w)
-        v.setContentsMargins(14, 14, 14, 14)
+        v.setContentsMargins(14, 12, 14, 12)
         v.setSpacing(10)
         bar = QHBoxLayout()
         self.btn_lnk = btn("开始扫描", "Primary")

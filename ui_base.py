@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QApplication, QWidget, QDialog, QVBoxLayout,
                                QHBoxLayout, QLabel, QPushButton, QCheckBox,
                                QTableWidget, QTableWidgetItem, QMessageBox, QFrame,
                                QDialogButtonBox, QListWidget, QInputDialog,
-                               QLineEdit)
+                               QLineEdit, QAbstractButton)
 
 import theme as T
 import server as S
@@ -1089,14 +1089,55 @@ def fit_labels(root):
                 need = fm.height() * (txt.count("\n") + 1) + 2
             if lb.minimumHeight() < need:
                 lb.setMinimumHeight(need)
-            # 单行不换行文本还需保证最小宽度，避免被压扁省略
+            # 单行不换行文本还需保证最小宽度，避免被压扁省略。
+            # 用 sizeHint（含 QSS padding，如 Pill 的左右 11px 内边距）而不是裸字宽：
+            # 之前按字宽算，Pill 会被压到比文字还窄 → 显示「良…」或被裁。
             if not lb.wordWrap() and "\n" not in txt:
                 need_w = fm.horizontalAdvance(txt) + 2
+                try:
+                    need_w = max(need_w, lb.sizeHint().width())
+                except Exception:
+                    pass
                 if lb.minimumWidth() < need_w:
                     lb.setMinimumWidth(need_w)
             lb.updateGeometry()
         except Exception:
             pass
+    # 按钮：文字不能被压得比 sizeHint 还窄（否则「应用到该计划」这类按钮文字被裁）。
+    # 复选框 / 单选框文字一般较长，跳过（它们在窄屏应允许被压缩或换行）。
+    for b in root.findChildren(QAbstractButton):
+        try:
+            if isinstance(b, QCheckBox):
+                continue
+            t = b.text() if hasattr(b, "text") else ""
+            if not t:
+                continue
+            need_w = b.sizeHint().width()
+            if b.minimumWidth() < need_w:
+                b.setMinimumWidth(need_w)
+            b.updateGeometry()
+        except Exception:
+            pass
+
+
+def fit_wrap_height(lb):
+    """动态改过文字的自动换行 QLabel：按当前宽度重算最小高度，防文字被裁。
+
+    fit_labels() 只在页面首次构建 / 换肤时跑；概览页的「内存占用 …」「Top3 进程」
+    每秒改文字，文字从 1 行变 2 行时最小高度仍是 1 行 → 第二行被切掉。
+    """
+    if lb is None:
+        return
+    try:
+        lb.setMinimumHeight(0)
+        w = lb.width()
+        if w > 1:
+            need = lb.heightForWidth(w)
+            if need > 0:
+                lb.setMinimumHeight(need)
+        lb.updateGeometry()
+    except Exception:
+        pass
 
 
 def elide_keep_words(text, fm, avail, keep=_KV_KEEP_WORDS):

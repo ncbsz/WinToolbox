@@ -40,7 +40,7 @@ class SysRepairPage(Page):
     def _build_adv_tab(self):
         w = QWidget()
         v = QVBoxLayout(w)
-        v.setContentsMargins(0, 10, 0, 0)
+        v.setContentsMargins(14, 12, 14, 12)
         v.setSpacing(12)
 
         f, vv = card("高级诊断（只读）")
@@ -126,7 +126,7 @@ class SysRepairPage(Page):
     def _build_update_tab(self):
         w = QWidget()
         v = QVBoxLayout(w)
-        v.setContentsMargins(0, 10, 0, 0)
+        v.setContentsMargins(14, 12, 14, 12)
         v.setSpacing(12)
 
         f, vv = card("Windows 更新修复")
@@ -362,7 +362,7 @@ class SysRepairPage(Page):
     def _build_fix_tab(self):
         w = QWidget()
         v = QVBoxLayout(w)
-        v.setContentsMargins(0, 10, 0, 0)
+        v.setContentsMargins(14, 12, 14, 12)
         v.setSpacing(10)
 
         self.btn_fix_print = self._fix_card(
@@ -601,7 +601,7 @@ class SysRepairPage(Page):
     def _build_ext_tab(self):
         w = QWidget()
         v = QVBoxLayout(w)
-        v.setContentsMargins(0, 10, 0, 0)
+        v.setContentsMargins(14, 12, 14, 12)
         v.setSpacing(10)
 
         # ---- R30 文件关联修复 ----
@@ -835,7 +835,7 @@ class SysRepairPage(Page):
     def _build_file_tab(self):
         w = QWidget()
         v = QVBoxLayout(w)
-        v.setContentsMargins(0, 10, 0, 0)
+        v.setContentsMargins(14, 12, 14, 12)
         v.setSpacing(12)
 
         f, vv = card("DISM → SFC 联合修复向导")
@@ -960,7 +960,7 @@ class SysRepairPage(Page):
     def _build_crash_tab(self):
         w = QWidget()
         v = QVBoxLayout(w)
-        v.setContentsMargins(0, 10, 0, 0)
+        v.setContentsMargins(14, 12, 14, 12)
         v.setSpacing(12)
 
         f, vv = card("蓝屏与意外重启诊断（只读）")

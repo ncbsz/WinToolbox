@@ -73,7 +73,7 @@ class SysToolsPage(Page):
 
         # ---------- 页签 1：程序组件 ----------
         w1 = QWidget(); v1 = QVBoxLayout(w1)
-        v1.setContentsMargins(0, 10, 0, 0); v1.setSpacing(10)
+        v1.setContentsMargins(14, 12, 14, 12); v1.setSpacing(10)
         r1 = QHBoxLayout()
         self.cb_comp_sys = QCheckBox("显示系统自带组件（数千个，不建议禁用）")
         self.cb_comp_sys.toggled.connect(lambda *_: self._fill_comp())
@@ -108,7 +108,7 @@ class SysToolsPage(Page):
 
         # ---------- 页签 2：浏览器扩展 ----------
         w2 = QWidget(); v2 = QVBoxLayout(w2)
-        v2.setContentsMargins(0, 10, 0, 0); v2.setSpacing(10)
+        v2.setContentsMargins(14, 12, 14, 12); v2.setSpacing(10)
         r2 = QHBoxLayout()
         r2.addWidget(QLabel("只读列出各浏览器已安装的扩展与权限（不代你改浏览器设置）"))
         r2.addStretch(1)
@@ -144,7 +144,7 @@ class SysToolsPage(Page):
         #   还原点是系统级快照，和注册表备份放一起语义更对；
         #   本页签从 4 个减为 3 个，后面所有索引都要跟着变。）
         w4 = QWidget(); v4 = QVBoxLayout(w4)
-        v4.setContentsMargins(0, 10, 0, 0); v4.setSpacing(10)
+        v4.setContentsMargins(14, 12, 14, 12); v4.setSpacing(10)
         r4 = QHBoxLayout()
         r4.addWidget(btn("添加文件…", on_click=self.add_files))
         r4.addWidget(btn("添加当前选中的文件", on_click=self.add_cur_exe))
@@ -161,7 +161,7 @@ class SysToolsPage(Page):
         r4.addWidget(btn("开始校验", "Primary", on_click=self.do_verify))
         v4.addLayout(r4)
         self.tb_fv = make_table(["文件", "大小", "哈希", "签名状态", "签名者"],
-                                sortable=True)
+                                sortable=True, min_widths={3: 88})
         self.tb_fv.setColumnWidth(0, 330)
         self.tb_fv.setColumnWidth(1, 84)
         self.tb_fv.setColumnWidth(2, 300)
@@ -173,7 +173,7 @@ class SysToolsPage(Page):
 
         # ---------- 页签 4：驱动包（只读） ----------
         w5 = QWidget(); v5 = QVBoxLayout(w5)
-        v5.setContentsMargins(0, 10, 0, 0); v5.setSpacing(10)
+        v5.setContentsMargins(14, 12, 14, 12); v5.setSpacing(10)
         r5 = QHBoxLayout(); r5.setSpacing(8)
         self.btn_drv_scan = btn("扫描驱动包", "Primary", on_click=self.scan_drv)
         r5.addWidget(self.btn_drv_scan)
@@ -212,7 +212,7 @@ class SysToolsPage(Page):
 
         # ---------- 页签 5：Windows 功能（D5） ----------
         w6 = QWidget(); v6 = QVBoxLayout(w6)
-        v6.setContentsMargins(0, 10, 0, 0); v6.setSpacing(10)
+        v6.setContentsMargins(14, 12, 14, 12); v6.setSpacing(10)
         r6 = QHBoxLayout(); r6.setSpacing(8)
         self.ed_wf = QLineEdit()
         self.ed_wf.setPlaceholderText("过滤功能名…")
@@ -237,7 +237,7 @@ class SysToolsPage(Page):
 
         # ---------- 页签 6：系统修复（Windows 更新重置 / SFC / DISM） ----------
         w7 = QWidget(); v7 = QVBoxLayout(w7)
-        v7.setContentsMargins(0, 10, 0, 0); v7.setSpacing(10)
+        v7.setContentsMargins(14, 12, 14, 12); v7.setSpacing(10)
         # QTextBrowser 不在全局 QSS 里，必须显式给背景/文字色，否则浅色主题下黑字压深底看不清
         _tb_qss = ("QTextBrowser { background: %s; color: %s; border: 1px solid %s; }"
                    % (T.get_color("PANEL", self.win.dark),
@@ -663,13 +663,12 @@ class SysToolsPage(Page):
                                    x.get("provider") or "", x.get("class_name") or "",
                                    x.get("version") or "", x.get("signer") or ""]
                                  for x in rows])
-        self.tb_drv.setColumnWidth(0, 110)
-        self.tb_drv.setColumnWidth(1, 250)
-        self.tb_drv.setColumnWidth(2, 150)
-        self.tb_drv.setColumnWidth(3, 110)
-        self.tb_drv.setColumnWidth(4, 150)
         total = len(getattr(self, "_drv", []) or [])
         self.drv_n.setText("%d / %d 个" % (len(rows), total))
+        try:
+            self.drv_n.setMinimumWidth(self.drv_n.sizeHint().width())
+        except Exception:
+            pass
 
     # ---------- 程序组件 ----------
     def _reload_tab(self):

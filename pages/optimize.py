@@ -78,7 +78,7 @@ class OptimizePage(Page):
         self.page_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.page_body = QWidget()
         root = QVBoxLayout(self.page_body)
-        root.setContentsMargins(20, 10, 20, 16)
+        root.setContentsMargins(20, 18, 20, 18)
         root.setSpacing(12)
         self.page_scroll.setWidget(self.page_body)
         outer.addWidget(self.page_scroll)

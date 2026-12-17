@@ -58,7 +58,7 @@ class DNSPage(Page):
     def __init__(self, win):
         super().__init__(win)
         root = QVBoxLayout(self)
-        root.setContentsMargins(20, 16, 20, 16)
+        root.setContentsMargins(20, 18, 20, 18)
         root.setSpacing(12)
 
         # ---------- 1. Ping 测试 ----------
@@ -90,8 +90,10 @@ class DNSPage(Page):
         vp.addLayout(bar_p2)
 
         self.ping_table = make_table(["目标", "IP 地址", "发送/接收", "丢失率",
-                                      "最短 / 最长 / 平均", "状态"])
+                                      "最短 / 最长 / 平均", "状态"],
+                                     min_widths={4: 128})
         _shrink_when_empty(self.ping_table, 96)
+        self.ping_table.setColumnWidth(4, 132)
         vp.addWidget(self.ping_table)
         # 延迟明细只在持续 Ping 时有意义，默认收起
         self.ping_detail = make_table(["序号", "时间", "延迟", "状态"])

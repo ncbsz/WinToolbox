@@ -75,8 +75,8 @@ class ToolHubPage(Page):
     def __init__(self, win):
         super().__init__(win)
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 12, 16, 12)
-        root.setSpacing(8)
+        root.setContentsMargins(20, 18, 20, 18)
+        root.setSpacing(12)
         # 两栏骨架（v1.6 对齐效果图）：左 = hub 格，右 = 最近操作 + 说明
         cols = QHBoxLayout(); cols.setSpacing(12)
         left = QVBoxLayout(); left.setSpacing(12)

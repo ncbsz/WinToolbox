@@ -999,7 +999,7 @@ QTabWidget {{ background: transparent; }}
 QTabBar {{ background: transparent; }}
 QTabWidget::pane {{ border: {s(1)} solid {bgl("LINE")}; border-radius: {s(R_CARD)}; background: {bg("PANEL")}; top: {s(-1)}; }}
 QTabBar::tab {{
-    background: transparent; padding: {s(7)} {s(16)}; border: {s(1)} solid transparent;
+    background: transparent; padding: {s(7)} {s(10)}; border: {s(1)} solid transparent;
     border-top-left-radius: {s(R_CTL)}; border-top-right-radius: {s(R_CTL)}; color: {P["TEXT2"]};
 }}
 QTabBar::tab:selected {{ background: {bg("PANEL")}; border-color: {bgl("LINE")}; border-bottom-color: {bg("PANEL")}; color: {P["BLUE"]}; font-weight: 600; }}

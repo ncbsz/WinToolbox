@@ -172,7 +172,7 @@ class FeatureProbePage(Page):
         widths = [max(70, int(usable * 0.105)),
                   max(92, int(usable * 0.155)),
                   max(72, int(usable * 0.115)),
-                  max(64, int(usable * 0.10)),
+                  max(72, int(usable * 0.10)),
                   max(112, int(usable * 0.20)),
                   max(106, int(usable * 0.18))]
         for c, w in enumerate(widths):

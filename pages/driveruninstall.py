@@ -69,7 +69,7 @@ class DriverUninstallPage(Page):
         # Tab1：通用驱动卸载
         tab1 = QWidget()
         tv1 = QVBoxLayout(tab1)
-        tv1.setContentsMargins(0, 10, 0, 0)
+        tv1.setContentsMargins(14, 12, 14, 12)
         tv1.setSpacing(8)
         h1 = QHBoxLayout()
         h1.setSpacing(8)
@@ -110,7 +110,7 @@ class DriverUninstallPage(Page):
         # Tab2：厂商深度卸载（DDU 式）
         tab2 = QWidget()
         tv2 = QVBoxLayout(tab2)
-        tv2.setContentsMargins(0, 10, 0, 0)
+        tv2.setContentsMargins(14, 12, 14, 12)
         tv2.setSpacing(8)
         self.nv_warn = notice("", "warn")
         self.nv_warn.hide()

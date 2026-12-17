@@ -129,7 +129,7 @@ class LeftoverPanel(QWidget):
         super().__init__(win)
         self.win = win
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 10, 0, 0)
+        lay.setContentsMargins(14, 12, 14, 12)
         lay.addWidget(notice(
             "只报告、不删除。程序目录下的多是卸载残留；应用数据目录的可能含你的配置，"
             "删前看清。", "info"))
@@ -225,13 +225,18 @@ class UwpPanel(Page):
         b.addWidget(btn("全不选", on_click=lambda: self.check_all(False)))
         b.addWidget(btn("刷新", on_click=self.reload))
         b.addStretch(1)
+        root.addLayout(b)
+        # 第二行：预置移除勾选 + 数量（原来与 6 个按钮挤同一行，1024 宽下勾选框
+        # 文字被压到 141px 显示不全）
+        b2 = QHBoxLayout()
+        b2.addStretch(1)
         self.cb_prov = QCheckBox("同时从系统预置中移除")
         self.cb_prov.setToolTip("需要管理员权限。作用于系统镜像：之后新建的用户账户"
                                 "不会再自动装上这些应用")
-        b.addWidget(self.cb_prov)
+        b2.addWidget(self.cb_prov)
         self.uwp_n = pill("读取中…", "")
-        b.addWidget(self.uwp_n)
-        root.addLayout(b)
+        b2.addWidget(self.uwp_n)
+        root.addLayout(b2)
 
         q = QHBoxLayout()
         self.uwp_q = QLineEdit()

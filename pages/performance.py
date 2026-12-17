@@ -54,7 +54,7 @@ class PerfPage(Page):
         super().__init__(win)
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 18, 20, 18)
-        root.setSpacing(14)
+        root.setSpacing(12)
 
         # 5 张指标卡横排：宽屏一行 5 张，窄屏自动折行（3+2）。
         # 固定横排时 800×600 下横向溢出 79px —— 每张卡最小 ~160px，5 张 + 间距就超视口。

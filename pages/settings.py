@@ -279,11 +279,16 @@ class SettingsPage(Page):
         hb_rep.addWidget(btn("导出 Markdown",
                              on_click=lambda: self.export_report("md")))
         hb_rep.addWidget(btn("打开报告目录", on_click=self.open_reports_dir))
-        hb_rep.addWidget(btn("导出日志", on_click=self.export_logs))
-        hb_rep.addWidget(btn("查看日志", on_click=self.show_logs))
-        hb_rep.addWidget(btn("导出诊断包", on_click=self.export_diag))
         hb_rep.addStretch(1)
         v3.addLayout(hb_rep)
+        # 第二行：日志 / 诊断包（6 个按钮挤一行会把「关于」卡片最小宽顶到 719px，
+        # 760 宽下整页横向溢出被裁）
+        hb_rep2 = QHBoxLayout()
+        hb_rep2.addWidget(btn("导出日志", on_click=self.export_logs))
+        hb_rep2.addWidget(btn("查看日志", on_click=self.show_logs))
+        hb_rep2.addWidget(btn("导出诊断包", on_click=self.export_diag))
+        hb_rep2.addStretch(1)
+        v3.addLayout(hb_rep2)
         # 命令行能力转为悬浮提示（页面上不再占一行）
         f3.setToolTip("命令行：WinToolbox.exe --report [路径] 导 HTML 报告 ·\n"
                       "--report-md 出 Markdown · --help 看全部参数（不开窗口、不弹 UAC）")

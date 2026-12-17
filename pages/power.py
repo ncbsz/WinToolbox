@@ -71,8 +71,8 @@ class PowerPage(Page):
         self.page_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         _body = QWidget()
         page_lay = QVBoxLayout(_body)
-        page_lay.setContentsMargins(16, 12, 16, 12)
-        page_lay.setSpacing(8)
+        page_lay.setContentsMargins(20, 18, 20, 18)
+        page_lay.setSpacing(12)
         self.page_scroll.setWidget(_body)
         _outer.addWidget(self.page_scroll)
         # 两栏骨架（v1.6 P3）：左主内容（沿用 root 变量名，改动最小）+ 右 316px 信息栏
@@ -115,9 +115,9 @@ class PowerPage(Page):
         self.tabs.setMinimumWidth(0)
         self.tabs.setObjectName("PowTabs")   # 段落式页签 QSS（对齐效果图的 .tabs）
         _pane1 = QWidget(); _p1 = QVBoxLayout(_pane1)
-        _p1.setContentsMargins(4, 8, 4, 4); _p1.setSpacing(8)
+        _p1.setContentsMargins(14, 12, 14, 12); _p1.setSpacing(10)
         _pane2 = QWidget(); _p2 = QVBoxLayout(_pane2)
-        _p2.setContentsMargins(4, 8, 4, 4); _p2.setSpacing(8)
+        _p2.setContentsMargins(14, 12, 14, 12); _p2.setSpacing(10)
         self._p1, self._p2 = _p1, _p2
 
         # ---- 1. 内置模板一键启用（说明进 tooltip，三卡等高）----
@@ -398,7 +398,8 @@ class PowerPage(Page):
         _l4 = QLabel("自动扫描本机文件；导入由 Windows 完成，之后会回读计划列表验证是否真的成功。")
         _l4.setObjectName("Muted3"); _l4.setWordWrap(True)
         v4.addWidget(_l4)
-        self.pow_table = make_table(["本机文件 / 计划", "来源"], sortable=False, wrap=False)
+        self.pow_table = make_table(["本机文件 / 计划", "来源"], sortable=False,
+                                    wrap=False, min_widths={0: 124})
         _sq = getattr(win, "scale", 1.0) or 1.0
         for _t in (self.pow_table,):
             _t.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
@@ -1861,6 +1862,14 @@ class PowerPage(Page):
             keys.append(k)
         fill_table(self.pow_table, rows, keys=keys)
         self.pow_table.setColumnWidth(0, 320)
+        # 表列宽基准重置：否则 _ColFit 可能沿用「首次 fit 时的旧列宽」按比例压缩，
+        # 把「本机文件 / 计划」压到 100px 表头被裁
+        try:
+            _cf = getattr(self.pow_table, "_colfit", None)
+            if _cf is not None:
+                _cf.reset_user()
+        except Exception:
+            pass
         try:
             self.lb_pow_foot.setText(
                 "%d 个候选 · 导入后自动回读验证是否真的成功" % len(rows))

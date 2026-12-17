@@ -4693,9 +4693,10 @@ def junk_targets(age_scale=1.0):
 JUNK_AGE_MODES = {"off": 0.0, "normal": 1.0, "strict": 2.0}
 JUNK_AGE_DEFAULT = "normal"
 JUNK_AGE_LABELS = {
-    "normal": "仅清理 1 天前的文件（推荐）",
-    "strict": "仅清理 2 天前的文件（更保守）",
-    "off": "深度扫描：不限制文件年龄（含今天生成的，谨慎）",
+    # 短文案：下拉框限宽 190px，完整含义在 tooltip 里
+    "normal": "1 天前（推荐）",
+    "strict": "2 天前（更保守）",
+    "off": "不限年龄（谨慎）",
 }
 
 

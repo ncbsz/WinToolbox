@@ -35,7 +35,7 @@ class GpuPage(Page):
         super().__init__(win)
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 18, 20, 18)
-        root.setSpacing(14)
+        root.setSpacing(12)
 
         self._gpus = []
         self._backup_file = ""
@@ -459,6 +459,11 @@ class GpuPage(Page):
             rl.setContentsMargins(0, 2, 0, 2)
             nm = QLabel("%s  →  %s" % (e.get("exe"), e.get("label")))
             nm.setWordWrap(True)
+            # 长路径没有空格 → wordWrap 的 minimumSizeHint 仍按整行算（实测 820px），
+            # 把整页最小宽顶到 950px。Ignored 后允许换行/压缩，完整路径在 tooltip 里。
+            nm.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            nm.setMinimumWidth(0)
+            nm.setToolTip(str(e.get("exe") or ""))
             rl.addWidget(nm, 1)
             rl.addWidget(btn("移除", on_click=lambda _c=False, p=e.get("exe"):
                              self._gpu_pref_remove(p)))

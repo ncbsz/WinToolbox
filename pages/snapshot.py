@@ -27,8 +27,8 @@ class SnapshotPage(Page):
     def __init__(self, win):
         super().__init__(win)
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 12, 16, 12)
-        root.setSpacing(10)
+        root.setContentsMargins(20, 18, 20, 18)
+        root.setSpacing(12)
 
         root.addWidget(notice(
             "快照记下当前「服务 / 启动项 / 计划任务的禁用状态 + 电源计划」。"

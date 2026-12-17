@@ -129,13 +129,17 @@ class CpuTunePage(Page):
         r6.addWidget(btn("绑到 CCD0", on_click=lambda: self._sel_cores("CCD0"),
                        tip="只勾第一个 CCD（AMD Ryzen 跨 CCD 有延迟，同 CCD 更快）"))
         r6.addWidget(btn("清空", on_click=lambda: self._sel_cores("none")))
-        r6.addSpacing(12)
-        self.cb_strong = QCheckBox("强亲和（贯穿所有线程）")
-        r6.addWidget(self.cb_strong)
         r6.addStretch(1)
-        r6.addWidget(btn("应用到选中进程", "Primary", on_click=self.apply_core_sel))
-        r6.addWidget(btn("恢复全部核心", on_click=self.restore_cores))
         v35.addLayout(r6)
+        # 第二行：强亲和 + 应用/恢复（原来与上面 6 个按钮挤在一行，窄窗口下把卡片
+        # 最小宽顶到 932px → 页面横向溢出被裁）
+        r6b = QHBoxLayout()
+        self.cb_strong = QCheckBox("强亲和（贯穿所有线程）")
+        r6b.addWidget(self.cb_strong)
+        r6b.addStretch(1)
+        r6b.addWidget(btn("应用到选中进程", "Primary", on_click=self.apply_core_sel))
+        r6b.addWidget(btn("恢复全部核心", on_click=self.restore_cores))
+        v35.addLayout(r6b)
 
         r7 = QHBoxLayout()
         r7.addWidget(QLabel("内存优先级："))
