@@ -205,6 +205,15 @@ class SettingsPage(Page):
         self.cb_startup.toggled.connect(self.on_startup)
         g.addWidget(self.cb_startup, 0, 0)
 
+        # 桌面悬浮窗开关（原来只在托盘右键菜单里，用户找不到 → 设置页也给一个）
+        self.cb_float = QCheckBox("桌面悬浮窗（CPU / 内存 / 网络 / 温度）")
+        self.cb_float.setChecked(bool(self.win.settings.get("float_on", False)))
+        self.cb_float.setToolTip(
+            "在桌面显示置顶小窗；右键小窗可切换横向/纵向、选择显示项、调透明度。\n"
+            "也可从右下角托盘图标右键菜单「显示悬浮窗」开关。")
+        self.cb_float.toggled.connect(self.on_float)
+        g.addWidget(self.cb_float, 1, 0, 1, 3)
+
         # 关闭窗口时的行为：每次询问 / 收进托盘（后台监测暂停）/ 直接退出
         g.addWidget(QLabel("关闭窗口时："), 0, 1)
         self.combo_close = QComboBox()
@@ -1033,6 +1042,16 @@ class SettingsPage(Page):
         if not ok:
             self.cb_startup.setChecked(False)
             warn(self, "设置开机启动失败（需要管理员权限写入注册表）")
+
+    def on_float(self, v):
+        """「桌面悬浮窗」开关：调主窗口显隐悬浮窗（托盘勾选由 _sync_float_act 同步）。"""
+        try:
+            self.win._toggle_float(bool(v))
+        except Exception as e:
+            warn(self, "桌面悬浮窗", str(e)[:120])
+            self.cb_float.blockSignals(True)
+            self.cb_float.setChecked(bool((self.win.settings or {}).get("float_on")))
+            self.cb_float.blockSignals(False)
 
     def on_prewarm(self, v):
         """「启动预热」开关：写 settings + 立即生效（不用重启程序）。"""

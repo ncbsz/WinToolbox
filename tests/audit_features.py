@@ -685,8 +685,13 @@ try:
               + len(S.DNS_SERVERS["foreign"]))
     chk(len(rr_local) == expect,
         "本机模式服务器集 = 本机在用+国内+国外（%d 台）" % expect)
-    chk(len(PING_CALLS) == expect,
-        "本机模式每台都走 ICMP ping 探测（ping_ms 调用 %d 次）" % len(PING_CALLS))
+    _want_ips = ({s["ip"] for s in local}
+                 | {s["ip"] for s in S.DNS_SERVERS["domestic"]}
+                 | {s["ip"] for s in S.DNS_SERVERS["foreign"]})
+    # 用集合包含断言：概览页后台「一键体检」也会并发调 dns_test("local")，
+    # 它的 ping 桩调用会混进 PING_CALLS（总数断言 7→13/98 那类偶发 FAIL）。
+    chk(set(PING_CALLS) >= _want_ips,
+        "本机模式每台都走 ICMP ping 探测（%d 台）" % len(_want_ips))
     chk(all(r["ms"] is not None and r["ok"] for r in rr_local),
         "延迟字段来自 ping（打桩后每台都有值）")
     chk(all("dns_ok" in r for r in rr_local),
@@ -700,8 +705,8 @@ try:
     # 其它模式同样走 ping 口径（统一为 DnsTools 口径）
     PING_CALLS.clear()
     S.dns_test("foreign", "www.baidu.com")
-    chk(len(PING_CALLS) == len(S.DNS_SERVERS["foreign"]),
-        "其它模式也走 ICMP ping（%d 台）" % len(PING_CALLS))
+    chk({s["ip"] for s in S.DNS_SERVERS["foreign"]} <= set(PING_CALLS),
+        "其它模式也走 ICMP ping（%d 台）" % len(S.DNS_SERVERS["foreign"]))
 finally:
     _stub_srv("_dns_probe", _real_probe4)
 
@@ -6960,6 +6965,35 @@ try:
         "注册表清理：受保护项默认不勾 + 一键清理结果汇总（系统保护/已不存在自动跳过）")
 except Exception as _e:
     chk(False, "100 注册表清理体验断言异常：%r" % _e)
+
+# ================= 101 桌面悬浮窗入口：设置页开关 + 搜索直达 =================
+try:
+    class _W101(QWidget):
+        dark = False
+        theme_mode = "system"
+        settings = {}
+        pages = {}
+        def busy(self, *a): pass
+        def idle(self, *a): pass
+        def _close_action(self): return "ask"
+        def _toggle_float(self, v):
+            self.settings["float_on"] = bool(v)
+            self._toggled101 = bool(v)
+    _w101 = _W101()
+    import pages.settings as _PS101
+    _ps101 = _PS101.SettingsPage(_w101)
+    chk(hasattr(_ps101, "cb_float") and "悬浮窗" in _ps101.cb_float.text(),
+        "设置页有「桌面悬浮窗」开关（原来只在托盘右键菜单里，找不到）")
+    _ps101.cb_float.setChecked(True)
+    chk(getattr(_w101, "_toggled101", False) is True
+        and _w101.settings.get("float_on") is True,
+        "设置页开关 → 调 win._toggle_float(True) 并写入 float_on")
+    _ps101.deleteLater()
+    import search as _S101
+    chk(any("悬浮窗" in x[0] for x in _S101.SEARCH_EXTRA.get("settings", ())),
+        "Ctrl+F 搜「悬浮窗」能直达设置页")
+except Exception as _e:
+    chk(False, "101 悬浮窗入口断言异常：%r" % _e)
 
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
