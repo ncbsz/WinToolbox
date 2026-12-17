@@ -334,7 +334,7 @@ PAGES = ["overview", "optimize", "cputune", "power", "gpu", "software",
          "healthcheck", "contextmenu", "deepclean", "driveruninstall", "oem",
          # 1.6 / R03 + R05：验机 + 撤销中心；1.7 / D4：剪贴板历史；1.7 系统快照。
          # 位置与 NAV 一致（oem 之后、settings 之前）
-         "inspect", "undocenter", "clipboard", "snapshot", "sysrepair", "settings"]
+         "inspect", "undocenter", "clipboard", "snapshot", "sysrepair", "float", "settings"]
 
 print("=" * 62)
 print("① 逐页加载 + refresh（%d 页）" % len(PAGES))

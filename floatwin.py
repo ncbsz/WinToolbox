@@ -39,13 +39,18 @@ class FloatMonitor(QWidget):
     _ALL_KEYS = tuple(k for k, _t, _p in _ROWS)
 
     def __init__(self, win):
-        super().__init__(None, Qt.FramelessWindowHint | Qt.Tool
-                         | Qt.WindowStaysOnTopHint)
+        st = win.settings or {}
+        self._top = bool(st.get("float_top", True))     # 是否置顶（默认置顶）
+        _c = st.get("float_corner") or ""
+        self._corner = _c if _c in ("tl", "tr", "bl", "br") else ""
+        _flags = Qt.FramelessWindowHint | Qt.Tool
+        if self._top:
+            _flags |= Qt.WindowStaysOnTopHint
+        super().__init__(None, _flags)
         self.win = win
         self._drag = None
         self._busy = False
         self._tick_i = 0
-        st = win.settings or {}
         self._mode = st.get("float_mode") or "v"        # v=纵向 h=横向
         rows = st.get("float_rows")
         self._on = set(rows) & set(self._ALL_KEYS) if rows else set(self._ALL_KEYS)
@@ -158,6 +163,9 @@ class FloatMonitor(QWidget):
         # 重建后立刻把上一拍数据铺上，别变回「…」
         if self._last:
             self._render(self._last, raw=True)
+        # 尺寸变了（切换布局 / 增减显示项）→ 贴角模式要重新贴回角落
+        if getattr(self, "_corner", ""):
+            self._snap_to_corner(self._corner)
 
     def set_mode(self, mode):
         if mode not in ("v", "h") or mode == self._mode:
@@ -203,7 +211,63 @@ class FloatMonitor(QWidget):
             % (bg, bd, t3, tx, t3))
 
     # ---------------------------------------------------------------- 位置
+    def _flags(self):
+        f = Qt.FramelessWindowHint | Qt.Tool
+        if getattr(self, "_top", True):
+            f |= Qt.WindowStaysOnTopHint
+        return f
+
+    def _avail_geo(self):
+        try:
+            scr = self.screen() or QApplication.primaryScreen()
+            return scr.availableGeometry()
+        except Exception:
+            return None
+
+    def _snap_to_corner(self, corner=None):
+        """贴到屏幕可用区四角（tl / tr / bl / br），留 24px 边距。"""
+        corner = corner or self._corner
+        if corner not in ("tl", "tr", "bl", "br"):
+            return
+        geo = self._avail_geo()
+        if geo is None:
+            return
+        self.adjustSize()
+        m = 24
+        x = (geo.left() + m) if corner in ("tl", "bl") \
+            else (geo.right() - self.width() - m + 1)
+        y = (geo.top() + m) if corner in ("tl", "tr") \
+            else (geo.bottom() - self.height() - m + 1)
+        self.move(max(geo.left(), x), max(geo.top(), y))
+
+    def set_corner(self, corner):
+        """贴到四角（tl/tr/bl/br）；空串 = 自由拖动（保留当前位置）。"""
+        corner = corner if corner in ("tl", "tr", "bl", "br") else ""
+        self._corner = corner
+        self.win.settings["float_corner"] = corner
+        if corner:
+            self._snap_to_corner(corner)
+            self.win.settings["float_pos"] = [self.x(), self.y()]
+        self._save_settings()
+
+    def set_top(self, on):
+        """置顶开关（总在最前）。"""
+        on = bool(on)
+        if on == self._top:
+            return
+        self._top = on
+        self.win.settings["float_top"] = on
+        self._save_settings()
+        was = self.isVisible()
+        self.setWindowFlags(self._flags())
+        if was:
+            self.show()
+            self.raise_()
+
     def _restore_pos(self):
+        if self._corner:
+            self._snap_to_corner(self._corner)
+            return
         pos = (self.win.settings or {}).get("float_pos")
         if isinstance(pos, (list, tuple)) and len(pos) == 2:
             try:
@@ -211,13 +275,18 @@ class FloatMonitor(QWidget):
                 return
             except Exception:
                 pass
-        scr = QApplication.primaryScreen().availableGeometry()
+        geo = self._avail_geo()
+        if geo is None:
+            return
         self.adjustSize()
-        self.move(scr.right() - self.width() - 24,
-                  scr.bottom() - self.height() - 24)
+        self.move(geo.right() - self.width() - 24,
+                  geo.bottom() - self.height() - 24)
 
     def _save_pos(self):
         try:
+            # 手动拖过 → 位置模式回到「自由拖动」
+            self._corner = ""
+            self.win.settings["float_corner"] = ""
             self.win.settings["float_pos"] = [self.x(), self.y()]
             self._save_settings()
         except Exception:
@@ -463,6 +532,23 @@ class FloatMonitor(QWidget):
         for pct in (100, 90, 80, 70, 55):
             sub_op.addAction("%d%%" % pct,
                              lambda _c=False, p=pct: self.set_opacity(p / 100.0))
+
+        sub_pos = m.addMenu("位置")
+        for ck, cl in (("tl", "左上角"), ("tr", "右上角"),
+                       ("bl", "左下角"), ("br", "右下角")):
+            a = sub_pos.addAction(cl)
+            a.setCheckable(True)
+            a.setChecked(self._corner == ck)
+            a.triggered.connect(lambda _c=False, cc=ck: self.set_corner(cc))
+        a_free = sub_pos.addAction("自由拖动（记住当前位置）")
+        a_free.setCheckable(True)
+        a_free.setChecked(not self._corner)
+        a_free.triggered.connect(lambda _c=False: self.set_corner(""))
+
+        a_top = m.addAction("窗口置顶（总在最前）")
+        a_top.setCheckable(True)
+        a_top.setChecked(bool(self._top))
+        a_top.triggered.connect(lambda chk: self.set_top(bool(chk)))
 
         m.addSeparator()
         m.addAction("隐藏（托盘菜单可再打开）", self.hide_monitor)

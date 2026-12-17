@@ -1773,11 +1773,11 @@ chk(not hasattr(ct, "gpu_combo") and not hasattr(ct, "gpu_name"),
     "CPU 调试页不再承载显卡控件（已拆为独立大类）")
 _gp = win.pages.get("gpu")
 chk(_gp is not None and _gp.title == "显卡伪装", "存在「显卡伪装」独立大类页面")
-chk(len(win.NAV) == 31 and [k for k, _, _ in win.NAV][4] == "gpu",
-    "NAV 共 31 项（26 + 1.6「撤销中心」「一键验机」+ 1.7「剪贴板历史」「系统快照」「系统修复」；[4] 仍是 gpu —— "
-    "新页都插在 oem 与 settings 之间，前面 25 项下标一个没动）")
-chk([k for k, _, _ in win.NAV][24:31] == ["oem", "inspect", "undocenter", "clipboard", "snapshot", "sysrepair", "settings"],
-    "NAV 尾部顺序 oem → inspect → undocenter → clipboard → snapshot → sysrepair → settings（下标 24~30）")
+chk(len(win.NAV) == 32 and [k for k, _, _ in win.NAV][4] == "gpu",
+    "NAV 共 32 项（26 + 1.6「撤销中心」「一键验机」+ 1.7「剪贴板历史」「系统快照」「系统修复」「桌面悬浮窗」；"
+    "[4] 仍是 gpu —— 新页都插在 oem 与 settings 之间，前面 25 项下标一个没动）")
+chk([k for k, _, _ in win.NAV][24:32] == ["oem", "inspect", "undocenter", "clipboard", "snapshot", "sysrepair", "float", "settings"],
+    "NAV 尾部顺序 oem → inspect → undocenter → clipboard → snapshot → sysrepair → float → settings（下标 24~31）")
 # 「清理与诊断」：5 个页收进大类，不再单独占侧栏
 _keys = [k for k, _, _ in win.NAV]
 chk("hub" in _keys, "NAV 里有 hub")
@@ -6990,8 +6990,71 @@ try:
         "设置页开关 → 调 win._toggle_float(True) 并写入 float_on")
     _ps101.deleteLater()
     import search as _S101
-    chk(any("悬浮窗" in x[0] for x in _S101.SEARCH_EXTRA.get("settings", ())),
-        "Ctrl+F 搜「悬浮窗」能直达设置页")
+    chk(any("悬浮窗" in x[0] for x in _S101.SEARCH_EXTRA.get("float", ()))
+        and bool(_S101.PAGE_HINT.get("float")),
+        "Ctrl+F 搜「悬浮窗」能直达「桌面悬浮窗」页")
+    # 独立设置页：位置（四角/自由拖动）、置顶、透明度、显示项、布局
+    class _FakeFloat101(object):
+        def __init__(self):
+            self.calls = []
+            self._on = set()
+        def set_corner(self, k): self.calls.append(("corner", k))
+        def set_top(self, v): self.calls.append(("top", v))
+        def set_mode(self, m): self.calls.append(("mode", m))
+        def set_opacity(self, v): self.calls.append(("opacity", round(v, 2)))
+        def _rebuild(self): self.calls.append(("rebuild", 1))
+        def apply_theme(self): pass
+
+    class _W102(QWidget):
+        dark = False
+        pages = {}
+        def __init__(self):
+            super().__init__()
+            self.settings = {}
+            self._float = None
+        def busy(self, *a): pass
+        def idle(self, *a): pass
+        def _toggle_float(self, v):
+            self.settings["float_on"] = bool(v)
+            self._toggled102 = bool(v)
+
+    import pages.floatpage as _FP101
+    _FP_SAVE_OLD = _FP101.settings_save
+    _FP101.settings_save = lambda d: None      # 别把测试用 settings 写进真实 settings.json
+    _w102 = _W102()
+    _fp = _FP101.FloatPage(_w102)
+    chk(all(hasattr(_fp, n) for n in ("cb_on", "cb_top", "sl_op", "corner_btns",
+                                      "row_cbs", "cb_mode")),
+        "「桌面悬浮窗」独立页：开关/四角+自由拖动/置顶/透明度/显示项/布局 都在")
+    chk(len(_fp.corner_btns) == 5 and len(_fp.row_cbs) == 7,
+        "四角 + 自由拖动共 5 个位置按钮；显示项 7 个复选框")
+    _w102._float = _FakeFloat101()
+    _fp.corner_btns["tr"].click()
+    _fp.cb_top.setChecked(False)
+    _fp.sl_op.setValue(70)
+    _fp.cb_mode.setCurrentIndex(_fp.cb_mode.findData("h"))
+    _calls102 = _w102._float.calls
+    chk(("corner", "tr") in _calls102 and ("top", False) in _calls102
+        and ("opacity", 0.7) in _calls102 and ("mode", "h") in _calls102,
+        "页面上改位置/置顶/透明度/布局 → 实时作用到悬浮窗实例")
+    _w102.settings["float_rows"] = ["cpu"]
+    _fp._sync_ui()
+    _fp.row_cbs["cpu"].setChecked(False)
+    chk(_w102.settings.get("float_rows") == ["cpu"]
+        and _fp.row_cbs["cpu"].isChecked(),
+        "显示项至少留一项（取消最后一项会被弹回）")
+    _fp.row_cbs["mem"].setChecked(True)
+    chk("mem" in (_w102.settings.get("float_rows") or []),
+        "勾选显示项 → 写回 float_rows 并重建悬浮窗")
+    _fp.deleteLater()
+    # 悬浮窗本体：置顶开关与四角贴边
+    import floatwin as _FW101
+    _fw_src101 = io.open(os.path.join(_root, "floatwin.py"), encoding="utf-8").read()
+    chk("def set_corner(" in _fw_src101 and "def set_top(" in _fw_src101
+        and "WindowStaysOnTopHint" in _fw_src101 and "float_corner" in _fw_src101
+        and "float_top" in _fw_src101,
+        "floatwin：支持贴四角（set_corner）/ 自由拖动 / 置顶开关（set_top）")
+    _FP101.settings_save = _FP_SAVE_OLD
 except Exception as _e:
     chk(False, "101 悬浮窗入口断言异常：%r" % _e)
 

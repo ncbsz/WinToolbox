@@ -61,6 +61,7 @@ PAGES = (("overview", "概览", 0),
          ("undocenter", "撤销中心", 0),
          ("snapshot", "系统快照", 0),
          ("sysrepair", "系统修复", 0),
+         ("float", "桌面悬浮窗", 0),
          ("driveruninstall", "驱动卸载", 0),
          ("probe", "功能自检", 0),
          ("settings", "设置", 0))

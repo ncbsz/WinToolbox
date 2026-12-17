@@ -274,6 +274,9 @@ class MainWindow(FramelessWindow):
            ("snapshot", "系统快照", "pages.snapshot:SnapshotPage"),
            # 1.7 / 系统修复（Windows 更新修复 playbook 版）。同样追加在 settings 前。
            ("sysrepair", "系统修复", "pages.sysrepair:SysRepairPage"),
+           # 1.7 / 桌面悬浮窗设置页：四角/自由拖动、置顶、透明度、显示项。
+           # 同样追加在 settings 之前，前面各项下标不动。
+           ("float", "桌面悬浮窗", "pages.floatpage:FloatPage"),
            ("settings", "设置", "pages.settings:SettingsPage")]
 
 
@@ -297,6 +300,7 @@ class MainWindow(FramelessWindow):
         "clipboard": "系统",
         "snapshot": "系统",
         "sysrepair": "系统",
+        "float": "系统",
         "tools": "工具", "hub": "工具", "probe": "工具",
         "settings": "",            # 设置单独置底
     }
@@ -320,6 +324,7 @@ class MainWindow(FramelessWindow):
         "clipboard": "剪贴",
         "snapshot": "快照",
         "sysrepair": "修复",
+        "float": "悬浮",
     }
 
     # 侧栏域色（v1.6 阶段 B）：每项**选中时**左侧竖条与淡底用本域专属色。
@@ -338,6 +343,7 @@ class MainWindow(FramelessWindow):
         "clipboard": "OK",
         "snapshot": "OK",
         "sysrepair": "OK",
+        "float": "OK",
         "tools": "ACCENT_DISK", "hub": "OK", "probe": "OK",
         "settings": "",
     }
@@ -360,6 +366,7 @@ class MainWindow(FramelessWindow):
         "clipboard": "clipboard",
         "snapshot": "goal",         # 目标/存档语义
         "sysrepair": "update",      # 环形箭头：修复/更新语义
+        "float": "performance",     # 悬浮窗 = 实时性能监测
     }
 
     def __init__(self, settings=None, admin_mode=False, dark=False, sysinfo=None):
@@ -1747,6 +1754,7 @@ class MainWindow(FramelessWindow):
         "netinfo": "系统网络表",
         "dns": "DoH 探测",
         "startup": "注册表 / 系统服务",
+        "float": "本机实时采样",
     }
 
     def set_nav_badge(self, key, txt):
