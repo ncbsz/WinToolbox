@@ -7922,12 +7922,13 @@ _NV_EXTRA_TTL = 5.0
 
 
 def gpu_nv_extra():
-    """NVIDIA 显存占用 / 功耗 / 风扇：{mem_used_mb, mem_total_mb, power_w,
-    power_limit_w, fan_pct}。
+    """NVIDIA 显存占用 / 功耗 / 风扇 / 核心频率：
+    {mem_used_mb, mem_total_mb, power_w, power_limit_w, fan_pct, gpu_mhz}。
 
     非 N 卡 / 无 nvidia-smi / 驱动不报 → 返回 None（**不是 0**，让 UI 显示「—」）。
     5 秒缓存：nvidia-smi 单次约 100ms，没必要每秒拉。
-    `fan.speed` 老驱动不认会整条查询报错 → 回退到 4 字段查询（fan_pct=None）。
+    老驱动不认新字段（fan.speed / clocks.current.graphics）会整条查询报错 →
+    逐级回退到 5 字段 / 4 字段（回退后缺的字段为 None）。
     """
     now = time.time()
     if _NV_EXTRA["v"] is not None and now - _NV_EXTRA["t"] < _NV_EXTRA_TTL:
@@ -7935,9 +7936,14 @@ def gpu_nv_extra():
     p = _nvidia_smi_bin()
     out_v = None
     if p:
-        rc, out = run([p, "--query-gpu=memory.used,memory.total,power.draw,power.limit,fan.speed",
+        rc, out = run([p, "--query-gpu=memory.used,memory.total,power.draw,power.limit,"
+                       "fan.speed,clocks.current.graphics",
                        "--format=csv,noheader,nounits"], timeout=8)
-        _nf = 5
+        _nf = 6
+        if rc != 0 or not (out or "").strip():
+            rc, out = run([p, "--query-gpu=memory.used,memory.total,power.draw,power.limit,fan.speed",
+                           "--format=csv,noheader,nounits"], timeout=8)
+            _nf = 5
         if rc != 0 or not (out or "").strip():
             rc, out = run([p, "--query-gpu=memory.used,memory.total,power.draw,power.limit",
                            "--format=csv,noheader,nounits"], timeout=8)
@@ -7957,9 +7963,39 @@ def gpu_nv_extra():
             vals = [_num(x) for x in parts] + [None] * 6
             out_v = {"mem_used_mb": vals[0], "mem_total_mb": vals[1],
                      "power_w": vals[2], "power_limit_w": vals[3],
-                     "fan_pct": vals[4] if _nf >= 5 else None}
+                     "fan_pct": vals[4] if _nf >= 5 else None,
+                     "gpu_mhz": vals[5] if _nf >= 6 else None}
     _NV_EXTRA.update(t=now, v=out_v)
     return out_v
+
+
+# ---- 内存频率（悬浮窗用；WMI ConfiguredClockSpeed，10 分钟缓存）----
+_MEM_FREQ = {"t": 0.0, "v": None}
+_MEM_FREQ_TTL = 600.0
+
+
+def mem_freq_mhz():
+    """内存配置频率（MHz，多条取最大）。读不到返回 None（不是 0）。
+
+    10 分钟缓存：频率不随运行变化，WMI 查询要起 PowerShell（~1.5s）。
+    """
+    now = time.time()
+    if _MEM_FREQ["t"] > 0 and now - _MEM_FREQ["t"] < _MEM_FREQ_TTL:
+        return _MEM_FREQ["v"]
+    v = None
+    try:
+        rc, out = ps("(Get-CimInstance Win32_PhysicalMemory | "
+                     "Measure-Object -Property ConfiguredClockSpeed -Maximum).Maximum", 20)
+        if rc == 0:
+            for _ln in (out or "").splitlines():
+                _s = _ln.strip()
+                if _s.isdigit() and int(_s) > 0:
+                    v = int(_s)
+                    break
+    except Exception:
+        v = None
+    _MEM_FREQ.update(t=now, v=v)
+    return v
 
 
 # ---- CPU 电压（悬浮窗用；WMI CurrentVoltage，30 秒缓存）----

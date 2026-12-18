@@ -118,20 +118,25 @@ class FloatPage(Page):
         v1.addLayout(r4)
         root.addWidget(f1)
 
-        # ---- 显示的信息参数 ----
+        # ---- 显示的信息参数（按单项分组：CPU / 显卡 / 内存 / 磁盘 / 网络 / 系统）----
         f2, v2 = card("显示的信息参数")
-        g = QGridLayout()
-        g.setHorizontalSpacing(18)
-        g.setVerticalSpacing(8)
         self.row_cbs = {}
-        for i, (key, text, tip) in enumerate(FloatMonitor._ROWS):
-            cb = QCheckBox(text)
-            cb.setToolTip(tip)
-            cb.toggled.connect(lambda chk, k=key: self._apply_row(k, bool(chk)))
-            g.addWidget(cb, i // 2, i % 2)
-            self.row_cbs[key] = cb
-        v2.addLayout(g)
-        v2.addWidget(notice("至少保留一项。勾选后立即生效，无需重启。", "info"))
+        for gk, gl, params in FloatMonitor._GROUPS:
+            grow = QHBoxLayout()
+            grow.setSpacing(14)
+            lb_g = QLabel(gl)
+            lb_g.setMinimumWidth(44)
+            grow.addWidget(lb_g)
+            for pkey, pname, tip in params:
+                cb = QCheckBox(pname)
+                cb.setToolTip(tip)
+                cb.toggled.connect(lambda chk, k=pkey: self._apply_row(k, bool(chk)))
+                grow.addWidget(cb)
+                self.row_cbs[pkey] = cb
+            grow.addStretch(1)
+            v2.addLayout(grow)
+        v2.addWidget(notice(
+            "每个单项一行（如 CPU 行显示所选的占用/温度/频率/电压）；总共至少留一项。", "info"))
         root.addWidget(f2)
         root.addStretch(1)
         self._sync_ui()
@@ -205,11 +210,7 @@ class FloatPage(Page):
 
     def _apply_row(self, key, on):
         st = self.win.settings
-        rows = st.get("float_rows")
-        cur = set(rows) & set(FloatMonitor._ALL_KEYS) if rows \
-            else set(FloatMonitor._ALL_KEYS)
-        if not cur:
-            cur = set(FloatMonitor._ALL_KEYS)
+        cur = FloatMonitor.normalize_rows(st)
         if on:
             cur.add(key)
         else:
@@ -218,6 +219,7 @@ class FloatPage(Page):
                 return
             cur.discard(key)
         st["float_rows"] = [k for k in FloatMonitor._ALL_KEYS if k in cur]
+        st["float_rows_v"] = 2
         f = self._fl()
         if f is not None:
             f._on = set(cur)
@@ -244,11 +246,7 @@ class FloatPage(Page):
         except Exception:
             bg = 100
         bg = max(0, min(100, bg))
-        rows = st.get("float_rows")
-        cur_rows = set(rows) & set(FloatMonitor._ALL_KEYS) if rows \
-            else set(FloatMonitor._ALL_KEYS)
-        if not cur_rows:
-            cur_rows = {"cpu"}
+        cur_rows = FloatMonitor.normalize_rows(st)
         widgets = ([self.cb_on, self.cb_top, self.cb_mode, self.sl_op, self.sl_bg]
                    + list(self.corner_btns.values())
                    + list(self.row_cbs.values()))

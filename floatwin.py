@@ -32,20 +32,74 @@ _GB = 1073741824.0
 class FloatMonitor(QWidget):
     """悬浮窗本体。主窗口持有唯一实例（win._float），不要重复 new。"""
 
-    # (key, 行标签, tooltip)
-    _ROWS = (("cpu", "CPU", "占用 / 温度"),
-             ("mhz", "主频", "当前主频（标称频率 × 性能百分比）"),
-             ("mem", "内存", "占用 / 已用·总量"),
-             ("gpu", "GPU", "占用 / 温度"),
-             ("vram", "显存", "已用 / 总量（NVIDIA）"),
-             ("disk", "磁盘", "全盘读 / 写 MB/s"),
-             ("net", "网络", "下行 / 上行 Mbps"),
-             ("power", "功率", "显卡功耗 / 上限（NVIDIA power.draw；读不到显示 —）"),
-             ("volt", "电压", "CPU 电压（WMI CurrentVoltage；不支持显示 —）"),
-             ("fan", "风扇", "显卡风扇转速 %（NVIDIA fan.speed；笔记本常不可读）"),
-             ("uptime", "运行时长", "系统已运行时间"),
-             ("diskfree", "系统盘", "系统盘可用 / 总量"))
-    _ALL_KEYS = tuple(k for k, _t, _p in _ROWS)
+    # 单项（组）→ ((参数 key, 参数名, tooltip), ...)
+    # 每个单项在悬浮窗上占一行，行内显示该组勾选的参数（如 CPU：42% 62° 4.10GHz 1.10V）
+    _GROUPS = (
+        ("cpu", "CPU", (
+            ("cpu", "占用", "CPU 占用率"),
+            ("cpu_temp", "温度", "CPU 温度"),
+            ("mhz", "频率", "当前主频（标称频率 × 性能百分比）"),
+            ("volt", "电压", "CPU 电压（WMI CurrentVoltage；不支持显示 —）"),
+        )),
+        ("gpu", "显卡", (
+            ("gpu", "占用", "GPU 占用率"),
+            ("gpu_temp", "温度", "GPU 温度"),
+            ("gpu_mhz", "频率", "显卡核心频率（NVIDIA clocks.current.graphics）"),
+            ("vram", "显存", "显存已用 / 总量（NVIDIA）"),
+            ("power", "功率", "显卡功耗（NVIDIA power.draw；不支持显示 —）"),
+            ("fan", "风扇", "显卡风扇转速 %（NVIDIA fan.speed；笔记本常不可读）"),
+        )),
+        ("mem", "内存", (
+            ("mem", "占用", "内存占用 / 已用·总量"),
+            ("mem_mhz", "频率", "内存配置频率（WMI ConfiguredClockSpeed）"),
+        )),
+        ("disk", "磁盘", (
+            ("disk", "读写", "全盘读 / 写 MB/s"),
+        )),
+        ("net", "网络", (
+            ("net", "上下行", "下行 / 上行 Mbps"),
+        )),
+        ("sys", "系统", (
+            ("uptime", "运行时长", "系统已运行时间"),
+            ("diskfree", "系统盘", "系统盘可用 / 总量"),
+        )),
+    )
+    _PARAMS = tuple((pk, pn, tp, gk) for gk, _gl, _ps in _GROUPS
+                    for pk, pn, tp in _ps)
+    _ALL_KEYS = tuple(pk for pk, _pn, _tp, _gk in _PARAMS)
+    _GROUP_LABEL = {gk: gl for gk, gl, _ps in _GROUPS}
+    # 参数 key → 需要的数据键（都没收到 = 这拍未取到 → 保持上次值/「…」）
+    _PARAM_DATA = {
+        "cpu": ("cpu",), "cpu_temp": ("cpu_temp",), "mhz": ("mhz",),
+        "volt": ("cpu_volt",),
+        "gpu": ("gpu",), "gpu_temp": ("gpu_temp",), "gpu_mhz": ("gpu_mhz",),
+        "vram": ("vram_used_mb", "vram_total_mb"), "power": ("power_w",),
+        "fan": ("fan_pct",),
+        "mem": ("mem",), "mem_mhz": ("mem_freq",),
+        "disk": ("disk_r", "disk_w"), "net": ("net",),
+        "uptime": ("uptime",), "diskfree": ("disk_free", "disk_total"),
+    }
+
+    @classmethod
+    def normalize_rows(cls, st):
+        """把 settings 的 float_rows 规范成参数 key 集合。
+
+        兼容 v1 旧值：那会儿 cpu / gpu 是「占用+温度」合并行 → 补上温度参数。
+        """
+        st = st if isinstance(st, dict) else {}
+        rows = st.get("float_rows")
+        keys = cls._ALL_KEYS
+        if not rows:
+            return set(keys)
+        on = set(rows) & set(keys)
+        if not st.get("float_rows_v"):
+            if "cpu" in on:
+                on.add("cpu_temp")
+            if "gpu" in on:
+                on.add("gpu_temp")
+            st["float_rows_v"] = 2
+            st["float_rows"] = [k for k in keys if k in on]
+        return on or {"cpu"}
 
     def __init__(self, win):
         st = win.settings or {}
@@ -61,13 +115,9 @@ class FloatMonitor(QWidget):
         self._busy = False
         self._tick_i = 0
         self._mode = st.get("float_mode") or "v"        # v=纵向 h=横向
-        rows = st.get("float_rows")
-        self._on = set(rows) & set(self._ALL_KEYS) if rows else set(self._ALL_KEYS)
-        if not self._on:                                 # 全关会只剩空框，强制留一项
-            self._on = {"cpu"}
+        self._on = self.normalize_rows(st)              # 参数 key 集合（至少留一项）
         self._shown = {}
         self._last = {}
-        self._labels = {k: t for k, t, _p in self._ROWS}
 
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setWindowTitle("悬浮监控")
@@ -112,17 +162,20 @@ class FloatMonitor(QWidget):
                 self._clear_layout(sub)
 
     def _rebuild(self):
-        """按当前模式（纵向/横向）与可见项重建内容区。"""
+        """按当前模式（纵向/横向）与勾选的参数重建内容区：每个单项（组）占一行。"""
         self._clear_layout(self._body_lay)
         self.vals, self.subs = {}, {}
-        visible = [r for r in self._ROWS if r[0] in self._on]
+        visible = [(gk, gl, ps) for gk, gl, ps in self._GROUPS
+                   if any(p[0] in self._on for p in ps)]
 
         if self._mode == "h":
             grid = QGridLayout()
             grid.setContentsMargins(0, 0, 0, 0)
             grid.setHorizontalSpacing(14)
             grid.setVerticalSpacing(6)
-            for i, (key, text, tip) in enumerate(visible):
+            for i, (gk, gl, ps) in enumerate(visible):
+                tip = " · ".join("%s（%s）" % (pn, tp) for pk, pn, tp in ps
+                                 if pk in self._on)
                 cell = QWidget()
                 cv = QVBoxLayout(cell)
                 cv.setContentsMargins(0, 0, 0, 0)
@@ -130,7 +183,7 @@ class FloatMonitor(QWidget):
                 lb_v = QLabel("…")
                 lb_v.setObjectName("FloatVal")
                 lb_v.setToolTip(tip)
-                lb_s = QLabel(text)
+                lb_s = QLabel(gl)
                 lb_s.setObjectName("FloatSub")
                 lb_s.setToolTip(tip)
                 cv.addWidget(lb_v)
@@ -140,34 +193,32 @@ class FloatMonitor(QWidget):
                     grid.addWidget(cell, i // 2, 0, 1, 2)
                 else:
                     grid.addWidget(cell, i // 2, i % 2)
-                self.vals[key] = lb_v
-                self.subs[key] = lb_s
+                self.vals[gk] = lb_v
+                self.subs[gk] = lb_s
             self._body_lay.addLayout(grid)
             self.setFixedWidth(272)
         else:
-            for key, text, tip in visible:
+            for gk, gl, ps in visible:
+                tip = " · ".join("%s（%s）" % (pn, tp) for pk, pn, tp in ps
+                                 if pk in self._on)
                 row_w = QWidget()
                 row = QHBoxLayout(row_w)
                 row.setContentsMargins(0, 0, 0, 0)
                 row.setSpacing(6)
-                lb_k = QLabel(text)
+                lb_k = QLabel(gl)
                 lb_k.setObjectName("FloatKey")
                 lb_k.setToolTip(tip)
                 lb_v = QLabel("…")
                 lb_v.setObjectName("FloatVal")
                 lb_v.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 lb_v.setMinimumWidth(84)
-                lb_s = QLabel("")
-                lb_s.setObjectName("FloatSub")
-                lb_s.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-                lb_s.setMinimumWidth(54)
+                lb_v.setToolTip(tip)
                 row.addWidget(lb_k)
                 row.addStretch(1)
                 row.addWidget(lb_v)
-                row.addWidget(lb_s)
                 self._body_lay.addWidget(row_w)
-                self.vals[key] = lb_v
-                self.subs[key] = lb_s
+                self.vals[gk] = lb_v
+                self.subs[gk] = lb_k
             self.setFixedWidth(226)
         # 重建后立刻把上一拍数据铺上，别变回「…」
         if self._last:
@@ -186,6 +237,9 @@ class FloatMonitor(QWidget):
         self.apply_theme()
 
     def set_row_on(self, key, on):
+        """开关某个参数（key 是参数 key，如 "mhz" / "power" / "fan"）。"""
+        if key not in self._ALL_KEYS:
+            return
         if on:
             self._on.add(key)
         else:
@@ -193,6 +247,7 @@ class FloatMonitor(QWidget):
                 return                                    # 至少留一项
             self._on.discard(key)
         self.win.settings["float_rows"] = [k for k in self._ALL_KEYS if k in self._on]
+        self.win.settings["float_rows_v"] = 2
         self._save_settings()
         self._rebuild()
         self.apply_theme()
@@ -375,7 +430,8 @@ class FloatMonitor(QWidget):
         slow = (self._tick_i % 2 == 1)          # 网络 2 秒一次
 
         def work_fast():
-            out = {}
+            out = {"cpu": None, "mhz": None, "mem": None,
+                   "mem_used_gb": None, "mem_total_gb": None}
             try:
                 out["cpu"] = S.cpu_percent()
             except Exception:
@@ -394,7 +450,13 @@ class FloatMonitor(QWidget):
             return out
 
         def work_slow():
-            out = {}
+            out = {"cpu_temp": None, "gpu": None, "gpu_temp": None,
+                   "disk_r": None, "disk_w": None,
+                   "vram_used_mb": None, "vram_total_mb": None,
+                   "power_w": None, "power_limit_w": None,
+                   "fan_pct": None, "gpu_mhz": None,
+                   "cpu_volt": None, "mem_freq": None, "uptime": None,
+                   "disk_free": None, "disk_total": None}
             try:
                 p = S.perf_stats() or {}
                 out["cpu_temp"] = p.get("cpu_temp")
@@ -411,22 +473,21 @@ class FloatMonitor(QWidget):
                 nv = S.gpu_nv_extra()
             except Exception:
                 nv = None
-            if nv is not None:
+            if nv:
                 out["vram_used_mb"] = nv.get("mem_used_mb")
                 out["vram_total_mb"] = nv.get("mem_total_mb")
                 out["power_w"] = nv.get("power_w")
                 out["power_limit_w"] = nv.get("power_limit_w")
                 out["fan_pct"] = nv.get("fan_pct")
-            else:
-                # 无 N 卡 / 驱动不报：显式写 None，界面显示「—」而不是永远「…」
-                out["vram_used_mb"] = None
-                out["vram_total_mb"] = None
-                out["power_w"] = None
-                out["fan_pct"] = None
+                out["gpu_mhz"] = nv.get("gpu_mhz")
             try:
                 out["cpu_volt"] = S.cpu_voltage()
             except Exception:
-                out["cpu_volt"] = None
+                pass
+            try:
+                out["mem_freq"] = S.mem_freq_mhz()
+            except Exception:
+                pass
             try:
                 out["uptime"] = S.uptime_seconds()
             except Exception:
@@ -494,107 +555,106 @@ class FloatMonitor(QWidget):
             return "%.0f" % v
         return "%.1f" % v
 
-    def _fmt(self, key, d):
-        """返回 (主值, 副值)；这一拍没有该项数据时返回 (None, None)。"""
+    def _fmt_param(self, key, d):
+        """单个参数的显示文本。None = 这拍数据还没到（保持上次显示/「…」）；
+        字符串（含 "—" = 有响应但读不到）。"""
+        dks = self._PARAM_DATA.get(key, ())
+        if not any(k in d for k in dks):
+            return None
         g = d.get
         if key == "cpu":
             c = g("cpu")
-            if c is None:
-                return None, None
-            ct = g("cpu_temp")
-            return "%.0f%%" % c, ("—" if ct is None else "%.0f°" % ct)
+            return "—" if c is None else "%.0f%%" % c
+        if key == "cpu_temp":
+            t = g("cpu_temp")
+            return "—" if t is None else "%.0f°" % t
         if key == "mhz":
             m = g("mhz")
-            return (None, None) if m is None else ("%.2f GHz" % (m / 1000.0), "")
+            return "—" if m is None else "%.2fGHz" % (m / 1000.0)
+        if key == "volt":
+            v = g("cpu_volt")
+            return "—" if v is None else "%.2fV" % v
+        if key == "gpu":
+            u = g("gpu")
+            return "—" if u is None else "%.0f%%" % u
+        if key == "gpu_temp":
+            t = g("gpu_temp")
+            return "—" if t is None else "%.0f°" % t
+        if key == "gpu_mhz":
+            m = g("gpu_mhz")
+            return "—" if m is None else "%.0fMHz" % m
+        if key == "vram":
+            vu, vt = g("vram_used_mb"), g("vram_total_mb")
+            if vu is None or vt is None:
+                return "—"
+            return "%.1f/%.1fG" % (vu / 1024.0, vt / 1024.0)
+        if key == "power":
+            w = g("power_w")
+            return "—" if w is None else "%.1fW" % w
+        if key == "fan":
+            f = g("fan_pct")
+            return "—" if f is None else "%.0f%%" % f
         if key == "mem":
             m = g("mem")
             if m is None:
-                return None, None
+                return "—"
             mu, mt = g("mem_used_gb"), g("mem_total_gb")
-            return ("%.0f%%" % m,
-                    "—" if (mu is None or mt is None) else "%.0f/%.0fG" % (mu, mt))
-        if key == "gpu":
-            u = g("gpu")
-            if u is None:
-                return None, None
-            gt = g("gpu_temp")
-            return "%.0f%%" % u, ("—" if gt is None else "%.0f°" % gt)
-        if key == "vram":
-            if "vram_used_mb" not in d:
-                return None, None
-            vu, vt = g("vram_used_mb"), g("vram_total_mb")
-            if vu is None or vt is None:
-                return "—", ""
-            return "%.1f/%.1fG" % (vu / 1024.0, vt / 1024.0), ""
+            if mu is None or mt is None:
+                return "%.0f%%" % m
+            return "%.0f%% %.0f/%.0fG" % (m, mu, mt)
+        if key == "mem_mhz":
+            f = g("mem_freq")
+            return "—" if f is None else "%dMHz" % int(f)
         if key == "disk":
             dr, dw = g("disk_r"), g("disk_w")
             if dr is None and dw is None:
-                return None, None
-            return "R%s W%s" % (self._mbs(dr), self._mbs(dw)), ""
+                return "—"
+            return "R%s W%s" % (self._mbs(dr), self._mbs(dw))
         if key == "net":
             net = g("net")
             if net is None:
-                return None, None
+                return "—"
             rx, tx = net.get("rx_mbps"), net.get("tx_mbps")
             if rx is None and tx is None:
-                return None, None
-            return "↓%.1f ↑%.1f" % (rx or 0.0, tx or 0.0), ""
-        if key == "power":
-            if "power_w" not in d:
-                return None, None
-            w = g("power_w")
-            if w is None:
-                return "—", ""
-            lim = g("power_limit_w")
-            if lim:
-                sub = "限%.0fW" % lim
-            else:
-                fan = g("fan_pct")
-                sub = ("%.0f%%" % fan) if fan is not None else ""
-            return "%.1f W" % w, sub
-        if key == "volt":
-            if "cpu_volt" not in d:
-                return None, None
-            v = g("cpu_volt")
-            return ("—", "") if v is None else ("%.2f V" % v, "")
-        if key == "fan":
-            if "fan_pct" not in d:
-                return None, None
-            f = g("fan_pct")
-            return ("—", "") if f is None else ("%.0f%%" % f, "")
+                return "—"
+            return "↓%.1f ↑%.1f" % (rx or 0.0, tx or 0.0)
         if key == "uptime":
             sec = g("uptime")
             if sec is None:
-                return None, None
+                return "—"
             sec = int(sec or 0)
-            d, h = sec // 86400, (sec % 86400) // 3600
-            m = (sec % 3600) // 60
-            return ("%d天%d时" % (d, h)) if d else ("%d时%d分" % (h, m)), ""
+            d_, h = sec // 86400, (sec % 86400) // 3600
+            m_ = (sec % 3600) // 60
+            return ("%d天%d时" % (d_, h)) if d_ else ("%d时%d分" % (h, m_))
         if key == "diskfree":
             fr, tt = g("disk_free"), g("disk_total")
             if fr is None or tt is None:
-                return None, None
-            return "%.0fG 可用" % (fr / _GB), "/%.0fG" % (tt / _GB)
-        return None, None
+                return "—"
+            return "%.0fG/%.0fG" % (fr / _GB, tt / _GB)
+        return None
+
+    def _fmt_group(self, gk, d):
+        """一个单项（组）的显示文本：把该组勾选的参数拼成一行。"""
+        for g, _gl, params in self._GROUPS:
+            if g == gk:
+                parts = []
+                for pk, _pn, _tp in params:
+                    if pk not in self._on:
+                        continue
+                    v = self._fmt_param(pk, d)
+                    if v is None:
+                        continue
+                    parts.append(v)
+                return " ".join(parts) if parts else None
+        return None
 
     def _render(self, d, raw=False):
         """把数据铺到当前布局。某拍没取到该项 → 保留上一次显示的值（不闪「—」）。"""
-        for key in list(self.vals):
-            main, sub = self._fmt(key, d)
-            if main is not None:
-                self._shown[key] = (main, sub)
-            elif raw and key in self._shown:
-                main = None
-            main2, sub2 = self._shown.get(key, ("…", ""))
-            self.vals[key].setText(main2)
-            if self._mode == "h":
-                # 横向：标签 + 副值 合并成一行小字
-                txt = self._labels.get(key, "")
-                if sub2:
-                    txt = "%s %s" % (txt, sub2)
-                self.subs[key].setText(txt)
-            else:
-                self.subs[key].setText(sub2)
+        for gk in list(self.vals):
+            txt = self._fmt_group(gk, d)
+            if txt is not None:
+                self._shown[gk] = txt
+            self.vals[gk].setText(self._shown.get(gk, "…"))
 
     # ---------------------------------------------------------------- 显隐
     def showEvent(self, e):
@@ -684,11 +744,13 @@ class FloatMonitor(QWidget):
             a.triggered.connect(lambda _c=False, mm=mode: self.set_mode(mm))
 
         sub_row = m.addMenu("显示项")
-        for key, text, _tip in self._ROWS:
-            a = sub_row.addAction(text)
-            a.setCheckable(True)
-            a.setChecked(key in self._on)
-            a.triggered.connect(lambda chk, kk=key: self.set_row_on(kk, bool(chk)))
+        for gk, gl, params in self._GROUPS:
+            gm = sub_row.addMenu(gl)
+            for pkey, pname, _tip in params:
+                a = gm.addAction(pname)
+                a.setCheckable(True)
+                a.setChecked(pkey in self._on)
+                a.triggered.connect(lambda chk, kk=pkey: self.set_row_on(kk, bool(chk)))
 
         sub_op = m.addMenu("整体透明度")
         for pct in (100, 90, 80, 70, 55):

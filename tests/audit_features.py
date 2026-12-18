@@ -6041,10 +6041,11 @@ try:
         "server.cpu_freq_mhz 存在（标称频率 × % Processor Performance）")
     chk(callable(getattr(S, "gpu_nv_extra", None)),
         "server.gpu_nv_extra 存在（显存/功耗，5s 缓存）")
-    for _rk in ('("cpu"', '("mhz"', '("mem"', '("gpu"', '("vram"',
-                '("disk"', '("net"', '("power"', '("volt"', '("fan"',
-                '("uptime"', '("diskfree"'):
-        chk(_rk in _fwsrc, "12 行指标含 %s" % _rk.strip('("'))
+    for _rk in ('("cpu"', '("cpu_temp"', '("mhz"', '("volt"', '("gpu"',
+                '("gpu_temp"', '("gpu_mhz"', '("vram"', '("power"', '("fan"',
+                '("mem"', '("mem_mhz"', '("disk"', '("net"', '("uptime"',
+                '("diskfree"'):
+        chk(_rk in _fwsrc, "16 个参数含 %s" % _rk.strip('("'))
     # 主窗口集成
     chk("_toggle_float" in _app_src and "_act_float" in _app_src,
         "托盘菜单有「显示悬浮窗」入口")
@@ -6073,13 +6074,20 @@ try:
     _fw.show()
     pump(0.2)
     _fw.set_mode("h")
-    chk(_fw._mode == "h" and len(_fw.vals) == 12, "切横向后仍是 12 格")
+    chk(_fw._mode == "h" and len(_fw.vals) == 6, "切横向后仍是 6 组（单项）")
     _fw.set_mode("v")
-    chk(_fw._mode == "v" and len(_fw.vals) == 12, "切回纵向 12 行")
+    chk(_fw._mode == "v" and len(_fw.vals) == 6, "切回纵向 6 组")
     _fw.set_row_on("mhz", False)
-    chk(len(_fw.vals) == 11 and "mhz" not in _fw.vals, "关掉「主频」后剩 11 项")
+    chk(len(_fw.vals) == 6 and "mhz" not in _fw._on, "关掉「频率」参数（CPU 组仍保留）")
     _fw.set_row_on("mhz", True)
-    chk(len(_fw.vals) == 12, "重新打开后恢复 12 项")
+    chk("mhz" in _fw._on, "重新打开频率参数")
+    for _k in ("cpu", "cpu_temp", "mhz", "volt"):
+        _fw.set_row_on(_k, False)
+    chk(len(_fw.vals) == 5 and "cpu" not in _fw.vals,
+        "一组参数全关 → 该组行消失（剩 5 组）")
+    for _k in ("cpu", "cpu_temp", "mhz", "volt"):
+        _fw.set_row_on(_k, True)
+    chk(len(_fw.vals) == 6, "重新打开 CPU 组全部参数 → 恢复 6 组")
     for _k in _FW.FloatMonitor._ALL_KEYS:
         _fw.set_row_on(_k, False)
     chk(len(_fw.vals) >= 1, "不允许全部关闭（剩 %d 项）" % len(_fw.vals))
@@ -7028,8 +7036,8 @@ try:
     chk(all(hasattr(_fp, n) for n in ("cb_on", "cb_top", "sl_op", "sl_bg",
                                       "corner_btns", "row_cbs", "cb_mode")),
         "「桌面悬浮窗」独立页：开关/四角+自由拖动/置顶/透明度/背景/显示项/布局 都在")
-    chk(len(_fp.corner_btns) == 5 and len(_fp.row_cbs) == 12,
-        "四角 + 自由拖动共 5 个位置按钮；显示项 12 个复选框")
+    chk(len(_fp.corner_btns) == 5 and len(_fp.row_cbs) == 16,
+        "四角 + 自由拖动共 5 个位置按钮；显示项 16 个参数复选框（按单项分组）")
     _w102._float = _FakeFloat101()
     _fp.corner_btns["tr"].click()
     _fp.cb_top.setChecked(False)
@@ -7041,6 +7049,7 @@ try:
         and ("opacity", 0.7) in _calls102 and ("bg", 0) in _calls102
         and ("mode", "h") in _calls102,
         "页面上改位置/置顶/透明度/背景/布局 → 实时作用到悬浮窗实例")
+    _w102.settings["float_rows_v"] = 2
     _w102.settings["float_rows"] = ["cpu"]
     _fp._sync_ui()
     _fp.row_cbs["cpu"].setChecked(False)
@@ -7065,6 +7074,23 @@ try:
         "server.cpu_voltage（WMI CurrentVoltage，30s 缓存）")
     chk("fan_pct" in _sv_src and "fan.speed" in _sv_src,
         "gpu_nv_extra 增加风扇转速（fan.speed，老驱动回退 4 字段）")
+    chk("clocks.current.graphics" in _sv_src and "gpu_mhz" in _sv_src,
+        "gpu_nv_extra 增加显卡核心频率（clocks.current.graphics）")
+    chk("def mem_freq_mhz(" in _sv_src and "ConfiguredClockSpeed" in _sv_src,
+        "server.mem_freq_mhz（WMI 内存配置频率，10 分钟缓存）")
+    _grp101 = _FW101.FloatMonitor._GROUPS
+    _g101 = {g[0]: [p[0] for p in g[2]] for g in _grp101}
+    chk([g[0] for g in _grp101] == ["cpu", "gpu", "mem", "disk", "net", "sys"],
+        "悬浮窗按单项分组：CPU / 显卡 / 内存 / 磁盘 / 网络 / 系统")
+    chk("mhz" in _g101["cpu"] and "volt" in _g101["cpu"],
+        "CPU 单项可选：频率 / 电压（及占用/温度）")
+    chk("power" in _g101["gpu"] and "fan" in _g101["gpu"] and "gpu_mhz" in _g101["gpu"],
+        "显卡单项可选：功率 / 风扇 / 频率（及占用/温度/显存）")
+    chk("mem_mhz" in _g101["mem"], "内存单项可选：占用 / 频率")
+    _st101 = {"float_rows": ["cpu", "mem"]}
+    _on101 = _FW101.FloatMonitor.normalize_rows(_st101)
+    chk(_on101 == {"cpu", "cpu_temp", "mem"} and _st101.get("float_rows_v") == 2,
+        "旧 float_rows（v1 合并行）自动迁移：cpu → cpu + cpu_temp")
     # PyInstaller 静态线索：NAV 每个页面模块都必须在 app.py 里有一条静态
     # import（overview 在文件头，其余在 _pi_static_imports），否则打包版该页
     # ImportError → _build 静默留空（页面永远空白）。
