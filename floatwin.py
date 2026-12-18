@@ -28,6 +28,10 @@ from ui_base import Tasks, settings_save
 from ui_kit import style_menu
 
 _GB = 1073741824.0
+# 文字颜色预设（hex 大写 → 名称）；与页面「文字颜色」色块一致
+_TEXT_COLORS = (("#FFFFFF", "白"), ("#111111", "黑"), ("#4ADE80", "绿"),
+                ("#FACC15", "黄"), ("#FB923C", "橙"), ("#F87171", "红"),
+                ("#60A5FA", "蓝"), ("#C084FC", "紫"))
 
 
 class FloatMonitor(QWidget):
@@ -342,6 +346,29 @@ class FloatMonitor(QWidget):
         self.win.settings["float_text_color"] = color
         self._save_settings()
         self.apply_theme()
+
+    @staticmethod
+    def _color_icon(hexv):
+        """菜单色块图标（小圆角方块，深浅主题下菜单都看得见）。"""
+        try:
+            from PySide6.QtGui import QColor, QIcon, QPixmap
+            pm = QPixmap(12, 12)
+            pm.fill(QColor(hexv))
+            return QIcon(pm)
+        except Exception:
+            return None
+
+    def _pick_text_color(self):
+        """右键「自定义…」：系统调色板选文字颜色。"""
+        try:
+            from PySide6.QtGui import QColor
+            from PySide6.QtWidgets import QColorDialog
+            cur = str((self.win.settings or {}).get("float_text_color") or "") or "#FFFFFF"
+            c = QColorDialog.getColor(QColor(cur), self, "选择悬浮窗文字颜色")
+            if c.isValid():
+                self.set_text_color(c.name().upper())
+        except Exception:
+            pass
 
     @staticmethod
     def _rgba(hexv, alpha):
@@ -1047,7 +1074,8 @@ class FloatMonitor(QWidget):
             return
         super().wheelEvent(e)
 
-    def contextMenuEvent(self, e):
+    def _build_menu(self):
+        """构建右键菜单（独立出来便于测试/复用；不 exec）。"""
         m = QMenu(self)
         m.addAction("打开主界面", self._open_main)
         m.addAction("立即刷新", self.refresh)
@@ -1082,6 +1110,32 @@ class FloatMonitor(QWidget):
             a_bg.setChecked(abs(self._bg_alpha() * 100 - pct) < 1)
             a_bg.triggered.connect(lambda _c=False, p=pct: self.set_bg(p))
 
+        # 文字颜色：8 个预设色块 + 默认（跟随主题/透明自动白字）+ 自定义…
+        _cur_tc = str((self.win.settings or {}).get("float_text_color") or "").strip().upper()
+        sub_tc = m.addMenu("文字颜色")
+        for _hx, _nm in _TEXT_COLORS:
+            a_tc = sub_tc.addAction("%s（%s）" % (_nm, _hx))
+            _ic = self._color_icon(_hx)
+            if _ic is not None:
+                a_tc.setIcon(_ic)
+            a_tc.setCheckable(True)
+            a_tc.setChecked(_cur_tc == _hx)
+            a_tc.triggered.connect(lambda _c=False, h=_hx: self.set_text_color(h))
+        sub_tc.addSeparator()
+        a_tc_def = sub_tc.addAction("默认（跟随主题）")
+        a_tc_def.setCheckable(True)
+        a_tc_def.setChecked(not _cur_tc)
+        a_tc_def.triggered.connect(lambda _c=False: self.set_text_color(""))
+        sub_tc.addSeparator()
+        # 已在用非预设色 → 显示当前自定义色（不可点，仅提示）
+        if _cur_tc and _cur_tc not in [h for h, _n in _TEXT_COLORS]:
+            a_tc_cur = sub_tc.addAction("当前自定义 %s" % _cur_tc)
+            _ic2 = self._color_icon(_cur_tc)
+            if _ic2 is not None:
+                a_tc_cur.setIcon(_ic2)
+            a_tc_cur.setEnabled(False)
+        sub_tc.addAction("自定义…", self._pick_text_color)
+
         sub_pos = m.addMenu("位置")
         for ck, cl in (("tl", "左上角"), ("tr", "右上角"),
                        ("bl", "左下角"), ("br", "右下角")):
@@ -1101,8 +1155,12 @@ class FloatMonitor(QWidget):
 
         m.addSeparator()
         m.addAction("隐藏（托盘菜单可再打开）", self.hide_monitor)
+        return m
+
+    def contextMenuEvent(self, e):
+        m = self._build_menu()
         try:
             style_menu(m, bool(getattr(self.win, "dark", False)))
-        except Exception:
-            pass
-        m.exec(e.globalPos())
+            m.exec(e.globalPos())
+        finally:
+            m.deleteLater()

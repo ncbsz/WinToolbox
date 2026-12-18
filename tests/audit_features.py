@@ -6105,6 +6105,47 @@ try:
         "透明度 70%% 生效（%.2f）" % _fw.windowOpacity())
     _fw.set_opacity(0.05)
     chk(_fw.windowOpacity() >= 0.4, "透明度下限夹到 0.4（%.2f）" % _fw.windowOpacity())
+    # 右键菜单「文字颜色」快捷子菜单（8 预设 + 默认 + 自定义…）
+    chk("def _build_menu(" in _fwsrc and "def contextMenuEvent(" in _fwsrc
+        and "_build_menu()" in _fwsrc,
+        "右键菜单拆出 _build_menu（可测试/复用）")
+    _m101 = _fw._build_menu()
+    _sub_tc101 = [a.menu() for a in _m101.actions() if a.text() == "文字颜色"]
+    chk(len(_sub_tc101) == 1, "右键菜单有「文字颜色」子菜单")
+    _acts101 = [a for a in _sub_tc101[0].actions() if not a.isSeparator()]
+    _presets101 = [a for a in _acts101 if a.isCheckable()
+                   and a.text() != "默认（跟随主题）"]
+    chk(len(_presets101) == 8 and not any(a.icon().isNull() for a in _presets101),
+        "文字颜色子菜单 8 个预设色（带色块图标）")
+    chk(any(a.text() == "默认（跟随主题）" and a.isCheckable() for a in _acts101)
+        and any(a.text() == "自定义…" for a in _acts101),
+        "文字颜色子菜单含「默认（跟随主题）」与「自定义…」")
+    def _tc_acts101():
+        _m = _fw._build_menu()
+        _sub = next(a.menu() for a in _m.actions() if a.text() == "文字颜色")
+        return [a for a in _sub.actions() if not a.isSeparator()]
+
+    _fw.set_text_color("")
+    _acts101 = _tc_acts101()
+    chk(next(a for a in _acts101 if a.text().startswith("默认")).isChecked(),
+        "默认色时「默认（跟随主题）」勾选")
+    _green101 = next(a for a in _acts101 if "绿" in a.text())
+    _green101.trigger()
+    pump(0.1)
+    chk(str((win.settings or {}).get("float_text_color") or "").upper() == "#4ADE80"
+        and "#4ADE80" in _fw.styleSheet(),
+        "菜单点「绿」→ 写 float_text_color 并立即应用到悬浮窗")
+    _acts101 = _tc_acts101()
+    chk(next(a for a in _acts101 if "绿" in a.text()).isChecked()
+        and not next(a for a in _acts101 if a.text().startswith("默认")).isChecked(),
+        "再次打开菜单：当前色「绿」勾选、默认取消勾选")
+    _fw.set_text_color("#22D3EE")
+    _acts101 = _tc_acts101()
+    _curc101 = [a for a in _acts101 if "当前自定义" in a.text()]
+    chk(len(_curc101) == 1 and not _curc101[0].isEnabled()
+        and "#22D3EE" in _curc101[0].text(),
+        "自定义色在菜单里显示「当前自定义 #22D3EE」（不可点提示）")
+    _fw.set_text_color("")
     _fw.hide()
     _fw.deleteLater()
 except Exception as _e:
