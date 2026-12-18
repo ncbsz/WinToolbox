@@ -7922,10 +7922,12 @@ _NV_EXTRA_TTL = 5.0
 
 
 def gpu_nv_extra():
-    """NVIDIA 显存占用 / 功耗：{mem_used_mb, mem_total_mb, power_w, power_limit_w}。
+    """NVIDIA 显存占用 / 功耗 / 风扇：{mem_used_mb, mem_total_mb, power_w,
+    power_limit_w, fan_pct}。
 
     非 N 卡 / 无 nvidia-smi / 驱动不报 → 返回 None（**不是 0**，让 UI 显示「—」）。
     5 秒缓存：nvidia-smi 单次约 100ms，没必要每秒拉。
+    `fan.speed` 老驱动不认会整条查询报错 → 回退到 4 字段查询（fan_pct=None）。
     """
     now = time.time()
     if _NV_EXTRA["v"] is not None and now - _NV_EXTRA["t"] < _NV_EXTRA_TTL:
@@ -7933,8 +7935,13 @@ def gpu_nv_extra():
     p = _nvidia_smi_bin()
     out_v = None
     if p:
-        rc, out = run([p, "--query-gpu=memory.used,memory.total,power.draw,power.limit",
+        rc, out = run([p, "--query-gpu=memory.used,memory.total,power.draw,power.limit,fan.speed",
                        "--format=csv,noheader,nounits"], timeout=8)
+        _nf = 5
+        if rc != 0 or not (out or "").strip():
+            rc, out = run([p, "--query-gpu=memory.used,memory.total,power.draw,power.limit",
+                           "--format=csv,noheader,nounits"], timeout=8)
+            _nf = 4
         if rc == 0 and out.strip():
             parts = [x.strip() for x in out.strip().splitlines()[0].split(",")]
 
@@ -7947,11 +7954,44 @@ def gpu_nv_extra():
                 except (TypeError, ValueError):
                     return None
 
-            vals = [_num(x) for x in parts] + [None] * 4
+            vals = [_num(x) for x in parts] + [None] * 6
             out_v = {"mem_used_mb": vals[0], "mem_total_mb": vals[1],
-                     "power_w": vals[2], "power_limit_w": vals[3]}
+                     "power_w": vals[2], "power_limit_w": vals[3],
+                     "fan_pct": vals[4] if _nf >= 5 else None}
     _NV_EXTRA.update(t=now, v=out_v)
     return out_v
+
+
+# ---- CPU 电压（悬浮窗用；WMI CurrentVoltage，30 秒缓存）----
+_CPU_VOLT = {"t": 0.0, "v": None}
+_CPU_VOLT_TTL = 30.0
+
+
+def cpu_voltage():
+    """CPU 电压（V）。WMI `Win32_Processor.CurrentVoltage` 是 0.1V 步进值
+    （本机读到 11 → 1.10V；有的机器直接给 mV）；不支持/读 0 → 返回 None。
+
+    30 秒缓存：WMI 查询要起 PowerShell（~1.5s），电压变化慢，不值得每秒拉。
+    """
+    now = time.time()
+    if _CPU_VOLT["t"] > 0 and now - _CPU_VOLT["t"] < _CPU_VOLT_TTL:
+        return _CPU_VOLT["v"]
+    v = None
+    try:
+        rc, out = ps("Get-CimInstance Win32_Processor | "
+                     "Select-Object -First 1 -ExpandProperty CurrentVoltage", 20)
+        if rc == 0:
+            for _ln in (out or "").splitlines():
+                _s = _ln.strip()
+                if _s.isdigit():
+                    raw = int(_s)
+                    if raw > 0:
+                        v = raw / 10.0 if raw < 100 else raw / 1000.0
+                    break
+    except Exception:
+        v = None
+    _CPU_VOLT.update(t=now, v=v)
+    return v
 
 
 # ---- CPU 当前主频（任务管理器同款口径：标称基础频率 × % Processor Performance）----

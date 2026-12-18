@@ -86,11 +86,11 @@ class FloatPage(Page):
         v1.addLayout(r2)
 
         r3 = QHBoxLayout()
-        r3.addWidget(QLabel("透明度："))
+        r3.addWidget(QLabel("整体透明度："))
         self.sl_op = QSlider(Qt.Horizontal)
         self.sl_op.setRange(40, 100)
         self.sl_op.setFixedWidth(240)
-        self.sl_op.setToolTip("40% ~ 100%（桌面小窗上 Ctrl+滚轮也能调）")
+        self.sl_op.setToolTip("整窗不透明度 40% ~ 100%（桌面小窗上 Ctrl+滚轮也能调）")
         self.sl_op.valueChanged.connect(self._apply_opacity)
         r3.addWidget(self.sl_op)
         self.lb_op = QLabel("96%")
@@ -98,6 +98,24 @@ class FloatPage(Page):
         r3.addWidget(self.lb_op)
         r3.addStretch(1)
         v1.addLayout(r3)
+
+        r4 = QHBoxLayout()
+        r4.addWidget(QLabel("背景不透明度："))
+        self.sl_bg = QSlider(Qt.Horizontal)
+        self.sl_bg.setRange(0, 100)
+        self.sl_bg.setFixedWidth(240)
+        self.sl_bg.setToolTip("卡片背景的不透明度；0% = 纯透明，只剩带黑投影的白字\n"
+                              "（像桌面透明挂件，直接浮在壁纸上）")
+        self.sl_bg.valueChanged.connect(self._apply_bg)
+        r4.addWidget(self.sl_bg)
+        self.lb_bg = QLabel("100%")
+        self.lb_bg.setMinimumWidth(44)
+        r4.addWidget(self.lb_bg)
+        _hint_bg = QLabel("0% = 纯透明挂件（只剩文字）")
+        _hint_bg.setObjectName("Muted")
+        r4.addWidget(_hint_bg)
+        r4.addStretch(1)
+        v1.addLayout(r4)
         root.addWidget(f1)
 
         # ---- 显示的信息参数 ----
@@ -175,6 +193,16 @@ class FloatPage(Page):
             self.win.settings["float_opacity"] = round(pct / 100.0, 2)
             self._save()
 
+    def _apply_bg(self, v):
+        pct = int(v)
+        self.lb_bg.setText("%d%%" % pct)
+        f = self._fl()
+        if f is not None:
+            f.set_bg(pct)
+        else:
+            self.win.settings["float_bg"] = pct
+            self._save()
+
     def _apply_row(self, key, on):
         st = self.win.settings
         rows = st.get("float_rows")
@@ -211,12 +239,17 @@ class FloatPage(Page):
             op = 0.96
         op = max(0.4, min(1.0, op))
         mode = st.get("float_mode") or "v"
+        try:
+            bg = int(round(float(st.get("float_bg", 100))))
+        except Exception:
+            bg = 100
+        bg = max(0, min(100, bg))
         rows = st.get("float_rows")
         cur_rows = set(rows) & set(FloatMonitor._ALL_KEYS) if rows \
             else set(FloatMonitor._ALL_KEYS)
         if not cur_rows:
             cur_rows = {"cpu"}
-        widgets = ([self.cb_on, self.cb_top, self.cb_mode, self.sl_op]
+        widgets = ([self.cb_on, self.cb_top, self.cb_mode, self.sl_op, self.sl_bg]
                    + list(self.corner_btns.values())
                    + list(self.row_cbs.values()))
         for w in widgets:
@@ -234,6 +267,8 @@ class FloatPage(Page):
                 self.cb_mode.setCurrentIndex(_ix)
             self.sl_op.setValue(int(round(op * 100)))
             self.lb_op.setText("%d%%" % int(round(op * 100)))
+            self.sl_bg.setValue(bg)
+            self.lb_bg.setText("%d%%" % bg)
             for k, cb in self.row_cbs.items():
                 cb.setChecked(k in cur_rows)
         finally:

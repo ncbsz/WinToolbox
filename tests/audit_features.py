@@ -6042,8 +6042,9 @@ try:
     chk(callable(getattr(S, "gpu_nv_extra", None)),
         "server.gpu_nv_extra 存在（显存/功耗，5s 缓存）")
     for _rk in ('("cpu"', '("mhz"', '("mem"', '("gpu"', '("vram"',
-                '("disk"', '("net"'):
-        chk(_rk in _fwsrc, "7 行指标含 %s" % _rk.strip('("'))
+                '("disk"', '("net"', '("power"', '("volt"', '("fan"',
+                '("uptime"', '("diskfree"'):
+        chk(_rk in _fwsrc, "12 行指标含 %s" % _rk.strip('("'))
     # 主窗口集成
     chk("_toggle_float" in _app_src and "_act_float" in _app_src,
         "托盘菜单有「显示悬浮窗」入口")
@@ -6072,13 +6073,13 @@ try:
     _fw.show()
     pump(0.2)
     _fw.set_mode("h")
-    chk(_fw._mode == "h" and len(_fw.vals) == 7, "切横向后仍是 7 格")
+    chk(_fw._mode == "h" and len(_fw.vals) == 12, "切横向后仍是 12 格")
     _fw.set_mode("v")
-    chk(_fw._mode == "v" and len(_fw.vals) == 7, "切回纵向 7 行")
+    chk(_fw._mode == "v" and len(_fw.vals) == 12, "切回纵向 12 行")
     _fw.set_row_on("mhz", False)
-    chk(len(_fw.vals) == 6 and "mhz" not in _fw.vals, "关掉「主频」后剩 6 项")
+    chk(len(_fw.vals) == 11 and "mhz" not in _fw.vals, "关掉「主频」后剩 11 项")
     _fw.set_row_on("mhz", True)
-    chk(len(_fw.vals) == 7, "重新打开后恢复 7 项")
+    chk(len(_fw.vals) == 12, "重新打开后恢复 12 项")
     for _k in _FW.FloatMonitor._ALL_KEYS:
         _fw.set_row_on(_k, False)
     chk(len(_fw.vals) >= 1, "不允许全部关闭（剩 %d 项）" % len(_fw.vals))
@@ -7002,6 +7003,7 @@ try:
         def set_top(self, v): self.calls.append(("top", v))
         def set_mode(self, m): self.calls.append(("mode", m))
         def set_opacity(self, v): self.calls.append(("opacity", round(v, 2)))
+        def set_bg(self, v): self.calls.append(("bg", int(v)))
         def _rebuild(self): self.calls.append(("rebuild", 1))
         def apply_theme(self): pass
 
@@ -7023,20 +7025,22 @@ try:
     _FP101.settings_save = lambda d: None      # 别把测试用 settings 写进真实 settings.json
     _w102 = _W102()
     _fp = _FP101.FloatPage(_w102)
-    chk(all(hasattr(_fp, n) for n in ("cb_on", "cb_top", "sl_op", "corner_btns",
-                                      "row_cbs", "cb_mode")),
-        "「桌面悬浮窗」独立页：开关/四角+自由拖动/置顶/透明度/显示项/布局 都在")
-    chk(len(_fp.corner_btns) == 5 and len(_fp.row_cbs) == 7,
-        "四角 + 自由拖动共 5 个位置按钮；显示项 7 个复选框")
+    chk(all(hasattr(_fp, n) for n in ("cb_on", "cb_top", "sl_op", "sl_bg",
+                                      "corner_btns", "row_cbs", "cb_mode")),
+        "「桌面悬浮窗」独立页：开关/四角+自由拖动/置顶/透明度/背景/显示项/布局 都在")
+    chk(len(_fp.corner_btns) == 5 and len(_fp.row_cbs) == 12,
+        "四角 + 自由拖动共 5 个位置按钮；显示项 12 个复选框")
     _w102._float = _FakeFloat101()
     _fp.corner_btns["tr"].click()
     _fp.cb_top.setChecked(False)
     _fp.sl_op.setValue(70)
+    _fp.sl_bg.setValue(0)
     _fp.cb_mode.setCurrentIndex(_fp.cb_mode.findData("h"))
     _calls102 = _w102._float.calls
     chk(("corner", "tr") in _calls102 and ("top", False) in _calls102
-        and ("opacity", 0.7) in _calls102 and ("mode", "h") in _calls102,
-        "页面上改位置/置顶/透明度/布局 → 实时作用到悬浮窗实例")
+        and ("opacity", 0.7) in _calls102 and ("bg", 0) in _calls102
+        and ("mode", "h") in _calls102,
+        "页面上改位置/置顶/透明度/背景/布局 → 实时作用到悬浮窗实例")
     _w102.settings["float_rows"] = ["cpu"]
     _fp._sync_ui()
     _fp.row_cbs["cpu"].setChecked(False)
@@ -7054,6 +7058,13 @@ try:
         and "WindowStaysOnTopHint" in _fw_src101 and "float_corner" in _fw_src101
         and "float_top" in _fw_src101,
         "floatwin：支持贴四角（set_corner）/ 自由拖动 / 置顶开关（set_top）")
+    chk("def set_bg(" in _fw_src101 and "float_bg" in _fw_src101
+        and "_apply_shadow" in _fw_src101 and "_bg_alpha" in _fw_src101,
+        "floatwin：背景不透明度（0=纯透明挂件，白字+黑投影）")
+    chk("def cpu_voltage(" in _sv_src and "CurrentVoltage" in _sv_src,
+        "server.cpu_voltage（WMI CurrentVoltage，30s 缓存）")
+    chk("fan_pct" in _sv_src and "fan.speed" in _sv_src,
+        "gpu_nv_extra 增加风扇转速（fan.speed，老驱动回退 4 字段）")
     # PyInstaller 静态线索：NAV 每个页面模块都必须在 app.py 里有一条静态
     # import（overview 在文件头，其余在 _pi_static_imports），否则打包版该页
     # ImportError → _build 静默留空（页面永远空白）。

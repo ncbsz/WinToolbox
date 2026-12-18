@@ -1,18 +1,22 @@
 # -*- coding: utf-8 -*-
-"""桌面悬浮状态窗：CPU / 主频 / 内存 / GPU / 显存 / 磁盘 / 网络。
+"""桌面悬浮状态窗：CPU / 主频 / 内存 / GPU / 显存 / 磁盘 / 网络 / 功率 / 电压 / 风扇 / 运行时长 / 系统盘。
 
 设计约束（用户明确要求：不接受为此多占系统资源）：
 - **不新起采样线程**：数据全部来自 server 侧缓存函数
-  （cpu_percent / cpu_freq_mhz / mem_status / perf_stats / gpu_nv_extra / net_info），
+  （cpu_percent / cpu_freq_mhz / mem_status / perf_stats / gpu_nv_extra /
+  cpu_voltage / net_info / disks / uptime_seconds），
   与主界面同一条节奏；
 - **隐藏即停**：窗口不可见时 QTimer 停掉，不留常驻空转；
-- 分层节奏：主指标 1s；网络 2s；显存/功耗走 server 侧 5s 缓存；
+- 分层节奏：主指标 1s；网络 2s；显存/功耗走 server 侧 5s 缓存；电压 30s 缓存；
 - 逐项独立 try：某一项读不到只影响自己（显示「—」），不影响其它行；
 - 开关与位置存 `win.settings`（float_on / float_pos / float_mode /
-  float_rows / float_opacity）。
+  float_rows / float_opacity / float_bg（背景不透明度，0=纯透明挂件）/
+  float_top / float_corner）。
 
 口径参考 PerfOverlay（桌面性能检测）：读不到返回 None 而不是 0、单项失败不整体降级。
 """
+import os
+
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QApplication, QFrame, QGridLayout, QHBoxLayout,
                                QLabel, QMenu, QVBoxLayout, QWidget)
@@ -35,7 +39,12 @@ class FloatMonitor(QWidget):
              ("gpu", "GPU", "占用 / 温度"),
              ("vram", "显存", "已用 / 总量（NVIDIA）"),
              ("disk", "磁盘", "全盘读 / 写 MB/s"),
-             ("net", "网络", "下行 / 上行 Mbps"))
+             ("net", "网络", "下行 / 上行 Mbps"),
+             ("power", "功率", "显卡功耗 / 上限（NVIDIA power.draw；读不到显示 —）"),
+             ("volt", "电压", "CPU 电压（WMI CurrentVoltage；不支持显示 —）"),
+             ("fan", "风扇", "显卡风扇转速 %（NVIDIA fan.speed；笔记本常不可读）"),
+             ("uptime", "运行时长", "系统已运行时间"),
+             ("diskfree", "系统盘", "系统盘可用 / 总量"))
     _ALL_KEYS = tuple(k for k, _t, _p in _ROWS)
 
     def __init__(self, win):
@@ -195,20 +204,77 @@ class FloatMonitor(QWidget):
         self._save_settings()
 
     # ---------------------------------------------------------------- 外观
+    def _bg_alpha(self):
+        """背景不透明度（0~1）。0 = 纯透明（只剩描边白字，像桌面透明挂件）。"""
+        try:
+            pct = float((self.win.settings or {}).get("float_bg", 100))
+        except Exception:
+            pct = 100.0
+        return max(0.0, min(100.0, pct)) / 100.0
+
+    def set_bg(self, pct):
+        """背景不透明度（0~100）。0 = 完全透明（只留文字：白字 + 黑投影）。"""
+        try:
+            pct = max(0.0, min(100.0, float(pct)))
+        except Exception:
+            pct = 100.0
+        self.win.settings["float_bg"] = int(round(pct))
+        self._save_settings()
+        self.apply_theme()
+
+    @staticmethod
+    def _rgba(hexv, alpha):
+        h = str(hexv or "").lstrip("#")
+        if len(h) == 8:
+            h = h[2:]
+        if len(h) != 6:
+            return "rgba(0,0,0,%d)" % int(round(alpha * 255))
+        try:
+            r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+        except ValueError:
+            r, g, b = 0, 0, 0
+        return "rgba(%d,%d,%d,%d)" % (r, g, b, int(round(alpha * 255)))
+
+    def _apply_shadow(self, on):
+        """透明背景时给文字加黑投影（描边感），保证在白/花壁纸上也读得清。"""
+        from PySide6.QtGui import QColor
+        from PySide6.QtWidgets import QGraphicsDropShadowEffect
+        for lb in self._body.findChildren(QLabel):
+            if on:
+                if lb.graphicsEffect() is not None:
+                    continue
+                eff = QGraphicsDropShadowEffect(lb)
+                eff.setBlurRadius(5)
+                eff.setOffset(1, 1)
+                eff.setColor(QColor(0, 0, 0, 200))
+                lb.setGraphicsEffect(eff)
+            else:
+                if lb.graphicsEffect() is not None:
+                    lb.setGraphicsEffect(None)
+
     def apply_theme(self):
-        """主题切换时由主窗口调用（QSS 重画，不重建控件）。"""
+        """主题切换 / 背景透明度变化时调用（QSS 重画，不重建控件）。"""
         dark = bool(getattr(self.win, "dark", False))
-        bg = T.get_color("CARD", dark)
-        bd = T.get_color("BLUE_SOFT", dark)
-        tx = T.get_color("TEXT", dark)
-        t3 = T.get_color("TEXT3", dark)
+        a = self._bg_alpha()
+        if a <= 0.001:
+            body = "background:transparent;border:none;"
+        else:
+            body = ("background:%s;border:1px solid %s;border-radius:10px;"
+                    % (self._rgba(T.get_color("CARD", dark), a),
+                       self._rgba(T.get_color("BLUE_SOFT", dark), min(1.0, a + 0.15))))
+        # 背景半透明/全透明时文字改成白字 + 黑投影（主题深色字在花壁纸上读不清）
+        if a < 0.5:
+            tx, t3 = "#FFFFFF", "rgba(255,255,255,224)"
+        else:
+            tx, t3 = T.get_color("TEXT", dark), T.get_color("TEXT3", dark)
         self.setStyleSheet(
-            "QFrame#FloatBody{background:%s;border:1px solid %s;border-radius:10px;}"
+            "QFrame#FloatBody{%s}"
             "QLabel#FloatKey{color:%s;font-size:11px;background:transparent;border:none;}"
             "QLabel#FloatVal{color:%s;font-size:12px;font-weight:600;"
             "background:transparent;border:none;}"
             "QLabel#FloatSub{color:%s;font-size:10px;background:transparent;border:none;}"
-            % (bg, bd, t3, tx, t3))
+            % (body, t3, tx, t3))
+        self._apply_shadow(a < 0.5)
 
     # ---------------------------------------------------------------- 位置
     def _flags(self):
@@ -343,9 +409,35 @@ class FloatMonitor(QWidget):
                 pass
             try:
                 nv = S.gpu_nv_extra()
-                if nv:
-                    out["vram_used_mb"] = nv.get("mem_used_mb")
-                    out["vram_total_mb"] = nv.get("mem_total_mb")
+            except Exception:
+                nv = None
+            if nv is not None:
+                out["vram_used_mb"] = nv.get("mem_used_mb")
+                out["vram_total_mb"] = nv.get("mem_total_mb")
+                out["power_w"] = nv.get("power_w")
+                out["power_limit_w"] = nv.get("power_limit_w")
+                out["fan_pct"] = nv.get("fan_pct")
+            else:
+                # 无 N 卡 / 驱动不报：显式写 None，界面显示「—」而不是永远「…」
+                out["vram_used_mb"] = None
+                out["vram_total_mb"] = None
+                out["power_w"] = None
+                out["fan_pct"] = None
+            try:
+                out["cpu_volt"] = S.cpu_voltage()
+            except Exception:
+                out["cpu_volt"] = None
+            try:
+                out["uptime"] = S.uptime_seconds()
+            except Exception:
+                pass
+            try:
+                sysd = (os.environ.get("SystemDrive", "C:") + "\\").upper()
+                sd = next((x for x in (S.disks() or [])
+                           if str(x.get("drive", "")).upper() == sysd), None)
+                if sd:
+                    out["disk_free"] = sd.get("free")
+                    out["disk_total"] = sd.get("total")
             except Exception:
                 pass
             if slow:
@@ -428,9 +520,11 @@ class FloatMonitor(QWidget):
             gt = g("gpu_temp")
             return "%.0f%%" % u, ("—" if gt is None else "%.0f°" % gt)
         if key == "vram":
+            if "vram_used_mb" not in d:
+                return None, None
             vu, vt = g("vram_used_mb"), g("vram_total_mb")
             if vu is None or vt is None:
-                return None, None
+                return "—", ""
             return "%.1f/%.1fG" % (vu / 1024.0, vt / 1024.0), ""
         if key == "disk":
             dr, dw = g("disk_r"), g("disk_w")
@@ -445,6 +539,42 @@ class FloatMonitor(QWidget):
             if rx is None and tx is None:
                 return None, None
             return "↓%.1f ↑%.1f" % (rx or 0.0, tx or 0.0), ""
+        if key == "power":
+            if "power_w" not in d:
+                return None, None
+            w = g("power_w")
+            if w is None:
+                return "—", ""
+            lim = g("power_limit_w")
+            if lim:
+                sub = "限%.0fW" % lim
+            else:
+                fan = g("fan_pct")
+                sub = ("%.0f%%" % fan) if fan is not None else ""
+            return "%.1f W" % w, sub
+        if key == "volt":
+            if "cpu_volt" not in d:
+                return None, None
+            v = g("cpu_volt")
+            return ("—", "") if v is None else ("%.2f V" % v, "")
+        if key == "fan":
+            if "fan_pct" not in d:
+                return None, None
+            f = g("fan_pct")
+            return ("—", "") if f is None else ("%.0f%%" % f, "")
+        if key == "uptime":
+            sec = g("uptime")
+            if sec is None:
+                return None, None
+            sec = int(sec or 0)
+            d, h = sec // 86400, (sec % 86400) // 3600
+            m = (sec % 3600) // 60
+            return ("%d天%d时" % (d, h)) if d else ("%d时%d分" % (h, m)), ""
+        if key == "diskfree":
+            fr, tt = g("disk_free"), g("disk_total")
+            if fr is None or tt is None:
+                return None, None
+            return "%.0fG 可用" % (fr / _GB), "/%.0fG" % (tt / _GB)
         return None, None
 
     def _render(self, d, raw=False):
@@ -560,10 +690,18 @@ class FloatMonitor(QWidget):
             a.setChecked(key in self._on)
             a.triggered.connect(lambda chk, kk=key: self.set_row_on(kk, bool(chk)))
 
-        sub_op = m.addMenu("透明度")
+        sub_op = m.addMenu("整体透明度")
         for pct in (100, 90, 80, 70, 55):
             sub_op.addAction("%d%%" % pct,
                              lambda _c=False, p=pct: self.set_opacity(p / 100.0))
+
+        sub_bg = m.addMenu("背景（透明挂件）")
+        for pct in (100, 85, 60, 30, 0):
+            _lab = "纯透明（只剩文字）" if pct == 0 else "%d%%" % pct
+            a_bg = sub_bg.addAction(_lab)
+            a_bg.setCheckable(True)
+            a_bg.setChecked(abs(self._bg_alpha() * 100 - pct) < 1)
+            a_bg.triggered.connect(lambda _c=False, p=pct: self.set_bg(p))
 
         sub_pos = m.addMenu("位置")
         for ck, cl in (("tl", "左上角"), ("tr", "右上角"),
