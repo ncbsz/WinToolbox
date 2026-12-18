@@ -277,6 +277,15 @@ class FloatMonitor(QWidget):
         self._save_settings()
         self.apply_theme()
 
+    def set_text_color(self, color):
+        """文字颜色（"#RRGGBB"）；空串 = 恢复默认（透明背景自动白字，实底跟随主题）。"""
+        color = str(color or "").strip()
+        if color and not (len(color) == 7 and color.startswith("#")):
+            color = ""
+        self.win.settings["float_text_color"] = color
+        self._save_settings()
+        self.apply_theme()
+
     @staticmethod
     def _rgba(hexv, alpha):
         h = str(hexv or "").lstrip("#")
@@ -317,8 +326,12 @@ class FloatMonitor(QWidget):
             body = ("background:%s;border:1px solid %s;border-radius:10px;"
                     % (self._rgba(T.get_color("CARD", dark), a),
                        self._rgba(T.get_color("BLUE_SOFT", dark), min(1.0, a + 0.15))))
-        # 背景半透明/全透明时文字改成白字 + 黑投影（主题深色字在花壁纸上读不清）
-        if a < 0.5:
+        # 文字颜色：用户选了自定义色优先；否则背景半透明/全透明时自动白字 +
+        # 黑投影（主题深色字在花壁纸上读不清），实底走主题文字色。
+        _tc = str((self.win.settings or {}).get("float_text_color") or "").strip()
+        if len(_tc) == 7 and _tc.startswith("#"):
+            tx, t3 = _tc, _tc
+        elif a < 0.5:
             tx, t3 = "#FFFFFF", "rgba(255,255,255,224)"
         else:
             tx, t3 = T.get_color("TEXT", dark), T.get_color("TEXT3", dark)
@@ -546,14 +559,13 @@ class FloatMonitor(QWidget):
         self._busy_fast = self._busy_slow = False
 
     @staticmethod
-    def _mbs(v):
+    def _rate(v):
+        """磁盘吞吐带单位：<1024 → MB/s，否则 GB/s。None → —。"""
         if v is None:
             return "—"
         if v >= 1024.0:
-            return "%.1fG" % (v / 1024.0)
-        if v >= 100.0:
-            return "%.0f" % v
-        return "%.1f" % v
+            return "%.1fGB/s" % (v / 1024.0)
+        return "%.1fMB/s" % v
 
     def _fmt_param(self, key, d):
         """单个参数的显示文本。None = 这拍数据还没到（保持上次显示/「…」）；
@@ -609,7 +621,7 @@ class FloatMonitor(QWidget):
             dr, dw = g("disk_r"), g("disk_w")
             if dr is None and dw is None:
                 return "—"
-            return "R%s W%s" % (self._mbs(dr), self._mbs(dw))
+            return "读%s 写%s" % (self._rate(dr), self._rate(dw))
         if key == "net":
             net = g("net")
             if net is None:
@@ -617,7 +629,7 @@ class FloatMonitor(QWidget):
             rx, tx = net.get("rx_mbps"), net.get("tx_mbps")
             if rx is None and tx is None:
                 return "—"
-            return "↓%.1f ↑%.1f" % (rx or 0.0, tx or 0.0)
+            return "↓%.1fMbps ↑%.1fMbps" % (rx or 0.0, tx or 0.0)
         if key == "uptime":
             sec = g("uptime")
             if sec is None:

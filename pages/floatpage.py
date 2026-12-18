@@ -6,17 +6,22 @@
 float_mode / float_rows）；小窗没打开时只写 settings，下次打开生效。
 """
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QVBoxLayout, QHBoxLayout, QLabel, QCheckBox,
                                QComboBox, QSlider, QGridLayout, QButtonGroup,
-                               QPushButton)
+                               QPushButton, QColorDialog)
 
 from ui_base import Page, settings_save
-from ui_kit import card, notice, pill
+from ui_kit import btn, card, notice, pill
 from ui_widgets import restyle
 from floatwin import FloatMonitor
 
 _CORNERS = (("tl", "左上"), ("tr", "右上"), ("bl", "左下"), ("br", "右下"))
 _MODES = (("v", "纵向（每行一项）"), ("h", "横向（两列网格）"))
+# 文字颜色预设（hex 大写 → 名称）；「默认」= 透明背景自动白字 / 实底跟随主题
+_TEXT_COLORS = (("#FFFFFF", "白"), ("#111111", "黑"), ("#4ADE80", "绿"),
+                ("#FACC15", "黄"), ("#FB923C", "橙"), ("#F87171", "红"),
+                ("#60A5FA", "蓝"), ("#C084FC", "紫"))
 
 
 class FloatPage(Page):
@@ -116,6 +121,34 @@ class FloatPage(Page):
         r4.addWidget(_hint_bg)
         r4.addStretch(1)
         v1.addLayout(r4)
+
+        r5 = QHBoxLayout()
+        r5.setSpacing(8)
+        r5.addWidget(QLabel("文字颜色："))
+        self.color_btns = {}
+        for _hexv, _nm in _TEXT_COLORS:
+            b = QPushButton()
+            b.setCheckable(True)
+            b.setFixedSize(22, 22)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setToolTip(_nm)
+            b.setStyleSheet(
+                "QPushButton{background:%s;border:1px solid #9CA3AF;border-radius:4px;}"
+                "QPushButton:checked{border:2px solid #2563EB;}" % _hexv)
+            b.clicked.connect(lambda _c=False, hx=_hexv: self._apply_color(hx))
+            r5.addWidget(b)
+            self.color_btns[_hexv] = b
+        self.btn_color_default = QPushButton("默认")
+        self.btn_color_default.setCheckable(True)
+        self.btn_color_default.setCursor(Qt.PointingHandCursor)
+        self.btn_color_default.setToolTip("跟随主题（透明背景时自动白字）")
+        self.btn_color_default.clicked.connect(lambda _c=False: self._apply_color(""))
+        r5.addWidget(self.btn_color_default)
+        self.btn_color_custom = btn("自定义…", on_click=self._pick_color)
+        self.btn_color_custom.setToolTip("打开调色板自选文字颜色")
+        r5.addWidget(self.btn_color_custom)
+        r5.addStretch(1)
+        v1.addLayout(r5)
         root.addWidget(f1)
 
         # ---- 显示的信息参数（按单项分组：CPU / 显卡 / 内存 / 磁盘 / 网络 / 系统）----
@@ -208,6 +241,25 @@ class FloatPage(Page):
             self.win.settings["float_bg"] = pct
             self._save()
 
+    def _apply_color(self, color):
+        """文字颜色（#RRGGBB 大写；空串 = 默认跟随主题/透明自动白字）。"""
+        color = str(color or "").strip().upper()
+        if color and not (len(color) == 7 and color.startswith("#")):
+            color = ""
+        f = self._fl()
+        if f is not None:
+            f.set_text_color(color)
+        else:
+            self.win.settings["float_text_color"] = color
+            self._save()
+        self._sync_ui()
+
+    def _pick_color(self):
+        cur = str((self.win.settings or {}).get("float_text_color") or "") or "#FFFFFF"
+        c = QColorDialog.getColor(QColor(cur), self, "选择悬浮窗文字颜色")
+        if c.isValid():
+            self._apply_color(c.name().upper())
+
     def _apply_row(self, key, on):
         st = self.win.settings
         cur = FloatMonitor.normalize_rows(st)
@@ -247,8 +299,10 @@ class FloatPage(Page):
             bg = 100
         bg = max(0, min(100, bg))
         cur_rows = FloatMonitor.normalize_rows(st)
+        tc = str(st.get("float_text_color") or "").strip().upper()
         widgets = ([self.cb_on, self.cb_top, self.cb_mode, self.sl_op, self.sl_bg]
                    + list(self.corner_btns.values())
+                   + list(self.color_btns.values()) + [self.btn_color_default]
                    + list(self.row_cbs.values()))
         for w in widgets:
             w.blockSignals(True)
@@ -267,6 +321,16 @@ class FloatPage(Page):
             self.lb_op.setText("%d%%" % int(round(op * 100)))
             self.sl_bg.setValue(bg)
             self.lb_bg.setText("%d%%" % bg)
+            for _hb, _cb in self.color_btns.items():
+                _cb.setChecked(_hb == tc)
+            self.btn_color_default.setChecked(not tc)
+            if tc and tc not in self.color_btns:
+                self.btn_color_custom.setText("自定义 %s…" % tc)
+                self.btn_color_custom.setToolTip(
+                    "当前自定义文字颜色 %s，点击重选" % tc)
+            else:
+                self.btn_color_custom.setText("自定义…")
+                self.btn_color_custom.setToolTip("打开调色板自选文字颜色")
             for k, cb in self.row_cbs.items():
                 cb.setChecked(k in cur_rows)
         finally:

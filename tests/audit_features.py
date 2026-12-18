@@ -7012,6 +7012,7 @@ try:
         def set_mode(self, m): self.calls.append(("mode", m))
         def set_opacity(self, v): self.calls.append(("opacity", round(v, 2)))
         def set_bg(self, v): self.calls.append(("bg", int(v)))
+        def set_text_color(self, c): self.calls.append(("color", c))
         def _rebuild(self): self.calls.append(("rebuild", 1))
         def apply_theme(self): pass
 
@@ -7036,19 +7037,25 @@ try:
     chk(all(hasattr(_fp, n) for n in ("cb_on", "cb_top", "sl_op", "sl_bg",
                                       "corner_btns", "row_cbs", "cb_mode")),
         "「桌面悬浮窗」独立页：开关/四角+自由拖动/置顶/透明度/背景/显示项/布局 都在")
-    chk(len(_fp.corner_btns) == 5 and len(_fp.row_cbs) == 16,
-        "四角 + 自由拖动共 5 个位置按钮；显示项 16 个参数复选框（按单项分组）")
+    chk(len(_fp.corner_btns) == 5 and len(_fp.row_cbs) == 16
+        and len(_fp.color_btns) == 8 and hasattr(_fp, "btn_color_custom"),
+        "四角 + 自由拖动共 5 个位置按钮；显示项 16 个参数复选框（按单项分组）；文字颜色 8 个预设 + 自定义")
     _w102._float = _FakeFloat101()
     _fp.corner_btns["tr"].click()
     _fp.cb_top.setChecked(False)
     _fp.sl_op.setValue(70)
     _fp.sl_bg.setValue(0)
+    _fp.color_btns["#4ADE80"].click()
     _fp.cb_mode.setCurrentIndex(_fp.cb_mode.findData("h"))
     _calls102 = _w102._float.calls
     chk(("corner", "tr") in _calls102 and ("top", False) in _calls102
         and ("opacity", 0.7) in _calls102 and ("bg", 0) in _calls102
+        and ("color", "#4ADE80") in _calls102
         and ("mode", "h") in _calls102,
-        "页面上改位置/置顶/透明度/背景/布局 → 实时作用到悬浮窗实例")
+        "页面上改位置/置顶/透明度/背景/文字颜色/布局 → 实时作用到悬浮窗实例")
+    _fp.btn_color_default.click()
+    chk(("color", "") in _w102._float.calls,
+        "「默认」文字颜色 → set_text_color(\"\")（恢复主题/透明自动白字）")
     _w102.settings["float_rows_v"] = 2
     _w102.settings["float_rows"] = ["cpu"]
     _fp._sync_ui()
@@ -7070,6 +7077,10 @@ try:
     chk("def set_bg(" in _fw_src101 and "float_bg" in _fw_src101
         and "_apply_shadow" in _fw_src101 and "_bg_alpha" in _fw_src101,
         "floatwin：背景不透明度（0=纯透明挂件，白字+黑投影）")
+    chk("def set_text_color(" in _fw_src101 and "float_text_color" in _fw_src101,
+        "floatwin：文字颜色可改（float_text_color，空=默认跟随主题/透明自动白字）")
+    chk("MB/s" in _fw_src101 and "Mbps" in _fw_src101 and "def _rate(" in _fw_src101,
+        "磁盘带单位（读/写 MB/s·GB/s）、网络带单位（Mbps）")
     chk("def cpu_voltage(" in _sv_src and "CurrentVoltage" in _sv_src,
         "server.cpu_voltage（WMI CurrentVoltage，30s 缓存）")
     chk("fan_pct" in _sv_src and "fan.speed" in _sv_src,
