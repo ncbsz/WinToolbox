@@ -7068,6 +7068,21 @@ try:
     _fp.row_cbs["mem"].setChecked(True)
     chk("mem" in (_w102.settings.get("float_rows") or []),
         "勾选显示项 → 写回 float_rows 并重建悬浮窗")
+    # 回归（2026-12-19 用户报）：GPU 编码/解码勾不掉也点不上 —— _apply_row 写死
+    # float_rows_v=2，下次 normalize 按 ver<3 又把 12 个新参数全加回来。
+    _w102.settings["float_rows_v"] = 3
+    _w102.settings["float_rows"] = list(_FP101.FloatMonitor._ALL_KEYS)
+    _fp._sync_ui()
+    _fp.row_cbs["gpu_enc"].setChecked(False)
+    _fp.row_cbs["gpu_dec"].setChecked(False)
+    chk("gpu_enc" not in _w102.settings["float_rows"]
+        and "gpu_dec" not in _w102.settings["float_rows"]
+        and not _fp.row_cbs["gpu_enc"].isChecked()
+        and _w102.settings.get("float_rows_v") == 3,
+        "取消「编码/解码」真的生效（写当前版本号，不被 v3 迁移弹回）")
+    _fp.row_cbs["gpu_enc"].setChecked(True)
+    chk("gpu_enc" in _w102.settings["float_rows"]
+        and _fp.row_cbs["gpu_enc"].isChecked(), "重新勾选编码生效")
     _fp.deleteLater()
     # 悬浮窗本体：置顶开关与四角贴边
     import floatwin as _FW101
@@ -7128,6 +7143,12 @@ try:
         "旧 float_rows 自动迁移（v1 合并行补温度 + v3 补勾新参数）")
     chk("def _got_dt(" in _fw_src101 and '"disk_temp" in self._on' in _fw_src101,
         "磁盘温度（SMART 慢查询）走独立任务，不拖慢其它慢指标")
+    _fp_src101 = io.open(os.path.join(_root, "pages", "floatpage.py"),
+                         encoding="utf-8").read()
+    chk('"float_rows_v"] = 2' not in _fw_src101
+        and '"float_rows_v"] = 2' not in _fp_src101
+        and "_ROWS_V" in _fw_src101 and "FloatMonitor._ROWS_V" in _fp_src101,
+        "写 float_rows_v 一律用 _ROWS_V（写死旧版本号会让新参数被迁移弹回）")
     # PyInstaller 静态线索：NAV 每个页面模块都必须在 app.py 里有一条静态
     # import（overview 在文件头，其余在 _pi_static_imports），否则打包版该页
     # ImportError → _build 静默留空（页面永远空白）。

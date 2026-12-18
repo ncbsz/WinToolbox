@@ -101,6 +101,10 @@ class FloatMonitor(QWidget):
     _NEW_V3 = ("gpu_mem_mhz", "gpu_limit", "gpu_enc", "gpu_dec",
                "mem_avail", "commit", "cache", "disk_util", "disk_temp",
                "latency", "battery", "procs")
+    # float_rows 的「迁移版本」。⚠️ 所有写 float_rows 的地方都必须写这个当前值：
+    # 曾经页面/右键写成 2 → 下次 normalize 又按 ver<3 把 12 个新参数全加回来，
+    # 表现为「编码/解码勾不掉也点不上」（新参数被弹回全选）。
+    _ROWS_V = 3
 
     @classmethod
     def normalize_rows(cls, st):
@@ -120,14 +124,15 @@ class FloatMonitor(QWidget):
         if not rows:
             return set(keys)
         on = set(rows) & set(keys)
-        if ver < 2:
-            if "cpu" in on:
-                on.add("cpu_temp")
-            if "gpu" in on:
-                on.add("gpu_temp")
-        if ver < 3:
-            on |= set(cls._NEW_V3)
-            st["float_rows_v"] = 3
+        if ver < cls._ROWS_V:
+            if ver < 2:
+                if "cpu" in on:
+                    on.add("cpu_temp")
+                if "gpu" in on:
+                    on.add("gpu_temp")
+            if ver < 3:
+                on |= set(cls._NEW_V3)
+            st["float_rows_v"] = cls._ROWS_V
             st["float_rows"] = [k for k in keys if k in on]
         return on or {"cpu"}
 
@@ -277,7 +282,7 @@ class FloatMonitor(QWidget):
                 return                                    # 至少留一项
             self._on.discard(key)
         self.win.settings["float_rows"] = [k for k in self._ALL_KEYS if k in self._on]
-        self.win.settings["float_rows_v"] = 2
+        self.win.settings["float_rows_v"] = self._ROWS_V
         self._save_settings()
         self._rebuild()
         self.apply_theme()

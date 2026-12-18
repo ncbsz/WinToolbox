@@ -271,7 +271,7 @@ class FloatPage(Page):
                 return
             cur.discard(key)
         st["float_rows"] = [k for k in FloatMonitor._ALL_KEYS if k in cur]
-        st["float_rows_v"] = 2
+        st["float_rows_v"] = FloatMonitor._ROWS_V
         f = self._fl()
         if f is not None:
             f._on = set(cur)
