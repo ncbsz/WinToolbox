@@ -41,6 +41,7 @@ class FloatMonitor(QWidget):
             ("cpu_temp", "温度", "CPU 温度"),
             ("mhz", "频率", "当前主频（标称频率 × 性能百分比）"),
             ("volt", "电压", "CPU 电压（WMI CurrentVoltage；不支持显示 —）"),
+            ("cpu_cores", "每核", "各逻辑核占用 %（按核心顺序，斜杠分隔）"),
         )),
         ("gpu", "显卡", (
             ("gpu", "占用", "GPU 占用率"),
@@ -49,10 +50,14 @@ class FloatMonitor(QWidget):
             ("gpu_mem_mhz", "显存频率", "显存时钟频率（NVIDIA clocks.current.memory）"),
             ("vram", "显存", "显存已用 / 总量（NVIDIA）"),
             ("power", "功率", "显卡功耗（NVIDIA power.draw；不支持显示 —）"),
-            ("gpu_limit", "功率上限", "显卡功耗上限（NVIDIA power.limit；不支持显示 —）"),
+            ("gpu_limit", "功率上限", "显卡功耗上限（power.limit，读不到用 power.default_limit）"),
             ("fan", "风扇", "显卡风扇转速 %（NVIDIA fan.speed；笔记本常不可读）"),
             ("gpu_enc", "编码", "GPU 编码器占用 %（NVIDIA utilization.encoder）"),
             ("gpu_dec", "解码", "GPU 解码器占用 %（NVIDIA utilization.decoder）"),
+            ("gpu_mem_util", "显存带宽", "显存控制器占用 %（NVIDIA utilization.memory）"),
+            ("gpu_pstate", "状态", "显卡性能状态（P0 满载性能 ~ P8 省电）"),
+            ("gpu_max_mhz", "最大频率", "显卡最高核心频率（clocks.max.graphics）"),
+            ("gpu_pcie", "PCIe", "PCIe 链路代数 × 通道数（pcie.link.*.current）"),
         )),
         ("mem", "内存", (
             ("mem", "占用", "内存占用 / 已用·总量"),
@@ -60,21 +65,28 @@ class FloatMonitor(QWidget):
             ("mem_avail", "可用", "可用物理内存（GetPerformanceInfo）"),
             ("commit", "提交", "已提交 / 提交上限（含页面文件）"),
             ("cache", "缓存", "系统文件缓存（SystemCache）"),
+            ("pool_paged", "分页池", "内核分页池大小（PSAPI KernelPaged）"),
+            ("pool_nonpaged", "非分页池", "内核非分页池大小（PSAPI KernelNonpaged）"),
         )),
         ("disk", "磁盘", (
             ("disk", "读写", "全盘读 / 写 MB/s（或 GB/s）"),
             ("disk_util", "活动", "磁盘忙碌率 %（PDH % Disk Time）"),
             ("disk_temp", "温度", "磁盘温度（SMART，需管理员；读不到显示 —）"),
+            ("disk_wear", "寿命", "磁盘剩余寿命 %（SMART，需管理员；最差一块盘）"),
         )),
         ("net", "网络", (
             ("net", "上下行", "下行 / 上行 Mbps"),
             ("latency", "延迟", "最近一次网络质量采样的平均延迟 ms"),
+            ("loss", "丢包", "最近一次网络质量采样的丢包 %"),
+            ("jitter", "抖动", "最近一次网络质量采样的抖动 ms"),
         )),
         ("sys", "系统", (
             ("uptime", "运行时长", "系统已运行时间"),
             ("diskfree", "系统盘", "系统盘可用 / 总量"),
             ("battery", "电池", "电池电量 / 接电状态（GetSystemPowerStatus；台式机显示 —）"),
             ("procs", "进程", "进程数 / 线程数（GetPerformanceInfo）"),
+            ("handles", "句柄", "内核对象句柄数（GetPerformanceInfo）"),
+            ("cpu_queue", "队列", "处理器队列长度（等待调度的线程数，PDH）"),
         )),
     )
     _PARAMS = tuple((pk, pn, tp, gk) for gk, _gl, _ps in _GROUPS
@@ -84,18 +96,23 @@ class FloatMonitor(QWidget):
     # 参数 key → 需要的数据键（都没收到 = 这拍未取到 → 保持上次值/「…」）
     _PARAM_DATA = {
         "cpu": ("cpu",), "cpu_temp": ("cpu_temp",), "mhz": ("mhz",),
-        "volt": ("cpu_volt",),
+        "volt": ("cpu_volt",), "cpu_cores": ("cpu_cores",),
         "gpu": ("gpu",), "gpu_temp": ("gpu_temp",), "gpu_mhz": ("gpu_mhz",),
         "gpu_mem_mhz": ("gpu_mem_mhz",), "vram": ("vram_used_mb", "vram_total_mb"),
-        "power": ("power_w",), "gpu_limit": ("power_limit_w",),
+        "power": ("power_w",), "gpu_limit": ("power_limit_w", "power_default_w"),
         "fan": ("fan_pct",), "gpu_enc": ("enc_pct",), "gpu_dec": ("dec_pct",),
+        "gpu_mem_util": ("mem_util_pct",), "gpu_pstate": ("pstate",),
+        "gpu_max_mhz": ("max_mhz",), "gpu_pcie": ("pcie_gen", "pcie_width"),
         "mem": ("mem",), "mem_mhz": ("mem_freq",),
         "mem_avail": ("perf",), "commit": ("perf",), "cache": ("perf",),
+        "pool_paged": ("perf",), "pool_nonpaged": ("perf",),
         "disk": ("disk_r", "disk_w"), "disk_util": ("disk_util",),
-        "disk_temp": ("disk_temp",),
-        "net": ("net",), "latency": ("latency",),
+        "disk_temp": ("disk_temp",), "disk_wear": ("disk_wear",),
+        "net": ("net",), "latency": ("latency",), "loss": ("loss",),
+        "jitter": ("jitter",),
         "uptime": ("uptime",), "diskfree": ("disk_free", "disk_total"),
-        "battery": ("batt",), "procs": ("perf",),
+        "battery": ("batt",), "procs": ("perf",), "handles": ("perf",),
+        "cpu_queue": ("cpu_queue",),
     }
     # v3 新增的参数：老设置（float_rows 已保存过）迁移时自动补勾，让用户看得到新指标
     _NEW_V3 = ("gpu_mem_mhz", "gpu_limit", "gpu_enc", "gpu_dec",
@@ -104,7 +121,10 @@ class FloatMonitor(QWidget):
     # float_rows 的「迁移版本」。⚠️ 所有写 float_rows 的地方都必须写这个当前值：
     # 曾经页面/右键写成 2 → 下次 normalize 又按 ver<3 把 12 个新参数全加回来，
     # 表现为「编码/解码勾不掉也点不上」（新参数被弹回全选）。
-    _ROWS_V = 3
+    _NEW_V4 = ("cpu_cores", "gpu_mem_util", "gpu_pstate", "gpu_max_mhz",
+               "gpu_pcie", "pool_paged", "pool_nonpaged", "disk_wear",
+               "loss", "jitter", "handles", "cpu_queue")
+    _ROWS_V = 4
 
     @classmethod
     def normalize_rows(cls, st):
@@ -132,6 +152,8 @@ class FloatMonitor(QWidget):
                     on.add("gpu_temp")
             if ver < 3:
                 on |= set(cls._NEW_V3)
+            if ver < 4:
+                on |= set(cls._NEW_V4)
             st["float_rows_v"] = cls._ROWS_V
             st["float_rows"] = [k for k in keys if k in on]
         return on or {"cpu"}
@@ -503,11 +525,15 @@ class FloatMonitor(QWidget):
                    "disk_util": None,
                    "vram_used_mb": None, "vram_total_mb": None,
                    "power_w": None, "power_limit_w": None,
+                   "power_default_w": None,
                    "fan_pct": None, "gpu_mhz": None,
                    "gpu_mem_mhz": None, "enc_pct": None, "dec_pct": None,
+                   "mem_util_pct": None, "pstate": None, "max_mhz": None,
+                   "pcie_gen": None, "pcie_width": None,
                    "cpu_volt": None, "mem_freq": None, "uptime": None,
                    "disk_free": None, "disk_total": None,
-                   "perf": None, "latency": None, "batt": None}
+                   "perf": None, "latency": None, "loss": None,
+                   "jitter": None, "cpu_queue": None, "batt": None}
             try:
                 p = S.perf_stats() or {}
                 out["cpu_temp"] = p.get("cpu_temp")
@@ -530,11 +556,17 @@ class FloatMonitor(QWidget):
                 out["vram_total_mb"] = nv.get("mem_total_mb")
                 out["power_w"] = nv.get("power_w")
                 out["power_limit_w"] = nv.get("power_limit_w")
+                out["power_default_w"] = nv.get("power_default_w")
                 out["fan_pct"] = nv.get("fan_pct")
                 out["gpu_mhz"] = nv.get("gpu_mhz")
                 out["gpu_mem_mhz"] = nv.get("mem_mhz")
                 out["enc_pct"] = nv.get("enc_pct")
                 out["dec_pct"] = nv.get("dec_pct")
+                out["mem_util_pct"] = nv.get("mem_util_pct")
+                out["pstate"] = nv.get("pstate")
+                out["max_mhz"] = nv.get("max_mhz")
+                out["pcie_gen"] = nv.get("pcie_gen")
+                out["pcie_width"] = nv.get("pcie_width")
             try:
                 out["cpu_volt"] = S.cpu_voltage()
             except Exception:
@@ -545,6 +577,10 @@ class FloatMonitor(QWidget):
                 pass
             try:
                 out["perf"] = S.sys_perfinfo()
+            except Exception:
+                pass
+            try:
+                out["cpu_queue"] = S.sys_queue_len()
             except Exception:
                 pass
             try:
@@ -569,8 +605,12 @@ class FloatMonitor(QWidget):
                 _tail = _nq.get("tail") or []
                 if _tail:
                     out["latency"] = _tail[-1].get("avg")
+                    out["loss"] = _tail[-1].get("loss")
+                    out["jitter"] = _tail[-1].get("jitter")
                 else:
                     out["latency"] = _nq.get("avg_ms")
+                    out["loss"] = _nq.get("avg_loss")
+                    out["jitter"] = _nq.get("avg_jitter")
             except Exception:
                 pass
             if slow:
@@ -591,9 +631,10 @@ class FloatMonitor(QWidget):
             self._busy_slow = True
             Tasks.run(self, work_slow, self._part_got_slow,
                       on_fail=lambda _m: setattr(self, "_busy_slow", False))
-        # 磁盘温度（SMART，3 路 PowerShell 约 5s / 内部 180s 缓存）单独任务：
+        # 磁盘温度/寿命（SMART，3 路 PowerShell 约 5s / 内部 180s 缓存）单独任务：
         # 不塞进 work_slow，免得拖慢 GPU/网络/内存等其它慢指标上屏
-        if "disk_temp" in self._on and not getattr(self, "_dt_busy", False) \
+        if ("disk_temp" in self._on or "disk_wear" in self._on) \
+                and not getattr(self, "_dt_busy", False) \
                 and time.time() - getattr(self, "_dt_t", 0.0) > 60:
             self._dt_busy = True
             self._dt_t = time.time()
@@ -603,17 +644,42 @@ class FloatMonitor(QWidget):
                     _sm = S.disk_smart() or []
                     _ts = [x.get("temp") for x in _sm
                            if isinstance(x.get("temp"), (int, float))]
-                    return max(_ts) if _ts else None
+                    _ws = [x.get("wear") for x in _sm
+                           if isinstance(x.get("wear"), (int, float))]
+                    return {"temp": max(_ts) if _ts else None,
+                            "wear": int(round(100 - max(_ws))) if _ws else None}
                 except Exception:
-                    return None
+                    return {"temp": None, "wear": None}
 
             Tasks.run(self, _work_dt, self._got_dt,
                       on_fail=lambda _m: setattr(self, "_dt_busy", False))
+        # 每核占用（PDH 首次建连接可能 ~0.5~5s）也独立任务，不拖慢其它指标
+        if "cpu_cores" in self._on and not getattr(self, "_cores_busy", False):
+            self._cores_busy = True
+
+            def _work_cores():
+                try:
+                    return S.cpu_cores_percent()
+                except Exception:
+                    return None
+
+            Tasks.run(self, _work_cores, self._got_cores,
+                      on_fail=lambda _m: setattr(self, "_cores_busy", False))
 
     def _got_dt(self, v):
         self._dt_busy = False
         try:
-            self._last["disk_temp"] = v
+            if isinstance(v, dict):
+                self._last["disk_temp"] = v.get("temp")
+                self._last["disk_wear"] = v.get("wear")
+                self._render(self._last)
+        except RuntimeError:
+            pass
+
+    def _got_cores(self, arr):
+        self._cores_busy = False
+        try:
+            self._last["cpu_cores"] = arr
             self._render(self._last)
         except RuntimeError:
             pass
@@ -642,6 +708,15 @@ class FloatMonitor(QWidget):
         self._last = d or {}
         self._render(self._last)
         self._busy_fast = self._busy_slow = False
+
+    @staticmethod
+    def _cap(b):
+        """字节容量：<1G → MB，否则 GB。None → —。"""
+        if b is None:
+            return "—"
+        if b >= _GB:
+            return "%.1fG" % (b / _GB)
+        return "%.0fM" % (b / 1048576.0)
 
     @staticmethod
     def _rate(v):
@@ -720,6 +795,8 @@ class FloatMonitor(QWidget):
             return "—" if m is None else "%.0fMHz" % m
         if key == "gpu_limit":
             w = g("power_limit_w")
+            if w is None:
+                w = g("power_default_w")
             return "—" if w is None else "%.0fW" % w
         if key == "gpu_enc":
             v = g("enc_pct")
@@ -769,6 +846,53 @@ class FloatMonitor(QWidget):
             if not isinstance(p, dict):
                 return "—"
             return "%d进程 %d线程" % (p.get("procs") or 0, p.get("threads") or 0)
+        if key == "cpu_cores":
+            arr = g("cpu_cores")
+            if not isinstance(arr, (list, tuple)) or not arr:
+                return "—"
+            return "/".join("%d" % int(x) for x in arr)
+        if key == "gpu_mem_util":
+            v = g("mem_util_pct")
+            return "—" if v is None else "%.0f%%" % v
+        if key == "gpu_pstate":
+            p = g("pstate")
+            return (str(p) if p else "—")
+        if key == "gpu_max_mhz":
+            m = g("max_mhz")
+            return "—" if m is None else "%.0fMHz" % m
+        if key == "gpu_pcie":
+            gen, w = g("pcie_gen"), g("pcie_width")
+            if gen is None or w is None:
+                return "—"
+            return "%d.0x%d" % (int(gen), int(w))
+        if key == "pool_paged":
+            p = g("perf")
+            if not isinstance(p, dict):
+                return "—"
+            return self._cap(p.get("pool_paged_bytes"))
+        if key == "pool_nonpaged":
+            p = g("perf")
+            if not isinstance(p, dict):
+                return "—"
+            return self._cap(p.get("pool_nonpaged_bytes"))
+        if key == "disk_wear":
+            w = g("disk_wear")
+            return "—" if w is None else "%d%%" % int(w)
+        if key == "loss":
+            v = g("loss")
+            return "—" if v is None else "%.1f%%" % v
+        if key == "jitter":
+            v = g("jitter")
+            return "—" if v is None else "%.1fms" % v
+        if key == "handles":
+            p = g("perf")
+            if not isinstance(p, dict):
+                return "—"
+            h = p.get("handles")
+            return "—" if h is None else "%dk" % int(h // 1000)
+        if key == "cpu_queue":
+            v = g("cpu_queue")
+            return "—" if v is None else "%.0f" % v
         if key == "uptime":
             sec = g("uptime")
             if sec is None:
@@ -835,7 +959,7 @@ class FloatMonitor(QWidget):
             else:
                 need = 12 + 12 + ml + 6 + mv + 8
                 min_w = 226
-            w = max(min_w, min(560, int(need)))
+            w = max(min_w, min(900, int(need)))
             if self.minimumWidth() != w:
                 self.setFixedWidth(w)
                 if getattr(self, "_corner", ""):

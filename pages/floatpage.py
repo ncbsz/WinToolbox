@@ -156,16 +156,21 @@ class FloatPage(Page):
         self.row_cbs = {}
         for gk, gl, params in FloatMonitor._GROUPS:
             grow = QHBoxLayout()
-            grow.setSpacing(14)
+            grow.setSpacing(12)
             lb_g = QLabel(gl)
-            lb_g.setMinimumWidth(44)
+            lb_g.setMinimumWidth(52)
+            lb_g.setAlignment(Qt.AlignLeft | Qt.AlignTop)
             grow.addWidget(lb_g)
-            for pkey, pname, tip in params:
+            gg = QGridLayout()
+            gg.setHorizontalSpacing(12)
+            gg.setVerticalSpacing(4)
+            for i, (pkey, pname, tip) in enumerate(params):
                 cb = QCheckBox(pname)
                 cb.setToolTip(tip)
                 cb.toggled.connect(lambda chk, k=pkey: self._apply_row(k, bool(chk)))
-                grow.addWidget(cb)
+                gg.addWidget(cb, i // 6, i % 6)
                 self.row_cbs[pkey] = cb
+            grow.addLayout(gg)
             grow.addStretch(1)
             v2.addLayout(grow)
         v2.addWidget(notice(

@@ -7924,11 +7924,11 @@ _NV_EXTRA_TTL = 5.0
 def gpu_nv_extra():
     """NVIDIA 显卡扩展读数（nvidia-smi，5 秒缓存）：
     {mem_used_mb, mem_total_mb, power_w, power_limit_w, fan_pct, gpu_mhz,
-     mem_mhz, enc_pct, dec_pct}。
+     mem_mhz, enc_pct, dec_pct, mem_util_pct, power_default_w, power_max_w,
+     max_mhz, pcie_gen, pcie_width, pstate}。
 
     非 N 卡 / 无 nvidia-smi / 驱动不报 → 返回 None（**不是 0**，让 UI 显示「—」）。
-    老驱动不认新字段（clocks.current.memory / utilization.encoder / fan.speed /
-    clocks.current.graphics）会整条查询报错 → 逐级回退 9→6→5→4 字段
+    老驱动不认新字段会整条查询报错 → 逐级回退 16→9→6→5→4 字段
     （回退后缺的字段为 None）。
     """
     now = time.time()
@@ -7937,22 +7937,28 @@ def gpu_nv_extra():
     p = _nvidia_smi_bin()
     out_v = None
     if p:
-        _f9 = ("memory.used,memory.total,power.draw,power.limit,fan.speed,"
-               "clocks.current.graphics,clocks.current.memory,"
-               "utilization.encoder,utilization.decoder")
-        _f6 = ("memory.used,memory.total,power.draw,power.limit,fan.speed,"
-               "clocks.current.graphics")
-        _f5 = "memory.used,memory.total,power.draw,power.limit,fan.speed"
-        _f4 = "memory.used,memory.total,power.draw,power.limit"
-        rc, out = run([p, "--query-gpu=" + _f9, "--format=csv,noheader,nounits"],
-                      timeout=8)
-        _nf = 9
-        for _nf2, _qf in ((6, _f6), (5, _f5), (4, _f4)):
-            if rc == 0 and (out or "").strip():
-                break
+        _qs = (
+            ("memory.used,memory.total,power.draw,power.limit,fan.speed,"
+             "clocks.current.graphics,clocks.current.memory,"
+             "utilization.encoder,utilization.decoder,"
+             "utilization.memory,power.default_limit,power.max_limit,"
+             "clocks.max.graphics,pcie.link.gen.current,pcie.link.width.current,"
+             "pstate", 16),
+            ("memory.used,memory.total,power.draw,power.limit,fan.speed,"
+             "clocks.current.graphics,clocks.current.memory,"
+             "utilization.encoder,utilization.decoder", 9),
+            ("memory.used,memory.total,power.draw,power.limit,fan.speed,"
+             "clocks.current.graphics", 6),
+            ("memory.used,memory.total,power.draw,power.limit,fan.speed", 5),
+            ("memory.used,memory.total,power.draw,power.limit", 4),
+        )
+        rc, out, _nf = -1, "", 0
+        for _qf, _n in _qs:
             rc, out = run([p, "--query-gpu=" + _qf,
                            "--format=csv,noheader,nounits"], timeout=8)
-            _nf = _nf2
+            _nf = _n
+            if rc == 0 and (out or "").strip():
+                break
         if rc == 0 and out.strip():
             parts = [x.strip() for x in out.strip().splitlines()[0].split(",")]
 
@@ -7965,14 +7971,23 @@ def gpu_nv_extra():
                 except (TypeError, ValueError):
                     return None
 
-            vals = [_num(x) for x in parts] + [None] * 9
+            vals = [_num(x) for x in parts] + [None] * 16
+            _ps = parts[15].strip() if len(parts) > 15 else ""
             out_v = {"mem_used_mb": vals[0], "mem_total_mb": vals[1],
                      "power_w": vals[2], "power_limit_w": vals[3],
                      "fan_pct": vals[4] if _nf >= 5 else None,
                      "gpu_mhz": vals[5] if _nf >= 6 else None,
                      "mem_mhz": vals[6] if _nf >= 9 else None,
                      "enc_pct": vals[7] if _nf >= 9 else None,
-                     "dec_pct": vals[8] if _nf >= 9 else None}
+                     "dec_pct": vals[8] if _nf >= 9 else None,
+                     "mem_util_pct": vals[9] if _nf >= 16 else None,
+                     "power_default_w": vals[10] if _nf >= 16 else None,
+                     "power_max_w": vals[11] if _nf >= 16 else None,
+                     "max_mhz": vals[12] if _nf >= 16 else None,
+                     "pcie_gen": vals[13] if _nf >= 16 else None,
+                     "pcie_width": vals[14] if _nf >= 16 else None,
+                     "pstate": (_ps if re.match(r"^P\d+$", _ps) else None)
+                               if _nf >= 16 else None}
     _NV_EXTRA.update(t=now, v=out_v)
     return out_v
 
@@ -7981,10 +7996,10 @@ def gpu_nv_extra():
 def sys_perfinfo():
     """一次 K32GetPerformanceInfo：
     {procs, threads, handles, commit_bytes, commit_limit_bytes, cache_bytes,
-     avail_bytes, total_bytes}；失败返回 None（不是 0）。
+     avail_bytes, total_bytes, pool_paged_bytes, pool_nonpaged_bytes}；失败 None。
 
     免驱动能拿到的「系统/内存」细项都来自这里：进程数、线程数、句柄数、
-    提交内存（含页面文件）、系统缓存、可用物理内存。
+    提交内存（含页面文件）、系统缓存、可用物理内存、分页/非分页池。
     """
     try:
         import ctypes
@@ -8024,9 +8039,58 @@ def sys_perfinfo():
             "cache_bytes": int(pi.SystemCache) * pg,
             "avail_bytes": int(pi.PhysicalAvailable) * pg,
             "total_bytes": int(pi.PhysicalTotal) * pg,
+            "pool_paged_bytes": int(pi.KernelPaged) * pg,
+            "pool_nonpaged_bytes": int(pi.KernelNonpaged) * pg,
         }
     except Exception:
         return None
+
+
+def cpu_cores_percent():
+    """每逻辑核占用 %（0~100，clamp）。数据与任务管理器同源（PDH
+    `% Processor Utility`，睿频时可 >100，UI 一律夹到 100）。读不到返回 None。"""
+    try:
+        pc = cpu_per_core() or {}
+        cores = pc.get("cores") or []
+        if not cores:
+            return None
+        vals = [c.get("util") for c in cores]
+        if all(v is None for v in vals):
+            return None
+        return [max(0, min(100, int(round(v or 0.0)))) for v in vals]
+    except Exception:
+        return None
+
+
+# ---- 系统处理器队列长度（PDH \System\Processor Queue Length，无子进程）----
+_SYSQ = {"q": None, "t": 0.0, "v": None}
+_SYSQ_TTL = 0.8
+_SYSQ_LOCK = threading.Lock()
+
+
+def sys_queue_len():
+    """处理器队列长度（等待调度的线程数，> 核心数说明 CPU 排队）。读不到 None。"""
+    now = time.time()
+    with _SYSQ_LOCK:
+        if now - _SYSQ["t"] < _SYSQ_TTL:
+            return _SYSQ["v"]
+        v = None
+        try:
+            q = _SYSQ["q"]
+            if q is None:
+                q = _PdhQuery(["\\System\\Processor Queue Length"])
+                if not q.open():
+                    q = None
+                _SYSQ["q"] = q
+            if q is not None:
+                vals = q.collect_and_read() or {}
+                raw = vals.get("\\System\\Processor Queue Length")
+                if raw is not None:
+                    v = max(0.0, float(raw))
+        except Exception:
+            v = None
+        _SYSQ.update(t=now, v=v)
+        return v
 
 
 # ---- 内存频率（悬浮窗用；WMI ConfiguredClockSpeed，10 分钟缓存）----
