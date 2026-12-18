@@ -7076,6 +7076,9 @@ try:
         "gpu_nv_extra 增加风扇转速（fan.speed，老驱动回退 4 字段）")
     chk("clocks.current.graphics" in _sv_src and "gpu_mhz" in _sv_src,
         "gpu_nv_extra 增加显卡核心频率（clocks.current.graphics）")
+    chk("def _fit_width(" in _fw_src101 and "def _measure_rows(" in _fw_src101
+        and "horizontalAdvance" in _fw_src101,
+        "悬浮窗宽度随最长组行自适应（组内多参数拼接不再被固定 226px 裁掉）")
     chk("def mem_freq_mhz(" in _sv_src and "ConfiguredClockSpeed" in _sv_src,
         "server.mem_freq_mhz（WMI 内存配置频率，10 分钟缓存）")
     _grp101 = _FW101.FloatMonitor._GROUPS

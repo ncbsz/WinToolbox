@@ -655,6 +655,48 @@ class FloatMonitor(QWidget):
             if txt is not None:
                 self._shown[gk] = txt
             self.vals[gk].setText(self._shown.get(gk, "…"))
+        self._fit_width()
+
+    def _measure_rows(self):
+        """按当前显示文本量每行需要的宽度：返回 (最宽标签 px, 最宽组值 px)。"""
+        ml = mv = 0
+        for gk, lb_v in self.vals.items():
+            lb_k = self.subs.get(gk)
+            if lb_k is not None:
+                ml = max(ml, lb_k.fontMetrics().horizontalAdvance(lb_k.text() or ""))
+            fm_v = lb_v.fontMetrics()
+            t = lb_v.text() or ""
+            mv = max(mv, fm_v.horizontalAdvance(t))
+        return ml, mv
+
+    def _fit_width(self):
+        """窗口宽度跟着最长的组行自适应：旧实现固定 226px，像显卡行
+        「0% 51° 1740MHz 1.5/4.0G 17.6W —」超出后被右对齐裁掉左边几个字符。"""
+        try:
+            if not self.vals:
+                return
+            ml, mv = self._measure_rows()
+            mv = int(mv * 1.08) + 8          # 粗体/字距余量
+            if self._mode == "h":
+                col = max(mv, ml) + 6
+                need = 12 + 12 + col * 2 + 14 + 8
+                min_w = 272
+            else:
+                need = 12 + 12 + ml + 6 + mv + 8
+                min_w = 226
+            w = max(min_w, min(560, int(need)))
+            if self.minimumWidth() != w:
+                self.setFixedWidth(w)
+                if getattr(self, "_corner", ""):
+                    self._snap_to_corner(self._corner)
+                elif self.isVisible():
+                    # 自由位置：变宽后超出屏幕右缘则整体左移（别让右半截跑出屏）
+                    geo = self._avail_geo()
+                    if geo is not None and self.x() + self.width() > geo.right() + 1:
+                        self.move(max(geo.left(), geo.right() - self.width() - 24),
+                                  self.y())
+        except Exception:
+            pass
 
     # ---------------------------------------------------------------- 显隐
     def showEvent(self, e):
