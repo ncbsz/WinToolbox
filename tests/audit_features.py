@@ -6042,10 +6042,12 @@ try:
     chk(callable(getattr(S, "gpu_nv_extra", None)),
         "server.gpu_nv_extra 存在（显存/功耗，5s 缓存）")
     for _rk in ('("cpu"', '("cpu_temp"', '("mhz"', '("volt"', '("gpu"',
-                '("gpu_temp"', '("gpu_mhz"', '("vram"', '("power"', '("fan"',
-                '("mem"', '("mem_mhz"', '("disk"', '("net"', '("uptime"',
-                '("diskfree"'):
-        chk(_rk in _fwsrc, "16 个参数含 %s" % _rk.strip('("'))
+                '("gpu_temp"', '("gpu_mhz"', '("gpu_mem_mhz"', '("vram"',
+                '("power"', '("gpu_limit"', '("fan"', '("gpu_enc"', '("gpu_dec"',
+                '("mem"', '("mem_mhz"', '("mem_avail"', '("commit"', '("cache"',
+                '("disk"', '("disk_util"', '("disk_temp"', '("net"', '("latency"',
+                '("uptime"', '("diskfree"', '("battery"', '("procs"'):
+        chk(_rk in _fwsrc, "28 个参数含 %s" % _rk.strip('("'))
     # 主窗口集成
     chk("_toggle_float" in _app_src and "_act_float" in _app_src,
         "托盘菜单有「显示悬浮窗」入口")
@@ -7037,9 +7039,9 @@ try:
     chk(all(hasattr(_fp, n) for n in ("cb_on", "cb_top", "sl_op", "sl_bg",
                                       "corner_btns", "row_cbs", "cb_mode")),
         "「桌面悬浮窗」独立页：开关/四角+自由拖动/置顶/透明度/背景/显示项/布局 都在")
-    chk(len(_fp.corner_btns) == 5 and len(_fp.row_cbs) == 16
+    chk(len(_fp.corner_btns) == 5 and len(_fp.row_cbs) == 28
         and len(_fp.color_btns) == 8 and hasattr(_fp, "btn_color_custom"),
-        "四角 + 自由拖动共 5 个位置按钮；显示项 16 个参数复选框（按单项分组）；文字颜色 8 个预设 + 自定义")
+        "四角 + 自由拖动共 5 个位置按钮；显示项 28 个参数复选框（按单项分组）；文字颜色 8 个预设 + 自定义")
     _w102._float = _FakeFloat101()
     _fp.corner_btns["tr"].click()
     _fp.cb_top.setChecked(False)
@@ -7056,7 +7058,7 @@ try:
     _fp.btn_color_default.click()
     chk(("color", "") in _w102._float.calls,
         "「默认」文字颜色 → set_text_color(\"\")（恢复主题/透明自动白字）")
-    _w102.settings["float_rows_v"] = 2
+    _w102.settings["float_rows_v"] = 3
     _w102.settings["float_rows"] = ["cpu"]
     _fp._sync_ui()
     _fp.row_cbs["cpu"].setChecked(False)
@@ -7087,6 +7089,11 @@ try:
         "gpu_nv_extra 增加风扇转速（fan.speed，老驱动回退 4 字段）")
     chk("clocks.current.graphics" in _sv_src and "gpu_mhz" in _sv_src,
         "gpu_nv_extra 增加显卡核心频率（clocks.current.graphics）")
+    chk("clocks.current.memory" in _sv_src and "utilization.encoder" in _sv_src
+        and "utilization.decoder" in _sv_src and "mem_mhz" in _sv_src,
+        "gpu_nv_extra 增加显存频率 / 编码 / 解码占用（9 字段查询，回退 6/5/4）")
+    chk("def sys_perfinfo(" in _sv_src and "K32GetPerformanceInfo" in _sv_src,
+        "server.sys_perfinfo（PSAPI K32GetPerformanceInfo：进程/线程/提交/缓存/可用）")
     chk("def _fit_width(" in _fw_src101 and "def _measure_rows(" in _fw_src101
         and "horizontalAdvance" in _fw_src101,
         "悬浮窗宽度随最长组行自适应（组内多参数拼接不再被固定 226px 裁掉）")
@@ -7100,11 +7107,27 @@ try:
         "CPU 单项可选：频率 / 电压（及占用/温度）")
     chk("power" in _g101["gpu"] and "fan" in _g101["gpu"] and "gpu_mhz" in _g101["gpu"],
         "显卡单项可选：功率 / 风扇 / 频率（及占用/温度/显存）")
-    chk("mem_mhz" in _g101["mem"], "内存单项可选：占用 / 频率")
+    chk("mem_mhz" in _g101["mem"] and "mem_avail" in _g101["mem"]
+        and "commit" in _g101["mem"] and "cache" in _g101["mem"],
+        "内存单项可选：占用 / 频率 / 可用 / 提交 / 缓存")
+    chk("gpu_mem_mhz" in _g101["gpu"] and "gpu_enc" in _g101["gpu"]
+        and "gpu_dec" in _g101["gpu"] and "gpu_limit" in _g101["gpu"],
+        "显卡单项可选：显存频率 / 编码 / 解码 / 功率上限")
+    chk("disk_util" in _g101["disk"] and "disk_temp" in _g101["disk"]
+        and "latency" in _g101["net"] and "battery" in _g101["sys"]
+        and "procs" in _g101["sys"],
+        "磁盘活动/温度、网络延迟、电池、进程 已加入对应单项")
+    chk(len(_FW101.FloatMonitor._ALL_KEYS) == 28
+        and len(_FW101.FloatMonitor._NEW_V3) == 12,
+        "共 28 个参数（v3 新增 12 个）")
     _st101 = {"float_rows": ["cpu", "mem"]}
     _on101 = _FW101.FloatMonitor.normalize_rows(_st101)
-    chk(_on101 == {"cpu", "cpu_temp", "mem"} and _st101.get("float_rows_v") == 2,
-        "旧 float_rows（v1 合并行）自动迁移：cpu → cpu + cpu_temp")
+    chk({"cpu", "cpu_temp", "mem"} <= _on101
+        and all(k in _on101 for k in _FW101.FloatMonitor._NEW_V3)
+        and _st101.get("float_rows_v") == 3,
+        "旧 float_rows 自动迁移（v1 合并行补温度 + v3 补勾新参数）")
+    chk("def _got_dt(" in _fw_src101 and '"disk_temp" in self._on' in _fw_src101,
+        "磁盘温度（SMART 慢查询）走独立任务，不拖慢其它慢指标")
     # PyInstaller 静态线索：NAV 每个页面模块都必须在 app.py 里有一条静态
     # import（overview 在文件头，其余在 _pi_static_imports），否则打包版该页
     # ImportError → _build 静默留空（页面永远空白）。

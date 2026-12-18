@@ -16,6 +16,7 @@
 口径参考 PerfOverlay（桌面性能检测）：读不到返回 None 而不是 0、单项失败不整体降级。
 """
 import os
+import time
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QApplication, QFrame, QGridLayout, QHBoxLayout,
@@ -45,23 +46,35 @@ class FloatMonitor(QWidget):
             ("gpu", "占用", "GPU 占用率"),
             ("gpu_temp", "温度", "GPU 温度"),
             ("gpu_mhz", "频率", "显卡核心频率（NVIDIA clocks.current.graphics）"),
+            ("gpu_mem_mhz", "显存频率", "显存时钟频率（NVIDIA clocks.current.memory）"),
             ("vram", "显存", "显存已用 / 总量（NVIDIA）"),
             ("power", "功率", "显卡功耗（NVIDIA power.draw；不支持显示 —）"),
+            ("gpu_limit", "功率上限", "显卡功耗上限（NVIDIA power.limit；不支持显示 —）"),
             ("fan", "风扇", "显卡风扇转速 %（NVIDIA fan.speed；笔记本常不可读）"),
+            ("gpu_enc", "编码", "GPU 编码器占用 %（NVIDIA utilization.encoder）"),
+            ("gpu_dec", "解码", "GPU 解码器占用 %（NVIDIA utilization.decoder）"),
         )),
         ("mem", "内存", (
             ("mem", "占用", "内存占用 / 已用·总量"),
             ("mem_mhz", "频率", "内存配置频率（WMI ConfiguredClockSpeed）"),
+            ("mem_avail", "可用", "可用物理内存（GetPerformanceInfo）"),
+            ("commit", "提交", "已提交 / 提交上限（含页面文件）"),
+            ("cache", "缓存", "系统文件缓存（SystemCache）"),
         )),
         ("disk", "磁盘", (
-            ("disk", "读写", "全盘读 / 写 MB/s"),
+            ("disk", "读写", "全盘读 / 写 MB/s（或 GB/s）"),
+            ("disk_util", "活动", "磁盘忙碌率 %（PDH % Disk Time）"),
+            ("disk_temp", "温度", "磁盘温度（SMART，需管理员；读不到显示 —）"),
         )),
         ("net", "网络", (
             ("net", "上下行", "下行 / 上行 Mbps"),
+            ("latency", "延迟", "最近一次网络质量采样的平均延迟 ms"),
         )),
         ("sys", "系统", (
             ("uptime", "运行时长", "系统已运行时间"),
             ("diskfree", "系统盘", "系统盘可用 / 总量"),
+            ("battery", "电池", "电池电量 / 接电状态（GetSystemPowerStatus；台式机显示 —）"),
+            ("procs", "进程", "进程数 / 线程数（GetPerformanceInfo）"),
         )),
     )
     _PARAMS = tuple((pk, pn, tp, gk) for gk, _gl, _ps in _GROUPS
@@ -73,31 +86,48 @@ class FloatMonitor(QWidget):
         "cpu": ("cpu",), "cpu_temp": ("cpu_temp",), "mhz": ("mhz",),
         "volt": ("cpu_volt",),
         "gpu": ("gpu",), "gpu_temp": ("gpu_temp",), "gpu_mhz": ("gpu_mhz",),
-        "vram": ("vram_used_mb", "vram_total_mb"), "power": ("power_w",),
-        "fan": ("fan_pct",),
+        "gpu_mem_mhz": ("gpu_mem_mhz",), "vram": ("vram_used_mb", "vram_total_mb"),
+        "power": ("power_w",), "gpu_limit": ("power_limit_w",),
+        "fan": ("fan_pct",), "gpu_enc": ("enc_pct",), "gpu_dec": ("dec_pct",),
         "mem": ("mem",), "mem_mhz": ("mem_freq",),
-        "disk": ("disk_r", "disk_w"), "net": ("net",),
+        "mem_avail": ("perf",), "commit": ("perf",), "cache": ("perf",),
+        "disk": ("disk_r", "disk_w"), "disk_util": ("disk_util",),
+        "disk_temp": ("disk_temp",),
+        "net": ("net",), "latency": ("latency",),
         "uptime": ("uptime",), "diskfree": ("disk_free", "disk_total"),
+        "battery": ("batt",), "procs": ("perf",),
     }
+    # v3 新增的参数：老设置（float_rows 已保存过）迁移时自动补勾，让用户看得到新指标
+    _NEW_V3 = ("gpu_mem_mhz", "gpu_limit", "gpu_enc", "gpu_dec",
+               "mem_avail", "commit", "cache", "disk_util", "disk_temp",
+               "latency", "battery", "procs")
 
     @classmethod
     def normalize_rows(cls, st):
-        """把 settings 的 float_rows 规范成参数 key 集合。
+        """把 settings 的 float_rows 规范成参数 key 集合（兼版本迁移）。
 
-        兼容 v1 旧值：那会儿 cpu / gpu 是「占用+温度」合并行 → 补上温度参数。
+        v1：cpu / gpu 是「占用+温度」合并行 → 补 cpu_temp / gpu_temp；
+        v3：新增 12 个参数（显存频率·编码·解码·功率上限 / 内存可用·提交·缓存 /
+        磁盘活动·温度 / 网络延迟 / 电池 / 进程）→ 老设置自动补勾并写回 v=3。
         """
         st = st if isinstance(st, dict) else {}
         rows = st.get("float_rows")
         keys = cls._ALL_KEYS
+        try:
+            ver = int(st.get("float_rows_v") or 0)
+        except Exception:
+            ver = 0
         if not rows:
             return set(keys)
         on = set(rows) & set(keys)
-        if not st.get("float_rows_v"):
+        if ver < 2:
             if "cpu" in on:
                 on.add("cpu_temp")
             if "gpu" in on:
                 on.add("gpu_temp")
-            st["float_rows_v"] = 2
+        if ver < 3:
+            on |= set(cls._NEW_V3)
+            st["float_rows_v"] = 3
             st["float_rows"] = [k for k in keys if k in on]
         return on or {"cpu"}
 
@@ -465,16 +495,20 @@ class FloatMonitor(QWidget):
         def work_slow():
             out = {"cpu_temp": None, "gpu": None, "gpu_temp": None,
                    "disk_r": None, "disk_w": None,
+                   "disk_util": None,
                    "vram_used_mb": None, "vram_total_mb": None,
                    "power_w": None, "power_limit_w": None,
                    "fan_pct": None, "gpu_mhz": None,
+                   "gpu_mem_mhz": None, "enc_pct": None, "dec_pct": None,
                    "cpu_volt": None, "mem_freq": None, "uptime": None,
-                   "disk_free": None, "disk_total": None}
+                   "disk_free": None, "disk_total": None,
+                   "perf": None, "latency": None, "batt": None}
             try:
                 p = S.perf_stats() or {}
                 out["cpu_temp"] = p.get("cpu_temp")
                 out["gpu"] = p.get("gpu")
                 out["gpu_temp"] = p.get("gpu_temp")
+                out["disk_util"] = p.get("disk")
                 # 磁盘读写：disks 已在 perf_stats 缓存里，取它不额外开销 → 每拍都取
                 disks = p.get("disks") or []
                 if disks:
@@ -493,12 +527,23 @@ class FloatMonitor(QWidget):
                 out["power_limit_w"] = nv.get("power_limit_w")
                 out["fan_pct"] = nv.get("fan_pct")
                 out["gpu_mhz"] = nv.get("gpu_mhz")
+                out["gpu_mem_mhz"] = nv.get("mem_mhz")
+                out["enc_pct"] = nv.get("enc_pct")
+                out["dec_pct"] = nv.get("dec_pct")
             try:
                 out["cpu_volt"] = S.cpu_voltage()
             except Exception:
                 pass
             try:
                 out["mem_freq"] = S.mem_freq_mhz()
+            except Exception:
+                pass
+            try:
+                out["perf"] = S.sys_perfinfo()
+            except Exception:
+                pass
+            try:
+                out["batt"] = S.battery_status()
             except Exception:
                 pass
             try:
@@ -512,6 +557,15 @@ class FloatMonitor(QWidget):
                 if sd:
                     out["disk_free"] = sd.get("free")
                     out["disk_total"] = sd.get("total")
+            except Exception:
+                pass
+            try:
+                _nq = S.net_quality_summary() or {}
+                _tail = _nq.get("tail") or []
+                if _tail:
+                    out["latency"] = _tail[-1].get("avg")
+                else:
+                    out["latency"] = _nq.get("avg_ms")
             except Exception:
                 pass
             if slow:
@@ -532,6 +586,32 @@ class FloatMonitor(QWidget):
             self._busy_slow = True
             Tasks.run(self, work_slow, self._part_got_slow,
                       on_fail=lambda _m: setattr(self, "_busy_slow", False))
+        # 磁盘温度（SMART，3 路 PowerShell 约 5s / 内部 180s 缓存）单独任务：
+        # 不塞进 work_slow，免得拖慢 GPU/网络/内存等其它慢指标上屏
+        if "disk_temp" in self._on and not getattr(self, "_dt_busy", False) \
+                and time.time() - getattr(self, "_dt_t", 0.0) > 60:
+            self._dt_busy = True
+            self._dt_t = time.time()
+
+            def _work_dt():
+                try:
+                    _sm = S.disk_smart() or []
+                    _ts = [x.get("temp") for x in _sm
+                           if isinstance(x.get("temp"), (int, float))]
+                    return max(_ts) if _ts else None
+                except Exception:
+                    return None
+
+            Tasks.run(self, _work_dt, self._got_dt,
+                      on_fail=lambda _m: setattr(self, "_dt_busy", False))
+
+    def _got_dt(self, v):
+        self._dt_busy = False
+        try:
+            self._last["disk_temp"] = v
+            self._render(self._last)
+        except RuntimeError:
+            pass
 
     def _merge(self, d):
         if d:
@@ -630,6 +710,60 @@ class FloatMonitor(QWidget):
             if rx is None and tx is None:
                 return "—"
             return "↓%.1fMbps ↑%.1fMbps" % (rx or 0.0, tx or 0.0)
+        if key == "gpu_mem_mhz":
+            m = g("gpu_mem_mhz")
+            return "—" if m is None else "%.0fMHz" % m
+        if key == "gpu_limit":
+            w = g("power_limit_w")
+            return "—" if w is None else "%.0fW" % w
+        if key == "gpu_enc":
+            v = g("enc_pct")
+            return "—" if v is None else "%.0f%%" % v
+        if key == "gpu_dec":
+            v = g("dec_pct")
+            return "—" if v is None else "%.0f%%" % v
+        if key == "mem_avail":
+            p = g("perf")
+            if not isinstance(p, dict):
+                return "—"
+            a = p.get("avail_bytes")
+            return "—" if a is None else "%.1fG可用" % (a / _GB)
+        if key == "commit":
+            p = g("perf")
+            if not isinstance(p, dict):
+                return "—"
+            ct, cl = p.get("commit_bytes"), p.get("commit_limit_bytes")
+            if ct is None or cl is None:
+                return "—"
+            return "%.1f/%.1fG" % (ct / _GB, cl / _GB)
+        if key == "cache":
+            p = g("perf")
+            if not isinstance(p, dict):
+                return "—"
+            c = p.get("cache_bytes")
+            return "—" if c is None else "%.1fG" % (c / _GB)
+        if key == "disk_util":
+            u = g("disk_util")
+            return "—" if u is None else "%.0f%%" % u
+        if key == "disk_temp":
+            t = g("disk_temp")
+            return "—" if t is None else "%.0f°" % t
+        if key == "latency":
+            m = g("latency")
+            return "—" if m is None else "%.0fms" % m
+        if key == "battery":
+            b = g("batt")
+            if not isinstance(b, dict) or not b.get("has_battery"):
+                return "—"
+            pct = b.get("pct")
+            if pct is None:
+                return "—"
+            return "%d%% %s" % (int(pct), "接电" if b.get("ac") else "用电池")
+        if key == "procs":
+            p = g("perf")
+            if not isinstance(p, dict):
+                return "—"
+            return "%d进程 %d线程" % (p.get("procs") or 0, p.get("threads") or 0)
         if key == "uptime":
             sec = g("uptime")
             if sec is None:

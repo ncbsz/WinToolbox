@@ -7922,13 +7922,14 @@ _NV_EXTRA_TTL = 5.0
 
 
 def gpu_nv_extra():
-    """NVIDIA 显存占用 / 功耗 / 风扇 / 核心频率：
-    {mem_used_mb, mem_total_mb, power_w, power_limit_w, fan_pct, gpu_mhz}。
+    """NVIDIA 显卡扩展读数（nvidia-smi，5 秒缓存）：
+    {mem_used_mb, mem_total_mb, power_w, power_limit_w, fan_pct, gpu_mhz,
+     mem_mhz, enc_pct, dec_pct}。
 
     非 N 卡 / 无 nvidia-smi / 驱动不报 → 返回 None（**不是 0**，让 UI 显示「—」）。
-    5 秒缓存：nvidia-smi 单次约 100ms，没必要每秒拉。
-    老驱动不认新字段（fan.speed / clocks.current.graphics）会整条查询报错 →
-    逐级回退到 5 字段 / 4 字段（回退后缺的字段为 None）。
+    老驱动不认新字段（clocks.current.memory / utilization.encoder / fan.speed /
+    clocks.current.graphics）会整条查询报错 → 逐级回退 9→6→5→4 字段
+    （回退后缺的字段为 None）。
     """
     now = time.time()
     if _NV_EXTRA["v"] is not None and now - _NV_EXTRA["t"] < _NV_EXTRA_TTL:
@@ -7936,18 +7937,22 @@ def gpu_nv_extra():
     p = _nvidia_smi_bin()
     out_v = None
     if p:
-        rc, out = run([p, "--query-gpu=memory.used,memory.total,power.draw,power.limit,"
-                       "fan.speed,clocks.current.graphics",
-                       "--format=csv,noheader,nounits"], timeout=8)
-        _nf = 6
-        if rc != 0 or not (out or "").strip():
-            rc, out = run([p, "--query-gpu=memory.used,memory.total,power.draw,power.limit,fan.speed",
+        _f9 = ("memory.used,memory.total,power.draw,power.limit,fan.speed,"
+               "clocks.current.graphics,clocks.current.memory,"
+               "utilization.encoder,utilization.decoder")
+        _f6 = ("memory.used,memory.total,power.draw,power.limit,fan.speed,"
+               "clocks.current.graphics")
+        _f5 = "memory.used,memory.total,power.draw,power.limit,fan.speed"
+        _f4 = "memory.used,memory.total,power.draw,power.limit"
+        rc, out = run([p, "--query-gpu=" + _f9, "--format=csv,noheader,nounits"],
+                      timeout=8)
+        _nf = 9
+        for _nf2, _qf in ((6, _f6), (5, _f5), (4, _f4)):
+            if rc == 0 and (out or "").strip():
+                break
+            rc, out = run([p, "--query-gpu=" + _qf,
                            "--format=csv,noheader,nounits"], timeout=8)
-            _nf = 5
-        if rc != 0 or not (out or "").strip():
-            rc, out = run([p, "--query-gpu=memory.used,memory.total,power.draw,power.limit",
-                           "--format=csv,noheader,nounits"], timeout=8)
-            _nf = 4
+            _nf = _nf2
         if rc == 0 and out.strip():
             parts = [x.strip() for x in out.strip().splitlines()[0].split(",")]
 
@@ -7960,13 +7965,68 @@ def gpu_nv_extra():
                 except (TypeError, ValueError):
                     return None
 
-            vals = [_num(x) for x in parts] + [None] * 6
+            vals = [_num(x) for x in parts] + [None] * 9
             out_v = {"mem_used_mb": vals[0], "mem_total_mb": vals[1],
                      "power_w": vals[2], "power_limit_w": vals[3],
                      "fan_pct": vals[4] if _nf >= 5 else None,
-                     "gpu_mhz": vals[5] if _nf >= 6 else None}
+                     "gpu_mhz": vals[5] if _nf >= 6 else None,
+                     "mem_mhz": vals[6] if _nf >= 9 else None,
+                     "enc_pct": vals[7] if _nf >= 9 else None,
+                     "dec_pct": vals[8] if _nf >= 9 else None}
     _NV_EXTRA.update(t=now, v=out_v)
     return out_v
+
+
+# ---- 系统性能快照（PSAPI K32GetPerformanceInfo；无子进程，~0.1ms）----
+def sys_perfinfo():
+    """一次 K32GetPerformanceInfo：
+    {procs, threads, handles, commit_bytes, commit_limit_bytes, cache_bytes,
+     avail_bytes, total_bytes}；失败返回 None（不是 0）。
+
+    免驱动能拿到的「系统/内存」细项都来自这里：进程数、线程数、句柄数、
+    提交内存（含页面文件）、系统缓存、可用物理内存。
+    """
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _PI(ctypes.Structure):
+            _fields_ = [
+                ("cb", ctypes.c_ulong),
+                ("CommitTotal", ctypes.c_size_t),
+                ("CommitLimit", ctypes.c_size_t),
+                ("CommitPeak", ctypes.c_size_t),
+                ("PhysicalTotal", ctypes.c_size_t),
+                ("PhysicalAvailable", ctypes.c_size_t),
+                ("SystemCache", ctypes.c_size_t),
+                ("KernelTotal", ctypes.c_size_t),
+                ("KernelPaged", ctypes.c_size_t),
+                ("KernelNonpaged", ctypes.c_size_t),
+                ("PageSize", ctypes.c_size_t),
+                ("HandleCount", ctypes.c_ulong),
+                ("ProcessCount", ctypes.c_ulong),
+                ("ThreadCount", ctypes.c_ulong),
+            ]
+
+        k32 = ctypes.windll.kernel32
+        k32.K32GetPerformanceInfo.argtypes = [ctypes.POINTER(_PI), ctypes.c_ulong]
+        k32.K32GetPerformanceInfo.restype = wintypes.BOOL
+        pi = _PI()
+        pi.cb = ctypes.sizeof(_PI)
+        if not k32.K32GetPerformanceInfo(ctypes.byref(pi), pi.cb):
+            return None
+        pg = int(pi.PageSize or 4096)
+        return {
+            "procs": int(pi.ProcessCount), "threads": int(pi.ThreadCount),
+            "handles": int(pi.HandleCount),
+            "commit_bytes": int(pi.CommitTotal) * pg,
+            "commit_limit_bytes": int(pi.CommitLimit) * pg,
+            "cache_bytes": int(pi.SystemCache) * pg,
+            "avail_bytes": int(pi.PhysicalAvailable) * pg,
+            "total_bytes": int(pi.PhysicalTotal) * pg,
+        }
+    except Exception:
+        return None
 
 
 # ---- 内存频率（悬浮窗用；WMI ConfiguredClockSpeed，10 分钟缓存）----
