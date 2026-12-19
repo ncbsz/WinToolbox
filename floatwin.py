@@ -56,6 +56,7 @@ class FloatMonitor(QWidget):
             ("gpu_mem_mhz", "显存频率", "显存时钟频率（NVIDIA clocks.current.memory）"),
             ("vram", "显存", "显存已用 / 总量（NVIDIA）"),
             ("gpu_vram_free", "显存空闲", "显存空闲容量（NVIDIA memory.free；不含被驱动保留部分）"),
+            ("gpu_vram_pct", "显存占比", "显存已用占比 %（memory.used ÷ memory.total，NVIDIA）"),
             ("power", "功率", "显卡功耗（NVIDIA power.draw；不支持显示 —）"),
             ("gpu_limit", "功率上限", "显卡功耗上限（power.limit，读不到用 power.default_limit）"),
             ("fan", "风扇", "显卡风扇转速 %（NVIDIA fan.speed；笔记本常不可读）"),
@@ -108,6 +109,7 @@ class FloatMonitor(QWidget):
         "gpu": ("gpu",), "gpu_temp": ("gpu_temp",), "gpu_mhz": ("gpu_mhz",),
         "gpu_mem_mhz": ("gpu_mem_mhz",), "vram": ("vram_used_mb", "vram_total_mb"),
         "gpu_vram_free": ("mem_free_mb",),
+        "gpu_vram_pct": ("vram_used_mb", "vram_total_mb"),
         "power": ("power_w",), "gpu_limit": ("power_limit_w", "power_default_w"),
         "fan": ("fan_pct",), "gpu_enc": ("enc_pct",), "gpu_dec": ("dec_pct",),
         "gpu_mem_util": ("mem_util_pct",), "gpu_pstate": ("pstate",),
@@ -137,7 +139,9 @@ class FloatMonitor(QWidget):
     _NEW_V5 = ("cpu_kernel", "cpu_user")
     # v6：显存空闲（NVIDIA memory.free）
     _NEW_V6 = ("gpu_vram_free",)
-    _ROWS_V = 6
+    # v7：显存已用占比 %（used/total）
+    _NEW_V7 = ("gpu_vram_pct",)
+    _ROWS_V = 7
 
     @classmethod
     def normalize_rows(cls, st):
@@ -149,6 +153,7 @@ class FloatMonitor(QWidget):
         v4：每核 / 显存带宽 / P 状态 / 最大频率 / PCIe / 分页池 / 寿命 / 丢包·抖动 / 句柄·队列。
         v5：CPU 内核态 / 用户态占用（cpu_kernel / cpu_user）。
         v6：显存空闲（gpu_vram_free，NVIDIA memory.free）。
+        v7：显存已用占比（gpu_vram_pct，used/total）。
         """
         st = st if isinstance(st, dict) else {}
         rows = st.get("float_rows")
@@ -174,6 +179,8 @@ class FloatMonitor(QWidget):
                 on |= set(cls._NEW_V5)
             if ver < 6:
                 on |= set(cls._NEW_V6)
+            if ver < 7:
+                on |= set(cls._NEW_V7)
             st["float_rows_v"] = cls._ROWS_V
             st["float_rows"] = [k for k in keys if k in on]
         return on or {"cpu"}
@@ -821,6 +828,11 @@ class FloatMonitor(QWidget):
         if key == "gpu_vram_free":
             v = g("mem_free_mb")
             return "—" if v is None else "%.1fG空闲" % (v / 1024.0)
+        if key == "gpu_vram_pct":
+            vu, vt = g("vram_used_mb"), g("vram_total_mb")
+            if vu is None or vt is None or vt <= 0:
+                return "—"
+            return "%.0f%%" % max(0.0, min(100.0, vu * 100.0 / vt))
         if key == "power":
             w = g("power_w")
             return "—" if w is None else "%.1fW" % w

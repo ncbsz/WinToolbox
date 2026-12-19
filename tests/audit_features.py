@@ -6064,7 +6064,7 @@ try:
     for _rk in ('("cpu"', '("cpu_kernel"', '("cpu_user"', '("cpu_temp"', '("mhz"',
                 '("volt"', '("cpu_cores"',
                 '("gpu"', '("gpu_temp"', '("gpu_mhz"', '("gpu_mem_mhz"',
-                '("vram"', '("gpu_vram_free"', '("power"', '("gpu_limit"', '("fan"', '("gpu_enc"',
+                '("vram"', '("gpu_vram_free"', '("gpu_vram_pct"', '("power"', '("gpu_limit"', '("fan"', '("gpu_enc"',
                 '("gpu_dec"', '("gpu_mem_util"', '("gpu_pstate"',
                 '("gpu_max_mhz"', '("gpu_pcie"',
                 '("mem"', '("mem_mhz"', '("mem_avail"', '("commit"', '("cache"',
@@ -6073,7 +6073,7 @@ try:
                 '("net"', '("latency"', '("loss"', '("jitter"',
                 '("uptime"', '("diskfree"', '("battery"', '("procs"',
                 '("handles"', '("cpu_queue"'):
-        chk(_rk in _fwsrc, "43 个参数含 %s" % _rk.strip('("'))
+        chk(_rk in _fwsrc, "44 个参数含 %s" % _rk.strip('("'))
     # 主窗口集成
     chk("_toggle_float" in _app_src and "_act_float" in _app_src,
         "托盘菜单有「显示悬浮窗」入口")
@@ -7256,9 +7256,9 @@ try:
     chk(all(hasattr(_fp, n) for n in ("cb_on", "cb_top", "sl_op", "sl_bg",
                                       "corner_btns", "row_cbs", "cb_mode")),
         "「桌面悬浮窗」独立页：开关/四角+自由拖动/置顶/透明度/背景/显示项/布局 都在")
-    chk(len(_fp.corner_btns) == 5 and len(_fp.row_cbs) == 43
+    chk(len(_fp.corner_btns) == 5 and len(_fp.row_cbs) == 44
         and len(_fp.color_btns) == 8 and hasattr(_fp, "btn_color_custom"),
-        "四角 + 自由拖动共 5 个位置按钮；显示项 43 个参数复选框（按单项分组）；文字颜色 8 个预设 + 自定义")
+        "四角 + 自由拖动共 5 个位置按钮；显示项 44 个参数复选框（按单项分组）；文字颜色 8 个预设 + 自定义")
     _w102._float = _FakeFloat101()
     _fp.corner_btns["tr"].click()
     _fp.cb_top.setChecked(False)
@@ -7275,7 +7275,7 @@ try:
     _fp.btn_color_default.click()
     chk(("color", "") in _w102._float.calls,
         "「默认」文字颜色 → set_text_color(\"\")（恢复主题/透明自动白字）")
-    _w102.settings["float_rows_v"] = 6
+    _w102.settings["float_rows_v"] = 7
     _w102.settings["float_rows"] = ["cpu"]
     _fp._sync_ui()
     _fp.row_cbs["cpu"].setChecked(False)
@@ -7287,7 +7287,7 @@ try:
         "勾选显示项 → 写回 float_rows 并重建悬浮窗")
     # 回归（2026-12-19 用户报）：GPU 编码/解码勾不掉也点不上 —— _apply_row 写死
     # float_rows_v=2，下次 normalize 按 ver<3 又把 12 个新参数全加回来。
-    _w102.settings["float_rows_v"] = 6
+    _w102.settings["float_rows_v"] = 7
     _w102.settings["float_rows"] = list(_FP101.FloatMonitor._ALL_KEYS)
     _fp._sync_ui()
     _fp.row_cbs["gpu_enc"].setChecked(False)
@@ -7295,7 +7295,7 @@ try:
     chk("gpu_enc" not in _w102.settings["float_rows"]
         and "gpu_dec" not in _w102.settings["float_rows"]
         and not _fp.row_cbs["gpu_enc"].isChecked()
-        and _w102.settings.get("float_rows_v") == 6,
+        and _w102.settings.get("float_rows_v") == 7,
         "取消「编码/解码」真的生效（写当前版本号，不被迁移弹回）")
     _fp.row_cbs["gpu_enc"].setChecked(True)
     chk("gpu_enc" in _w102.settings["float_rows"]
@@ -7349,13 +7349,14 @@ try:
         and "latency" in _g101["net"] and "battery" in _g101["sys"]
         and "procs" in _g101["sys"],
         "磁盘活动/温度、网络延迟、电池、进程 已加入对应单项")
-    chk(len(_FW101.FloatMonitor._ALL_KEYS) == 43
+    chk(len(_FW101.FloatMonitor._ALL_KEYS) == 44
         and len(_FW101.FloatMonitor._NEW_V3) == 12
         and len(_FW101.FloatMonitor._NEW_V4) == 12
         and len(_FW101.FloatMonitor._NEW_V5) == 2
         and len(_FW101.FloatMonitor._NEW_V6) == 1
-        and _FW101.FloatMonitor._ROWS_V == 6,
-        "共 43 个参数（v3 新增 12 + v4 新增 12 + v5 内核/用户 2 + v6 显存空闲 1）")
+        and len(_FW101.FloatMonitor._NEW_V7) == 1
+        and _FW101.FloatMonitor._ROWS_V == 7,
+        "共 44 个参数（v3 12 + v4 12 + v5 内核/用户 2 + v6 显存空闲 1 + v7 显存占比 1）")
     _st101 = {"float_rows": ["cpu", "mem"]}
     _on101 = _FW101.FloatMonitor.normalize_rows(_st101)
     chk({"cpu", "cpu_temp", "mem"} <= _on101
@@ -7363,11 +7364,12 @@ try:
         and all(k in _on101 for k in _FW101.FloatMonitor._NEW_V4)
         and all(k in _on101 for k in _FW101.FloatMonitor._NEW_V5)
         and all(k in _on101 for k in _FW101.FloatMonitor._NEW_V6)
-        and _st101.get("float_rows_v") == 6,
-        "旧 float_rows 自动迁移（v1 补温度 + v3/v4/v5/v6 补勾新参数）")
+        and all(k in _on101 for k in _FW101.FloatMonitor._NEW_V7)
+        and _st101.get("float_rows_v") == 7,
+        "旧 float_rows 自动迁移（v1 补温度 + v3/v4/v5/v6/v7 补勾新参数）")
     chk("cpu_kernel" in _g101["cpu"] and "cpu_user" in _g101["cpu"]
-        and "gpu_vram_free" in _g101["gpu"],
-        "CPU 单项新增：内核 / 用户（PDH % Privileged Time / % User Time）；显卡单项新增：显存空闲")
+        and "gpu_vram_free" in _g101["gpu"] and "gpu_vram_pct" in _g101["gpu"],
+        "CPU 单项新增：内核 / 用户（PDH % Privileged Time / % User Time）；显卡单项新增：显存空闲 / 显存占比")
     chk("memory.free" in _sv_src and "mem_free_mb" in _sv_src
         and "mem_free_mb" in _fw_src101 and "gpu_vram_free" in _fw_src101,
         "gpu_nv_extra 增加 memory.free（17 字段，回退 17→16→9→6→5→4）；悬浮窗渲染 mem_free_mb")
