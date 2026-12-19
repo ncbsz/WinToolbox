@@ -82,21 +82,21 @@ class FloatMonitor(QWidget):
         )),
         ("gpu", "显卡", (
             ("gpu", "占用", "GPU 占用率"),
-            ("gpu_temp", "温度", "GPU 温度"),
-            ("gpu_mhz", "频率", "显卡核心频率（NVIDIA clocks.current.graphics）"),
+            ("gpu_temp", "温度", "GPU 温度（NVIDIA；Intel 核显看驱动是否上报 IGCL 温度，不支持显示 —）"),
+            ("gpu_mhz", "频率", "显卡核心频率（NVIDIA clocks.current.graphics / Intel 核显 IGCL）"),
             ("gpu_mem_mhz", "显存频率", "显存时钟频率（NVIDIA clocks.current.memory）"),
-            ("vram", "显存", "显存已用 / 总量（NVIDIA）"),
-            ("gpu_vram_free", "显存空闲", "显存空闲容量（NVIDIA memory.free；不含被驱动保留部分）"),
-            ("gpu_vram_pct", "显存占比", "显存已用占比 %（memory.used ÷ memory.total，NVIDIA）"),
-            ("power", "功率", "显卡功耗（NVIDIA power.draw；不支持显示 —）"),
-            ("gpu_limit", "功率上限", "显卡功耗上限（power.limit，读不到用 power.default_limit）"),
-            ("fan", "风扇", "显卡风扇转速 %（NVIDIA fan.speed；笔记本常不可读）"),
-            ("gpu_enc", "编码", "GPU 编码器占用 %（NVIDIA utilization.encoder）"),
-            ("gpu_dec", "解码", "GPU 解码器占用 %（NVIDIA utilization.decoder）"),
-            ("gpu_mem_util", "显存带宽", "显存控制器占用 %（NVIDIA utilization.memory）"),
+            ("vram", "显存", "显存已用 / 总量（NVIDIA；Intel 核显为共享内存占用 / 上限≈系统内存一半）"),
+            ("gpu_vram_free", "显存空闲", "显存空闲容量（NVIDIA memory.free；核显为共享内存剩余）"),
+            ("gpu_vram_pct", "显存占比", "显存已用占比 %（NVIDIA used÷total；核显=共享内存÷上限）"),
+            ("power", "功率", "显卡功耗（NVIDIA power.draw；Intel 核显=IGCL 能耗计数器差值）"),
+            ("gpu_limit", "功率上限", "显卡功耗上限（NVIDIA power.limit，读不到用 power.default_limit；核显暂无）"),
+            ("fan", "风扇", "显卡风扇转速 %（NVIDIA fan.speed / Intel IGCL；不支持显示 —）"),
+            ("gpu_enc", "编码", "GPU 编码器占用 %（NVIDIA utilization.encoder；核显暂不支持）"),
+            ("gpu_dec", "解码", "GPU 解码器占用 %（NVIDIA utilization.decoder；核显暂不支持）"),
+            ("gpu_mem_util", "显存带宽", "显存控制器占用 %（NVIDIA utilization.memory；核显无独立显存控制器）"),
             ("gpu_pstate", "状态", "显卡性能状态（P0 满载性能 ~ P8 省电）"),
-            ("gpu_max_mhz", "最大频率", "显卡最高核心频率（clocks.max.graphics）"),
-            ("gpu_pcie", "PCIe", "PCIe 链路代数 × 通道数（pcie.link.*.current）"),
+            ("gpu_max_mhz", "最大频率", "显卡最高核心频率（NVIDIA clocks.max.graphics；核显暂不支持）"),
+            ("gpu_pcie", "PCIe", "PCIe 链路代数 × 通道数（NVIDIA pcie.link.*；核显不适用）"),
         )),
         ("mem", "内存", (
             ("mem", "占用", "内存占用 / 已用·总量"),
@@ -363,17 +363,18 @@ class FloatMonitor(QWidget):
         return out
 
     def _selected(self, kind):
-        """当前选中的设备实例序号列表（GPU: NVIDIA 卡序号；CPU: 插槽序号）。
+        """当前选中的设备实例序号列表（GPU: 统一设备序号 sidx（NVIDIA 先、核显后）；
+        CPU: 插槽序号）。
 
-        新装/未设置默认全选（多卡 / 双路都自动显示，各占一组）；
+        新装/未设置默认全选（多卡 + 核显 / 双路都自动显示，各占一组）；
         float_gpus / float_cpus 可多选或只留一张。
         """
         st = self.win.settings or {}
         raw = self._int_list(st.get("float_gpus" if kind == "gpu" else "float_cpus"))
         try:
             if kind == "gpu":
-                devs = (S.gpu_devices() or {}).get("nvidia") or []
-                avail = [int(g.get("index", i)) for i, g in enumerate(devs)]
+                devs = (S.gpu_devices() or {}).get("devices") or []
+                avail = [int(g.get("sidx", i)) for i, g in enumerate(devs)]
             else:
                 socks = S.cpu_sockets() or []
                 avail = [int(x.get("index", i)) for i, x in enumerate(socks)]
@@ -395,6 +396,23 @@ class FloatMonitor(QWidget):
         """
         gpus = self._selected("gpu")
         cpus = self._selected("cpu")
+        devs = {}
+        try:
+            for i, d in enumerate((S.gpu_devices() or {}).get("devices") or []):
+                devs[int(d.get("sidx", i))] = d
+        except Exception:
+            devs = {}
+        # 显卡面板标题：同类只有一张叫「显卡 / 核显」，同类多张才编号（显卡 1 / 显卡 2）
+        gpu_titles = {}
+        totals = {}
+        for i in gpus:
+            sh = (devs.get(i) or {}).get("short") or "显卡"
+            totals[sh] = totals.get(sh, 0) + 1
+        counters = {}
+        for i in gpus:
+            sh = (devs.get(i) or {}).get("short") or "显卡"
+            counters[sh] = counters.get(sh, 0) + 1
+            gpu_titles[i] = sh if totals.get(sh, 1) <= 1 else "%s %d" % (sh, counters[sh])
         out = []
         for gk, gl, ps in self._GROUPS:
             on_ps = [p for p in ps if p[0] in self._on]
@@ -403,10 +421,10 @@ class FloatMonitor(QWidget):
             if gk == "gpu":
                 if len(gpus) > 1:
                     for idx in gpus:
-                        out.append(("gpu#%d" % idx, "显卡 %d" % (idx + 1), gk, idx, on_ps))
+                        out.append(("gpu#%d" % idx, gpu_titles.get(idx, "显卡"), gk, idx, on_ps))
                 else:
                     idx = gpus[0]
-                    out.append((gk, gl if idx == 0 else "显卡 %d" % (idx + 1), gk, idx, on_ps))
+                    out.append((gk, gpu_titles.get(idx, gl), gk, idx, on_ps))
             elif gk == "cpu":
                 if len(cpus) > 1:
                     for idx in cpus:
@@ -1063,6 +1081,40 @@ class FloatMonitor(QWidget):
                         "pcie_gen": r.get("pcie_gen"),
                         "pcie_width": r.get("pcie_width"),
                     })
+            # 统一 GPU 遥测（gpu_telemetry_all：NVIDIA + Intel 核显，按 sidx 对齐）
+            try:
+                _trows = S.gpu_telemetry_all() or []
+            except Exception:
+                _trows = []
+            if _trows:
+                _inst = []
+                for r in _trows:
+                    _is_nv = (r.get("kind") == "nvidia")
+                    _inst.append({
+                        "index": r.get("index"),
+                        "gpu": (r.get("gpu") if r.get("gpu") is not None
+                                else (out.get("gpu") if _is_nv else None)),
+                        "gpu_temp": (r.get("gpu_temp") if r.get("gpu_temp") is not None
+                                     else (out.get("gpu_temp") if _is_nv else None)),
+                        "gpu_mhz": r.get("gpu_mhz"),
+                        "gpu_mem_mhz": r.get("gpu_mem_mhz"),
+                        "vram_used_mb": r.get("vram_used_mb"),
+                        "vram_total_mb": r.get("vram_total_mb"),
+                        "mem_free_mb": r.get("mem_free_mb"),
+                        "power_w": r.get("power_w"),
+                        "power_limit_w": r.get("power_limit_w"),
+                        "power_default_w": r.get("power_default_w"),
+                        "fan_pct": r.get("fan_pct"),
+                        "enc_pct": r.get("enc_pct"),
+                        "dec_pct": r.get("dec_pct"),
+                        "mem_util_pct": r.get("mem_util_pct"),
+                        "pstate": r.get("pstate"),
+                        "max_mhz": r.get("max_mhz"),
+                        "pcie_gen": r.get("pcie_gen"),
+                        "pcie_width": r.get("pcie_width"),
+                    })
+                if _inst:
+                    out["gpu_inst"] = _inst
             try:
                 out["cpu_volt"] = S.cpu_voltage()
             except Exception:

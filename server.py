@@ -7922,6 +7922,303 @@ def _nvidia_smi_bin():
     return None
 
 
+# ---- Intel 核显遥测（IGCL：Intel 显卡驱动自带的 ControlLib.dll）----
+# 官方 Control API（ctlPowerTelemetryGet）能读核显：
+#   gpuEnergyCounter（能耗，J）/ globalActivityCounter（活动秒数）→ 两次采样差值得
+#   功耗(W) 与 利用率(%)；gpuCurrentClockFrequency（MHz）/ gpuVoltage / 风扇；
+#   gpuCurrentTemperature 驱动支持才有（Iris Xe 笔记本驱动报 bSupported=False →
+#   保持 None 显示「—」，不拿 ACPI 热区冒充核显温度；Arc/新驱动可能支持）。
+# ControlLib 缺失/初始化失败 → igcl_devices() 返回 []（该机器退回仅识别核显名）。
+_IGCL = {"tried": False, "lib": None, "h": None, "devs": None,
+         "prev": {}, "lock": threading.Lock(), "t": 0.0, "rows": [],
+         "cls": None}
+_IGCL_TTL = 0.9
+_ENGINE_DETAIL_OK = False
+
+
+def _igcl_ensure():
+    """惰性加载 ControlLib.dll 并 ctlInit / 枚举 Intel 显卡（失败只试一次）。"""
+    if _IGCL["tried"]:
+        return _IGCL["lib"] is not None and _IGCL["h"] is not None
+    _IGCL["tried"] = True
+    try:
+        import ctypes as _ct
+        from ctypes import (c_uint32, c_uint8, c_uint16, c_int32, c_int64,
+                            c_uint64, c_int8, c_int16, c_float, c_double, c_bool,
+                            c_void_p, POINTER, byref, sizeof, Structure, Union)
+        sd = os.environ.get("SystemRoot", r"C:\Windows")
+        pth = os.path.join(sd, "System32", "ControlLib.dll")
+        if not os.path.isfile(pth):
+            return False
+        lib = _ct.WinDLL(pth)
+
+        class _UID(Structure):
+            _fields_ = [("Data1", c_uint32), ("Data2", c_uint16),
+                        ("Data3", c_uint16), ("Data4", c_uint8 * 8)]
+
+        class _InitArgs(Structure):
+            _fields_ = [("Size", c_uint32), ("Version", c_uint8),
+                        ("AppVersion", c_uint32), ("flags", c_uint32),
+                        ("SupportedVersion", c_uint32), ("ApplicationUID", _UID)]
+
+        class _Val(Union):
+            _fields_ = [("data64", c_int64), ("datau64", c_uint64),
+                        ("datadouble", c_double)]
+
+        class _Item(Structure):
+            _fields_ = [("bSupported", c_bool), ("units", c_int32),
+                        ("type", c_int32), ("value", _Val)]
+
+        class _Psu(Structure):
+            _fields_ = [("bSupported", c_bool), ("psuType", c_int32),
+                        ("energyCounter", _Item), ("voltage", _Item)]
+
+        _A = ("timeStamp", "gpuEnergyCounter", "gpuVoltage",
+              "gpuCurrentClockFrequency", "gpuCurrentTemperature",
+              "globalActivityCounter", "renderComputeActivityCounter",
+              "mediaActivityCounter")
+        _B = ("vramEnergyCounter", "vramVoltage", "vramCurrentClockFrequency",
+              "vramCurrentEffectiveFrequency", "vramReadBandwidthCounter",
+              "vramWriteBandwidthCounter", "vramCurrentTemperature")
+        _C = ("gpuVrTemp", "vramVrTemp", "saVrTemp", "gpuEffectiveClock",
+              "gpuOverVoltagePercent", "gpuPowerPercent",
+              "gpuTemperaturePercent", "vramReadBandwidth", "vramWriteBandwidth")
+
+        class _PT(Structure):
+            _fields_ = ([("Size", c_uint32), ("Version", c_uint8)]
+                        + [(n, _Item) for n in _A]
+                        + [("gpuPowerLimited", c_bool),
+                           ("gpuTemperatureLimited", c_bool),
+                           ("gpuCurrentLimited", c_bool),
+                           ("gpuVoltageLimited", c_bool),
+                           ("gpuUtilizationLimited", c_bool)]
+                        + [(n, _Item) for n in _B]
+                        + [("vramPowerLimited", c_bool),
+                           ("vramTemperatureLimited", c_bool),
+                           ("vramCurrentLimited", c_bool),
+                           ("vramVoltageLimited", c_bool),
+                           ("vramUtilizationLimited", c_bool),
+                           ("totalCardEnergyCounter", _Item)]
+                        + [("psu", _Psu * 5), ("fanSpeed", _Item * 5)]
+                        + [(n, _Item) for n in _C])
+
+        lib.ctlInit.argtypes = [POINTER(_InitArgs), POINTER(c_void_p)]
+        lib.ctlInit.restype = c_int32
+        lib.ctlEnumerateDevices.argtypes = [c_void_p, POINTER(c_uint32),
+                                            POINTER(c_void_p)]
+        lib.ctlEnumerateDevices.restype = c_int32
+        lib.ctlPowerTelemetryGet.argtypes = [c_void_p, POINTER(_PT)]
+        lib.ctlPowerTelemetryGet.restype = c_int32
+        lib.ctlClose.argtypes = [c_void_p]
+        lib.ctlClose.restype = c_int32
+
+        h = c_void_p()
+        ok = False
+        for flags in (3, 1):
+            ia = _InitArgs()
+            ia.Size = sizeof(_InitArgs)
+            ia.Version = 0
+            ia.AppVersion = 0x10001
+            ia.flags = flags
+            if lib.ctlInit(byref(ia), byref(h)) == 0 and h.value:
+                ok = True
+                break
+        if not ok:
+            return False
+        n = c_uint32(0)
+        if lib.ctlEnumerateDevices(h, byref(n), None) != 0 or n.value <= 0:
+            try:
+                lib.ctlClose(h)
+            except Exception:
+                pass
+            return False
+        arr = (c_void_p * n.value)()
+        if lib.ctlEnumerateDevices(h, byref(n), arr) != 0:
+            try:
+                lib.ctlClose(h)
+            except Exception:
+                pass
+            return False
+        devs = []
+        for hd in arr:
+            if not hd:
+                continue
+            try:
+                # ctlGetDeviceProperties 要拿 LUID：只声明到 name 就够，按官方头文件布局
+                class _DevProps(Structure):
+                    _fields_ = [
+                        ("Size", c_uint32), ("Version", c_uint8),
+                        ("pDeviceID", c_void_p), ("device_id_size", c_uint32),
+                        ("device_type", c_uint32),
+                        ("supported_subfunction_flags", c_uint32),
+                        ("driver_version", c_uint64),
+                        ("fw_major", c_uint64), ("fw_minor", c_uint64),
+                        ("fw_build", c_uint64),
+                        ("pci_vendor_id", c_uint32), ("pci_device_id", c_uint32),
+                        ("rev_id", c_uint32),
+                        ("num_eus_per_sub_slice", c_uint32),
+                        ("num_sub_slices_per_slice", c_uint32),
+                        ("num_slices", c_uint32),
+                        ("name", _ct.c_char * 100),
+                        ("graphics_adapter_properties", c_uint32),
+                        ("Frequency", c_uint32), ("pci_subsys_id", c_uint16),
+                        ("pci_subsys_vendor_id", c_uint16),
+                        ("bus", c_uint8), ("device", c_uint8), ("func", c_uint8),
+                        ("num_xe_cores", c_uint32), ("reserved", c_uint8 * 108)]
+                lib.ctlGetDeviceProperties.argtypes = [c_void_p, POINTER(_DevProps)]
+                lib.ctlGetDeviceProperties.restype = c_int32
+                buf = c_uint64(0)
+                pr = _DevProps()
+                pr.Size = sizeof(_DevProps)
+                pr.Version = 2
+                pr.pDeviceID = _ct.cast(byref(buf), c_void_p)
+                pr.device_id_size = 8
+                if lib.ctlGetDeviceProperties(hd, byref(pr)) != 0:
+                    continue
+                if pr.device_type != 1:           # 1 = Graphics
+                    continue
+                nm = pr.name.decode("utf-8", "replace").strip()
+                devs.append({"index": len(devs), "handle": hd,
+                             "name": nm or "Intel GPU", "luid": int(buf.value)})
+            except Exception:
+                continue
+        if not devs:
+            try:
+                lib.ctlClose(h)
+            except Exception:
+                pass
+            return False
+        _IGCL.update(lib=lib, h=h, devs=devs,
+                     cls={"PT": _PT, "byref": byref, "sizeof": sizeof})
+        return True
+    except Exception:
+        return False
+
+
+def igcl_devices():
+    """Intel 核显列表：[{index, name, luid}]；无 ControlLib / 无核显 → []。"""
+    with _IGCL["lock"]:
+        if not _igcl_ensure():
+            return []
+        return [{"index": d["index"], "name": d["name"], "luid": d["luid"]}
+                for d in (_IGCL["devs"] or [])]
+
+
+def igcl_telemetry():
+    """Intel 核显遥测（IGCL，0.9s 缓存）：
+    [{index, name, luid, util, gpu_mhz, temp, power_w, energy_j,
+      mem_mhz, fan_pct, volt}]；无核显/不支持 → []。
+
+    功耗 = gpuEnergyCounter 两次采样差 ÷ dt（首次无基线为 None）；
+    利用率 = globalActivityCounter 差 ÷ dt × 100；温度仅驱动上报时非 None。
+    """
+    with _IGCL["lock"]:
+        if not _igcl_ensure():
+            return []
+        now = time.monotonic()
+        if _IGCL["rows"] and now - _IGCL["t"] < _IGCL_TTL:
+            return [dict(r) for r in _IGCL["rows"]]
+        lib = _IGCL["lib"]
+        cls = _IGCL["cls"]
+        byref, sizeof, PT = cls["byref"], cls["sizeof"], cls["PT"]
+        rows = []
+        for d in _IGCL["devs"]:
+            t = PT()
+            t.Size = sizeof(PT)
+            t.Version = 1
+            if lib.ctlPowerTelemetryGet(d["handle"], byref(t)) != 0:
+                continue
+
+            def _v(item):
+                return float(item.value.datadouble) if item.bSupported else None
+
+            e = _v(t.gpuEnergyCounter)
+            act = _v(t.globalActivityCounter)
+            mhz = _v(t.gpuCurrentClockFrequency)
+            temp = _v(t.gpuCurrentTemperature)
+            volt = _v(t.gpuVoltage)
+            memhz = _v(t.vramCurrentClockFrequency)
+            fan = None
+            try:
+                for i in range(5):
+                    fs = _v(t.fanSpeed[i])
+                    if fs is not None and fs > 0:
+                        fan = fs
+                        break
+            except Exception:
+                pass
+            prev = _IGCL["prev"].get(d["luid"])
+            power = util = None
+            if prev is not None:
+                dt = now - prev[0]
+                if dt >= 0.25:
+                    if e is not None and prev[1] is not None and e >= prev[1]:
+                        power = max(0.0, (e - prev[1]) / dt)
+                    if act is not None and prev[2] is not None and act >= prev[2]:
+                        util = max(0.0, min(100.0, (act - prev[2]) / dt * 100.0))
+            _IGCL["prev"][d["luid"]] = (now, e, act)
+            rows.append({"index": d["index"], "name": d["name"],
+                         "luid": d["luid"], "util": util, "gpu_mhz": mhz,
+                         "temp": temp, "power_w": power, "energy_j": e,
+                         "mem_mhz": memhz, "fan_pct": fan, "volt": volt})
+        _IGCL.update(t=now, rows=rows)
+        return [dict(r) for r in rows]
+
+
+# ---- GPU Adapter Memory（PDH；核显共享内存占用 / NVIDIA 也可用）----
+_GPU_MEM = {"t": 0.0, "q": None, "inst": None, "v": {}}
+_GPU_MEM_LOCK = threading.Lock()
+_GPU_MEM_TTL = 0.9
+
+
+def gpu_adapter_memory():
+    """{luid: {shared, dedicated, committed}}（字节）；实例变化自动重建查询。"""
+    now = time.time()
+    with _GPU_MEM_LOCK:
+        if _GPU_MEM["q"] is not None and now - _GPU_MEM["t"] < _GPU_MEM_TTL:
+            return {k: dict(v) for k, v in _GPU_MEM["v"].items()}
+        out = {}
+        try:
+            insts = list(pdh_instances("GPU Adapter Memory") or [])
+            if _GPU_MEM["q"] is None or _GPU_MEM.get("inst") != insts:
+                if _GPU_MEM["q"] is not None:
+                    try:
+                        _GPU_MEM["q"].close()
+                    except Exception:
+                        pass
+                paths = []
+                for it in insts:
+                    b = "\\GPU Adapter Memory(%s)" % it
+                    paths += [b + "\\Shared Usage", b + "\\Dedicated Usage",
+                              b + "\\Total Committed"]
+                q = _PdhQuery(paths)
+                _GPU_MEM["q"] = q if q.open() else None
+                _GPU_MEM["inst"] = insts
+                _GPU_MEM["v"] = {}
+                if _GPU_MEM["q"] is None:
+                    _GPU_MEM["t"] = now
+                    return {}
+            q = _GPU_MEM["q"]
+            vals = q.collect_and_read() or {}
+            for it in insts:
+                lu = _gpu_luid_of(it)
+                if lu is None:
+                    continue
+                b = "\\GPU Adapter Memory(%s)" % it
+                sh = vals.get(b + "\\Shared Usage")
+                de = vals.get(b + "\\Dedicated Usage")
+                co = vals.get(b + "\\Total Committed")
+                if sh is None and de is None and co is None:
+                    continue
+                out[lu] = {"shared": max(0.0, sh or 0.0),
+                           "dedicated": max(0.0, de or 0.0),
+                           "committed": max(0.0, co or 0.0)}
+        except Exception:
+            out = {}
+        _GPU_MEM.update(t=now, v=out)
+        return {k: dict(v) for k, v in out.items()}
+
+
 # ---- NVIDIA 显存 / 功耗（悬浮窗用；独立函数，不动 _nvidia_smi 的既有字段）----
 _NV_EXTRA = {"t": 0.0, "v": None}
 _NV_EXTRA_TTL = 5.0
@@ -8042,14 +8339,18 @@ def gpu_nv_extra(idx=0):
 
 
 def gpu_devices():
-    """自动识别显示适配器（过滤虚拟显示 / 基础渲染器）：
+    """自动识别显示设备：
 
-    {"nvidia": [{index, name, vendor, monitorable: True}, ...],
-     "others": [{name, vendor, monitorable: False}, ...],
-     "devices": [...]}
+    {"nvidia": [{kind, index, name, vendor, short, monitorable, luid, sidx}, ...],
+     "intel":  [{... 核显（IGCL 可读）...}],
+     "others": [{name, vendor, monitorable: False}],
+     "devices": [可监测设备按统一序号 sidx 排列（NVIDIA 先、核显后）]}
 
-    nvidia 项来自 nvidia-smi（可监测全部指标），index 与 gpu_nv_all() 行号一致；
-    others 是 DX 适配器里没有 NVML 的核显/独显（仅识别名称，指标不支持）。
+    - NVIDIA：nvidia-smi 可读全部指标；
+    - Intel 核显：由 IGCL(ControlLib.dll) 识别，可读占用/共享内存/功耗(能耗差值)/
+      频率（温度/风扇看驱动是否上报，Iris Xe 笔记本驱动报不支持）；
+    - others：DX 适配器里既非 NVIDIA 又非 Intel 可监测设备的项（一般只剩 AMD 独显 /
+      虚拟显示被过滤）—— 仅识别名称，不支持详细指标。
     """
     nv = []
     try:
@@ -8062,12 +8363,26 @@ def gpu_devices():
             gi = int(g.get("index")) if g.get("index") is not None else i
         except (TypeError, ValueError):
             gi = i
-        out_nv.append({"index": gi, "name": g.get("name") or ("NVIDIA GPU %d" % (gi + 1)),
-                       "vendor": "NVIDIA", "monitorable": True})
+        out_nv.append({"kind": "nvidia", "index": gi,
+                       "name": g.get("name") or ("NVIDIA GPU %d" % (gi + 1)),
+                       "vendor": "NVIDIA", "short": "显卡", "monitorable": True,
+                       "luid": None})
     out_nv.sort(key=lambda x: x["index"])
+    out_intel = []
+    try:
+        for d in igcl_devices():
+            out_intel.append({"kind": "intel", "index": d["index"],
+                              "name": d["name"] or "Intel GPU",
+                              "vendor": "Intel", "short": "核显",
+                              "monitorable": True, "luid": d.get("luid")})
+    except Exception:
+        out_intel = []
+    devs = out_nv + out_intel
+    for i, d in enumerate(devs):
+        d["sidx"] = i
     others = []
     try:
-        names = {(x["name"] or "").strip().lower() for x in out_nv}
+        names = {(x["name"] or "").strip().lower() for x in devs}
         for nm in sorted(set((_dx_adapters() or {}).values())):
             low = (nm or "").strip().lower()
             if not low or "basic render" in low or "microsoft basic" in low:
@@ -8076,14 +8391,131 @@ def gpu_devices():
                 continue
             if "virtual" in low:
                 continue
-            vendor = ("Intel" if "intel" in low else
-                      ("AMD" if ("amd" in low or "radeon" in low) else ""))
-            others.append({"name": nm.strip(), "vendor": vendor, "monitorable": False})
+            vendor = ("AMD" if ("amd" in low or "radeon" in low) else
+                      ("Intel" if "intel" in low else ""))
+            others.append({"name": nm.strip(), "vendor": vendor,
+                           "monitorable": False, "index": None})
     except Exception:
         others = []
-    return {"nvidia": out_nv, "others": others,
-            "devices": out_nv + [dict(x, index=None) for x in others]}
+    return {"nvidia": out_nv, "intel": out_intel, "others": others,
+            "devices": devs}
 
+
+def gpu_telemetry_all():
+    """统一 GPU 遥测列表（顺序/索引 = gpu_devices()['devices'] 的 sidx）。
+
+    每项字段与 old gpu_nv_all 对齐并补统一字段：
+    index, kind, name, luid, gpu, gpu_temp, gpu_mhz, gpu_mem_mhz,
+    vram_used_mb, vram_total_mb, mem_free_mb, power_w, power_limit_w,
+    power_default_w, fan_pct, enc_pct, dec_pct, mem_util_pct, pstate,
+    max_mhz, pcie_gen, pcie_width。
+
+    Intel 核显：利用率/频率/功耗/温度来自 IGCL；显存=共享内存占用（上限按系统
+    物理内存一半，与任务管理器「共享 GPU 内存」口径一致）；编码/解码来自 PDH
+    GPU Engine 的 videoencode/videodecode 引擎。
+    """
+    devs = (gpu_devices() or {}).get("devices") or []
+    if not devs:
+        return []
+    try:
+        nv_rows = gpu_nv_all() or []
+    except Exception:
+        nv_rows = []
+    try:
+        it_rows = igcl_telemetry() or []
+    except Exception:
+        it_rows = []
+    intel = {}
+    for r in it_rows:
+        if r.get("luid") is not None:
+            intel[int(r["luid"])] = r
+    try:
+        eng = _gpu_engine_utils() or {}
+    except Exception:
+        eng = {}
+    detail = dict(_GPU_ENGINE_DETAIL or {})
+    try:
+        mem = gpu_adapter_memory() or {}
+    except Exception:
+        mem = {}
+    total_phys = None
+    try:
+        total_phys = int(mem_status().ullTotalPhys)
+    except Exception:
+        total_phys = None
+    out = []
+    nv_i = 0
+    for dv in devs:
+        row = {"index": dv.get("sidx"), "kind": dv.get("kind"),
+               "name": dv.get("name"), "luid": dv.get("luid"),
+               "gpu": None, "gpu_temp": None, "gpu_mhz": None,
+               "gpu_mem_mhz": None, "vram_used_mb": None, "vram_total_mb": None,
+               "mem_free_mb": None, "power_w": None, "power_limit_w": None,
+               "power_default_w": None, "power_max_w": None, "fan_pct": None,
+               "enc_pct": None, "dec_pct": None, "mem_util_pct": None,
+               "pstate": None, "max_mhz": None, "pcie_gen": None,
+               "pcie_width": None}
+        if dv.get("kind") == "nvidia":
+            i = nv_i
+            nv_i += 1
+            r = nv_rows[i] if i < len(nv_rows) else {}
+            row.update({
+                "gpu": r.get("util_gpu"),
+                "gpu_temp": r.get("temp_gpu"),
+                "gpu_mhz": r.get("gpu_mhz"),
+                "gpu_mem_mhz": r.get("mem_mhz"),
+                "vram_used_mb": r.get("mem_used_mb"),
+                "vram_total_mb": r.get("mem_total_mb"),
+                "mem_free_mb": r.get("mem_free_mb"),
+                "power_w": r.get("power_w"),
+                "power_limit_w": r.get("power_limit_w"),
+                "power_default_w": r.get("power_default_w"),
+                "power_max_w": r.get("power_max_w"),
+                "fan_pct": r.get("fan_pct"),
+                "enc_pct": r.get("enc_pct"),
+                "dec_pct": r.get("dec_pct"),
+                "mem_util_pct": r.get("mem_util_pct"),
+                "pstate": r.get("pstate"),
+                "max_mhz": r.get("max_mhz"),
+                "pcie_gen": r.get("pcie_gen"),
+                "pcie_width": r.get("pcie_width"),
+            })
+        else:
+            lu = dv.get("luid")
+            t = intel.get(int(lu)) if lu is not None else {}
+            e = eng.get(int(lu)) if lu is not None else None
+            m = mem.get(int(lu)) if lu is not None else None
+            util = t.get("util")
+            if util is None and e is not None:
+                util = max(0.0, min(100.0, float(e)))
+            used_mb = total_mb = free_mb = None
+            if m and total_phys:
+                used_b = float(m.get("shared") or 0.0)
+                if used_b <= 0.0:
+                    used_b = float(m.get("committed") or 0.0)
+                lim = float(total_phys) / 2.0
+                if lim > 0:
+                    used_mb = round(used_b / 1048576.0, 1)
+                    total_mb = round(lim / 1048576.0, 1)
+                    free_mb = round(max(0.0, total_mb - used_mb), 1)
+            dd = detail.get(int(lu)) if lu is not None else None
+            enc = dec = None
+            if isinstance(dd, dict):
+                if dd.get("videoencode") is not None:
+                    enc = round(float(dd["videoencode"]), 1)
+                if dd.get("videodecode") is not None:
+                    dec = round(float(dd["videodecode"]), 1)
+            row.update({
+                "gpu": util, "gpu_temp": t.get("temp"),
+                "gpu_mhz": t.get("gpu_mhz"),
+                "gpu_mem_mhz": t.get("mem_mhz"),
+                "vram_used_mb": used_mb, "vram_total_mb": total_mb,
+                "mem_free_mb": free_mb, "power_w": t.get("power_w"),
+                "fan_pct": t.get("fan_pct"), "enc_pct": enc, "dec_pct": dec,
+                "max_mhz": t.get("max_mhz"), "pstate": None,
+            })
+        out.append(row)
+    return out
 
 # ---- 系统性能快照（PSAPI K32GetPerformanceInfo；无子进程，~0.1ms）----
 def sys_perfinfo():
@@ -8792,8 +9224,12 @@ def _gpu_pid_of(inst):
     return int(m.group(1)) if m else None
 
 
+_GPU_ENGINE_DETAIL = {}
+
+
 def _gpu_engine_utils():
-    """1s 采样：返回 {luid_int: 占用%}，同时把 {pid: 占用%} 写入 _GPU_BY_PID。
+    """1s 采样：返回 {luid_int: 占用%}，同时把 {pid: 占用%} 写入 _GPU_BY_PID，
+    每 LUID 每引擎类型（3d/videodecode/videoencode/copy…）明细写入 _GPU_ENGINE_DETAIL。
     会因 PDH 速率计数器没有新基线得到全 0，覆盖掉 _GPU_BY_PID。"""
     if _pdh is None:
         return {}
@@ -8822,18 +9258,26 @@ def _gpu_engine_utils():
         _gpu_conn["lt"] = now
     agg = {}
     by_pid = {}
+    detail = {}
     for p, v in vals.items():
         if v:
             fv = float(v)
             lu = _gpu_luid_of(p)
             if lu is not None:
                 agg[lu] = min(100.0, agg.get(lu, 0.0) + fv)
+                if "engtype_" in p:
+                    typ = p.rsplit("engtype_", 1)[-1].strip().lower()
+                    if typ:
+                        d = detail.setdefault(lu, {})
+                        d[typ] = min(100.0, d.get(typ, 0.0) + fv)
             pid = _gpu_pid_of(p)
             if pid is not None:
                 by_pid[pid] = min(100.0, by_pid.get(pid, 0.0) + fv)
     _gpu_conn["last"] = agg
     _GPU_BY_PID.clear()
     _GPU_BY_PID.update(by_pid)
+    _GPU_ENGINE_DETAIL.clear()
+    _GPU_ENGINE_DETAIL.update(detail)
     return agg
 
 

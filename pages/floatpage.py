@@ -171,7 +171,7 @@ class FloatPage(Page):
         # ---- 监控设备（自动识别本机 GPU / CPU 插槽；多卡多路可多选）----
         fdev, vdev = card("监控设备（自动识别）")
         try:
-            self.gpu_devs = (S.gpu_devices() or {}).get("nvidia") or []
+            self.gpu_devs = (S.gpu_devices() or {}).get("devices") or []
         except Exception:
             self.gpu_devs = []
         try:
@@ -195,9 +195,16 @@ class FloatPage(Page):
         col_g = QVBoxLayout()
         col_g.setSpacing(3)
         for gi, g in enumerate(self.gpu_devs):
-            _idx = int(g.get("index", gi))
-            cb = QCheckBox("显卡 %d：%s" % (_idx + 1, g.get("name") or ("GPU %d" % (_idx + 1))))
-            cb.setToolTip("自动识别到的可监测显卡（NVIDIA）；多张卡可都勾选，悬浮窗会按「显卡 1 / 显卡 2」分组显示")
+            _idx = int(g.get("sidx", gi))
+            _sh = g.get("short") or "显卡"
+            cb = QCheckBox("%s %d：%s" % (_sh, _idx + 1,
+                                          g.get("name") or ("GPU %d" % (_idx + 1))))
+            if g.get("kind") == "intel":
+                cb.setToolTip("Intel 核显（IGCL）：可读占用 / 共享内存 / 功耗 / 频率；"
+                              "温度与风扇看驱动是否上报（不支持显示 —）")
+            else:
+                cb.setToolTip("自动识别到的可监测显卡（NVIDIA）；多张卡/核显可都勾选，"
+                              "悬浮窗会按设备各占一组（显卡 1 / 核显 2 …）")
             cb.toggled.connect(lambda _c=False: self._apply_devices())
             col_g.addWidget(cb)
             self.gpu_dev_cbs[_idx] = cb
@@ -247,8 +254,8 @@ class FloatPage(Page):
         rd_c.addStretch(1)
         vdev.addLayout(rd_c)
         vdev.addWidget(notice(
-            "自动识别本机显卡与 CPU 插槽；悬浮窗打开前就按这里的选择准备数据，"
-            "多卡/双路各占一组。虚拟显示器与核显不混入。", "info"))
+            "自动识别本机显卡（含 Intel 核显）与 CPU 插槽；悬浮窗打开前就按这里的选择"
+            "准备数据，多卡/双路各占一组。虚拟显示器不混入。", "info"))
         root.addWidget(fdev)
 
         # ---- 显示的信息参数（按单项 + 子分类分组：负载 / 温度 / 频率 / 显存 / 功耗…）----

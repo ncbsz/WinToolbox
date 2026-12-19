@@ -6082,6 +6082,9 @@ try:
     chk("_maybe_show_float" in _app_src and '"float_on"' in _app_src,
         "启动时按上次状态恢复（float_on）")
     # 行为：show → 定时器启动；hide → 停止
+    _had_fgpus101 = "float_gpus" in (win.settings or {})
+    _old_fgpus101 = (win.settings or {}).get("float_gpus")
+    win.settings["float_gpus"] = [0]      # 本机默认为 显卡+核显；旧单卡断言固定 NVIDIA 0
     _fw = _FW.FloatMonitor(win)
     _fw.setAttribute(_QtFW.WA_DontShowOnScreen, True)
     _fw.refresh = lambda: None          # 不真取数（首次 PDH 冷启动 2.7s），只验显隐
@@ -6289,6 +6292,10 @@ try:
         "自定义色在菜单里显示「当前自定义 #22D3EE」（不可点提示）")
     _fw.set_text_color("")
     _fw.set_bg(_old_bg)
+    if _had_fgpus101:
+        win.settings["float_gpus"] = _old_fgpus101
+    else:
+        (win.settings or {}).pop("float_gpus", None)
     _fw.hide()
     _fw.deleteLater()
 except Exception as _e:
@@ -6345,14 +6352,56 @@ try:
                                   ("util_gpu", "temp_gpu", "mem_free_mb",
                                    "max_mhz", "power_default_w"))),
         "gpu_nv_all：每卡含 util_gpu / temp_gpu / mem_free_mb / max_mhz / power_default_w")
+    _igc_dev101 = S.igcl_devices()
+    _gd101b = S.gpu_devices()
+    _devs101 = _gd101b.get("devices") or []
+    chk("ControlLib.dll" in _sv_src and "ctlPowerTelemetryGet" in _sv_src
+        and "def igcl_telemetry(" in _sv_src and "def gpu_adapter_memory(" in _sv_src
+        and "def gpu_telemetry_all(" in _sv_src,
+        "server：IGCL(ControlLib.dll) 核显遥测 / PDH 共享显存 / 统一 gpu_telemetry_all")
+    chk("S.gpu_telemetry_all()" in _fwsrc,
+        "floatwin 慢路用统一 GPU 遥测（NVIDIA + 核显同一 gpu_inst 结构）")
+    chk(isinstance(_igc_dev101, list)
+        and all(isinstance(d.get("luid"), int) for d in _igc_dev101),
+        "igcl_devices：ControlLib.dll(IGCL) 识别 Intel 核显（%d 个）" % len(_igc_dev101))
+    chk(len(_devs101) == len(_gd101b.get("nvidia") or []) + len(_igc_dev101)
+        and all(d.get("kind") in ("nvidia", "intel") and d.get("monitorable")
+                for d in _devs101)
+        and all(not g.get("monitorable") for g in (_gd101b.get("others") or [])),
+        "gpu_devices['devices'] = NVIDIA + Intel 核显统一设备（%d 个）" % len(_devs101))
+    if _igc_dev101:
+        _tel1_101 = S.gpu_telemetry_all()
+        pump(1.05)
+        _tel2_101 = S.gpu_telemetry_all()
+        _it101 = next((r for r in _tel2_101 if r.get("kind") == "intel"), None)
+        chk(_it101 is not None and _it101.get("gpu") is not None
+            and _it101.get("gpu_mhz") is not None
+            and (_it101.get("vram_total_mb") or 0) > 0
+            and _it101.get("power_w") is not None,
+            "gpu_telemetry_all 核显行：占用 %.0f%% / 频率 %.0fMHz / 共享内存 %s/%sMB / 功耗 %.1fW / 温度=%s"
+            % (_it101.get("gpu") or 0, _it101.get("gpu_mhz") or 0,
+               _it101.get("vram_used_mb"), _it101.get("vram_total_mb"),
+               _it101.get("power_w") or 0,
+               ("%.0f℃" % _it101["gpu_temp"]) if _it101.get("gpu_temp") is not None
+               else "驱动未上报(—)"))
+        chk(len(_tel2_101) == len(_devs101),
+            "gpu_telemetry_all 与 devices 一一对应（%d 项）" % len(_tel2_101))
 
     # 多 GPU + 双路 CPU 模拟（数据各归各组不串）
     _ogd, _ocs = S.gpu_devices, S.cpu_sockets
     try:
-        S.gpu_devices = lambda: {"nvidia": [
-            {"index": 0, "name": "GPU A", "vendor": "NVIDIA", "monitorable": True},
-            {"index": 1, "name": "GPU B", "vendor": "NVIDIA", "monitorable": True}],
-            "others": [], "devices": []}
+        S.gpu_devices = lambda: {
+            "nvidia": [
+                {"kind": "nvidia", "index": 0, "name": "GPU A", "vendor": "NVIDIA",
+                 "short": "显卡", "monitorable": True, "luid": None, "sidx": 0},
+                {"kind": "nvidia", "index": 1, "name": "GPU B", "vendor": "NVIDIA",
+                 "short": "显卡", "monitorable": True, "luid": None, "sidx": 1}],
+            "intel": [], "others": [],
+            "devices": [
+                {"kind": "nvidia", "index": 0, "name": "GPU A", "vendor": "NVIDIA",
+                 "short": "显卡", "monitorable": True, "luid": None, "sidx": 0},
+                {"kind": "nvidia", "index": 1, "name": "GPU B", "vendor": "NVIDIA",
+                 "short": "显卡", "monitorable": True, "luid": None, "sidx": 1}]}
         S.cpu_sockets = lambda: [
             {"index": 0, "name": "CPU A", "cores": 8, "logical": 16},
             {"index": 1, "name": "CPU B", "cores": 8, "logical": 16}]
@@ -6410,8 +6459,8 @@ try:
             "两张显卡数据各归各组（10%%/88%%、4.0/12.0G、250W、1980MHz）+ 网络上下行")
         _wm.settings["float_gpus"] = [1]
         _fmw.set_cpus([1])
-        chk([(p[0], p[1]) for p in _fmw._panels][:2] == [("cpu", "CPU 2"), ("gpu", "显卡 2")],
-            "只选第二颗 CPU / 第二张显卡：面板标题变 CPU 2 / 显卡 2")
+        chk([(p[0], p[1]) for p in _fmw._panels][:2] == [("cpu", "CPU 2"), ("gpu", "显卡")],
+            "只选第二颗 CPU / 第二张显卡：面板标题变 CPU 2 / 显卡（同类只选一张不编号）")
         chk(_fmw._pvals["gpu"].text() == "88%" and _fmw._pvals["cpu"].text() == "77%",
             "单选 GPU 2 / CPU 2 时显示的是第 2 个实例的读数（88%% / 77%%）")
         _fmw.deleteLater()
@@ -7584,22 +7633,35 @@ try:
     chk(_fp.lb_color_note.isHidden(),
         "深色主题实底（#121826）+ 白字对比 17.7 → 正常，无提示")
     _w102.dark = False
-    chk(len(_fp.gpu_dev_cbs) == len((S.gpu_devices() or {}).get("nvidia") or [])
+    _gdev_page102 = (S.gpu_devices() or {}).get("devices") or []
+    chk(len(_fp.gpu_dev_cbs) == len(_gdev_page102) and len(_gdev_page102) >= 1
         and hasattr(_fp, "cpu_dev_cbs"),
-        "设置页「监控设备」自动读取：显卡复选框 %d 个 / CPU 复选框 %d 个（单路不拆）"
+        "设置页「监控设备」自动读取：设备复选框 %d 个（NVIDIA + 核显）/ CPU 复选框 %d 个"
         % (len(_fp.gpu_dev_cbs), len(_fp.cpu_dev_cbs)))
+    if any((d.get("kind") == "intel") for d in _gdev_page102):
+        _labs_g102 = " | ".join(cb.text() for cb in _fp.gpu_dev_cbs.values())
+        chk("核显" in _labs_g102 and "显卡" in _labs_g102,
+            "设置页显卡列表同时列出 显卡 与 核显（%s）" % _labs_g102)
     if _fp.gpu_dev_cbs:
-        _kg102 = next(iter(_fp.gpu_dev_cbs))
-        _fp.gpu_dev_cbs[_kg102].setChecked(False)
-        chk(_fp.gpu_dev_cbs[_kg102].isChecked(),
-            "只有一张显卡时取消勾选被弹回（至少留一张）")
+        for _cb102 in _fp.gpu_dev_cbs.values():
+            _cb102.setChecked(False)
+        chk(sum(1 for cb in _fp.gpu_dev_cbs.values() if cb.isChecked()) >= 1,
+            "显卡全部取消被弹回（至少保留一个设备）")
     # 双卡 + 双路模拟：勾选/取消写 float_gpus / float_cpus 并作用到悬浮窗
     _ogd102, _ocs102 = S.gpu_devices, S.cpu_sockets
     try:
-        S.gpu_devices = lambda: {"nvidia": [
-            {"index": 0, "name": "GPU A", "vendor": "NVIDIA", "monitorable": True},
-            {"index": 1, "name": "GPU B", "vendor": "NVIDIA", "monitorable": True}],
-            "others": [], "devices": []}
+        S.gpu_devices = lambda: {
+            "nvidia": [
+                {"kind": "nvidia", "index": 0, "name": "GPU A", "vendor": "NVIDIA",
+                 "short": "显卡", "monitorable": True, "luid": None, "sidx": 0},
+                {"kind": "nvidia", "index": 1, "name": "GPU B", "vendor": "NVIDIA",
+                 "short": "显卡", "monitorable": True, "luid": None, "sidx": 1}],
+            "intel": [], "others": [],
+            "devices": [
+                {"kind": "nvidia", "index": 0, "name": "GPU A", "vendor": "NVIDIA",
+                 "short": "显卡", "monitorable": True, "luid": None, "sidx": 0},
+                {"kind": "nvidia", "index": 1, "name": "GPU B", "vendor": "NVIDIA",
+                 "short": "显卡", "monitorable": True, "luid": None, "sidx": 1}]}
         S.cpu_sockets = lambda: [
             {"index": 0, "name": "CPU A", "cores": 8, "logical": 16},
             {"index": 1, "name": "CPU B", "cores": 8, "logical": 16}]
