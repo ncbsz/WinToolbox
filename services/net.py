@@ -1492,13 +1492,22 @@ def net_adapters(force=False):
 
 
 _NET_VIRTUAL_KEYS = ("virtual", "vmware", "hyper-v", "loopback", "bluetooth",
-                     "tap", "vpn", "wintun", "radmin")
+                     "tap", "vpn", "wintun", "radmin", "meta tunnel",
+                     "wireguard", "zerotier", "tailscale", "parsec",
+                     "todesk", "sunlogin", "oray", "sangfor", "easyconnect",
+                     "teredo", "isatap", "npcap", "pseudo", "loopback",
+                     "anyconnect", "fortinet", "clash", "mihomo", "sing-box",
+                     "tap-windows", "openvpn", "softether", "nordlynx")
 
 
 def _net_is_virtual(a):
     """虚拟/隧道网卡（VMware、VPN、蓝牙 PAN、加速器 TAP…）不该出现在网卡选择里。"""
     d = ((a or {}).get("desc") or "").lower()
-    return any(k in d for k in _NET_VIRTUAL_KEYS)
+    if any(k in d for k in _NET_VIRTUAL_KEYS):
+        return True
+    # 名字里带 VPN/虚拟的也算（如「Radmin VPN」「Meta Tunnel」）
+    nm = ((a or {}).get("name") or "").lower()
+    return any(k in nm for k in ("vpn", "meta", "virtual", "tunnel"))
 
 
 def _pick_primary(adapters):
@@ -1525,25 +1534,30 @@ def _net_norm(s):
 
 
 def _net_span_of(adapter, spans):
-    """按驱动描述把某张网卡对到它的 PDH 实例。
+    """把某张网卡对到 PDH 实例的实时速率。
+
+    实例名可能是「驱动描述」（通常）也可能是「连接名」—— 两种都试，
+    否则 items 里的每张网卡 rx/tx 全是 None（悬浮窗曾经因此网络上下行显示 —）。
     """
     if not spans:
         return None
-    desc = (adapter or {}).get("desc") or ""
-    if not desc:
-        return None
-    if desc in spans:
-        return spans[desc]
-    nd = _net_norm(desc)
-    if not nd:
-        return None
-    for k, v in spans.items():            # ① 归一化后完全相等
-        if _net_norm(k) == nd:
-            return v
-    for k, v in spans.items():            # ② 前缀 / 包含
-        nk = _net_norm(k)
-        if nk.startswith(nd) or nd.startswith(nk):
-            return v
+    keys = [(adapter or {}).get("desc") or "", (adapter or {}).get("name") or ""]
+    for raw in keys:
+        raw = (raw or "").strip()
+        if not raw:
+            continue
+        if raw in spans:
+            return spans[raw]
+        nd = _net_norm(raw)
+        if not nd:
+            continue
+        for k, v in spans.items():            # ① 归一化后完全相等
+            if _net_norm(k) == nd:
+                return v
+        for k, v in spans.items():            # ② 前缀 / 包含
+            nk = _net_norm(k)
+            if nk.startswith(nd) or nd.startswith(nk):
+                return v
     return None
 
 
@@ -1585,7 +1599,23 @@ def net_info():
         warming = bool(_net_state.get("warming"))
 
     rx = tx = bw = None
-    hit = _match_net_instance(primary, spans, None)
+    hit = _net_span_of(primary, spans)
+    # 主网卡（按协商速率选的那张）没流量/对不上实例时，改取所有物理在线网卡里
+    # 真正有流量的那张 —— 虚拟网卡（代理 TUN、VPN）已被过滤，不会被选中。
+    if hit is None or ((hit.get("rx") or 0.0) + (hit.get("tx") or 0.0) <= 0.0):
+        best_a = best_h = None
+        best_v = 0.0
+        for a in adapters:
+            if _net_is_virtual(a):
+                continue
+            h = _net_span_of(a, spans)
+            if h is None:
+                continue
+            v = (h.get("rx") or 0.0) + (h.get("tx") or 0.0)
+            if best_h is None or v > best_v:
+                best_a, best_h, best_v = a, h, v
+        if best_h is not None:
+            primary, hit = best_a, best_h
     if hit:
         rx = round(hit.get("rx") or 0.0, 3)
         tx = round(hit.get("tx") or 0.0, 3)

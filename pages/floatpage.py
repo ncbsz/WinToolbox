@@ -3,7 +3,7 @@
 
 所有设置都实时作用于桌面小窗（`win._float`），并写入 `win.settings`
 （float_on / float_top / float_corner / float_pos / float_opacity /
-float_mode / float_rows / float_fs）；小窗没打开时只写 settings，下次打开生效。
+float_mode / float_rows / float_fs / float_gpus / float_cpus）；小窗没打开时只写 settings，下次打开生效。
 """
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
@@ -15,6 +15,7 @@ from ui_base import Page, settings_save
 from ui_kit import btn, card, notice, pill
 from ui_widgets import restyle
 from floatwin import FloatMonitor, _custom_color_ok
+import server as S
 import theme as T
 
 _CORNERS = (("tl", "左上"), ("tr", "右上"), ("bl", "左下"), ("br", "右下"))
@@ -167,7 +168,90 @@ class FloatPage(Page):
         v1.addWidget(self.lb_color_note)
         root.addWidget(f1)
 
-        # ---- 显示的信息参数（按单项分组：CPU / 显卡 / 内存 / 磁盘 / 网络 / 系统）----
+        # ---- 监控设备（自动识别本机 GPU / CPU 插槽；多卡多路可多选）----
+        fdev, vdev = card("监控设备（自动识别）")
+        try:
+            self.gpu_devs = (S.gpu_devices() or {}).get("nvidia") or []
+        except Exception:
+            self.gpu_devs = []
+        try:
+            self.gpu_others = (S.gpu_devices() or {}).get("others") or []
+        except Exception:
+            self.gpu_others = []
+        try:
+            self.cpu_socks = S.cpu_sockets() or []
+        except Exception:
+            self.cpu_socks = []
+        if not self.cpu_socks:
+            self.cpu_socks = [{"index": 0, "name": "CPU", "cores": 0, "logical": 0}]
+
+        self.gpu_dev_cbs = {}
+        rd_g = QHBoxLayout()
+        rd_g.setSpacing(12)
+        lb_gd = QLabel("显卡：")
+        lb_gd.setMinimumWidth(52)
+        lb_gd.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        rd_g.addWidget(lb_gd)
+        col_g = QVBoxLayout()
+        col_g.setSpacing(3)
+        for gi, g in enumerate(self.gpu_devs):
+            _idx = int(g.get("index", gi))
+            cb = QCheckBox("显卡 %d：%s" % (_idx + 1, g.get("name") or ("GPU %d" % (_idx + 1))))
+            cb.setToolTip("自动识别到的可监测显卡（NVIDIA）；多张卡可都勾选，悬浮窗会按「显卡 1 / 显卡 2」分组显示")
+            cb.toggled.connect(lambda _c=False: self._apply_devices())
+            col_g.addWidget(cb)
+            self.gpu_dev_cbs[_idx] = cb
+        if not self.gpu_devs:
+            _lb_none = QLabel("未检测到可监测的 NVIDIA 显卡（仅 NVIDIA 支持功耗/频率/显存等详细指标）")
+            _lb_none.setObjectName("Muted")
+            col_g.addWidget(_lb_none)
+        if self.gpu_others:
+            _names = "、".join((g.get("name") or "?") for g in self.gpu_others[:4])
+            _lb_oth = QLabel("仅识别（不支持详细指标）：" + _names)
+            _lb_oth.setObjectName("Muted")
+            _lb_oth.setWordWrap(True)
+            col_g.addWidget(_lb_oth)
+        rd_g.addLayout(col_g)
+        rd_g.addStretch(1)
+        vdev.addLayout(rd_g)
+
+        rd_c = QHBoxLayout()
+        rd_c.setSpacing(12)
+        lb_cd = QLabel("处理器：")
+        lb_cd.setMinimumWidth(52)
+        lb_cd.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        rd_c.addWidget(lb_cd)
+        col_c = QVBoxLayout()
+        col_c.setSpacing(3)
+        if len(self.cpu_socks) <= 1:
+            _sk = self.cpu_socks[0]
+            _txt = "1 颗：%s" % (_sk.get("name") or "CPU")
+            if _sk.get("cores") or _sk.get("logical"):
+                _txt += "（%s 核 %s 线程）" % (_sk.get("cores") or "?", _sk.get("logical") or "?")
+            _lb_c = QLabel(_txt)
+            col_c.addWidget(_lb_c)
+            self.cpu_dev_cbs = {}
+        else:
+            self.cpu_dev_cbs = {}
+            for si, sk in enumerate(self.cpu_socks):
+                _idx = int(sk.get("index", si))
+                _txt = "CPU %d：%s" % (_idx + 1, sk.get("name") or "CPU")
+                if sk.get("cores") or sk.get("logical"):
+                    _txt += "（%s 核 %s 线程）" % (sk.get("cores") or "?", sk.get("logical") or "?")
+                cb = QCheckBox(_txt)
+                cb.setToolTip("自动识别到的物理 CPU 插槽；双路可都勾选，悬浮窗会按「CPU 1 / CPU 2」分组显示")
+                cb.toggled.connect(lambda _c=False: self._apply_devices())
+                col_c.addWidget(cb)
+                self.cpu_dev_cbs[_idx] = cb
+        rd_c.addLayout(col_c)
+        rd_c.addStretch(1)
+        vdev.addLayout(rd_c)
+        vdev.addWidget(notice(
+            "自动识别本机显卡与 CPU 插槽；悬浮窗打开前就按这里的选择准备数据，"
+            "多卡/双路各占一组。虚拟显示器与核显不混入。", "info"))
+        root.addWidget(fdev)
+
+        # ---- 显示的信息参数（按单项 + 子分类分组：负载 / 温度 / 频率 / 显存 / 功耗…）----
         f2, v2 = card("显示的信息参数")
         rp = QHBoxLayout()
         rp.setSpacing(8)
@@ -184,25 +268,53 @@ class FloatPage(Page):
         rp.addStretch(1)
         v2.addLayout(rp)
         self.row_cbs = {}
+        try:
+            _dark_now = bool(getattr(self.win, "dark", False))
+        except Exception:
+            _dark_now = False
         for gk, gl, params in FloatMonitor._GROUPS:
-            grow = QHBoxLayout()
-            grow.setSpacing(12)
+            _pmap = {p[0]: p for p in params}
+            _blk = QVBoxLayout()
+            _blk.setSpacing(2)
             lb_g = QLabel(gl)
-            lb_g.setMinimumWidth(52)
-            lb_g.setAlignment(Qt.AlignLeft | Qt.AlignTop)
-            grow.addWidget(lb_g)
-            gg = QGridLayout()
-            gg.setHorizontalSpacing(12)
-            gg.setVerticalSpacing(4)
-            for i, (pkey, pname, tip) in enumerate(params):
-                cb = QCheckBox(pname)
-                cb.setToolTip(tip)
-                cb.toggled.connect(lambda chk, k=pkey: self._apply_row(k, bool(chk)))
-                gg.addWidget(cb, i // 6, i % 6)
-                self.row_cbs[pkey] = cb
-            grow.addLayout(gg)
-            grow.addStretch(1)
-            v2.addLayout(grow)
+            lb_g.setToolTip(" · ".join("%s（%s）" % (p[1], p[2]) for p in params))
+            _tok = FloatMonitor._GROUP_COLOR.get(gk, "BLUE")
+            try:
+                lb_g.setStyleSheet("color:%s;font-weight:700;padding-top:4px;"
+                                   % T.get_color(_tok, _dark_now))
+            except Exception:
+                lb_g.setStyleSheet("font-weight:700;padding-top:4px;")
+            _blk.addWidget(lb_g)
+            _subs = FloatMonitor._SUBGROUPS.get(gk)
+            if not _subs:
+                _subs = (("", tuple(p[0] for p in params)),)
+            for sg_name, sg_keys in _subs:
+                line = QHBoxLayout()
+                line.setSpacing(10)
+                lb_s = QLabel(sg_name)
+                lb_s.setObjectName("Muted")
+                lb_s.setFixedWidth(48)
+                lb_s.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+                line.addWidget(lb_s)
+                gg = QGridLayout()
+                gg.setHorizontalSpacing(10)
+                gg.setVerticalSpacing(2)
+                _n = 0
+                for _pk in sg_keys:
+                    p = _pmap.get(_pk)
+                    if not p:
+                        continue
+                    pkey, pname, tip = p
+                    cb = QCheckBox(pname)
+                    cb.setToolTip(tip)
+                    cb.toggled.connect(lambda chk, k=pkey: self._apply_row(k, bool(chk)))
+                    gg.addWidget(cb, _n // 6, _n % 6)
+                    _n += 1
+                    self.row_cbs[pkey] = cb
+                line.addLayout(gg)
+                line.addStretch(1)
+                _blk.addLayout(line)
+            v2.addLayout(_blk)
         v2.addWidget(notice(
             "逐项明细：每个参数一行（左标签 / 右数值，组标题按硬件分色）；"
             "紧凑为旧版每组一行。至少留一项。", "info"))
@@ -267,6 +379,31 @@ class FloatPage(Page):
             f.set_font_size(px)
         else:
             self.win.settings["float_fs"] = px
+            self._save()
+        self._sync_ui()
+
+    def _apply_devices(self):
+        """监控设备多选：写 float_gpus / float_cpus 并实时重建悬浮窗（至少各留一项）。"""
+        st = self.win.settings
+        gpus = sorted(int(k) for k, cb in self.gpu_dev_cbs.items() if cb.isChecked())
+        cpus = sorted(int(k) for k, cb in self.cpu_dev_cbs.items() if cb.isChecked())
+        if self.gpu_dev_cbs and not gpus:
+            self._sync_ui()
+            return
+        if self.cpu_dev_cbs and not cpus:
+            self._sync_ui()
+            return
+        if self.gpu_dev_cbs:
+            st["float_gpus"] = gpus
+        if self.cpu_dev_cbs:
+            st["float_cpus"] = cpus
+        f = self._fl()
+        if f is not None:
+            if self.gpu_dev_cbs:
+                f.set_gpus(gpus)
+            if self.cpu_dev_cbs:
+                f.set_cpus(cpus)
+        else:
             self._save()
         self._sync_ui()
 
@@ -371,6 +508,8 @@ class FloatPage(Page):
         widgets = ([self.cb_on, self.cb_top, self.cb_mode, self.cb_fs, self.sl_op, self.sl_bg]
                    + list(self.corner_btns.values())
                    + list(self.color_btns.values()) + [self.btn_color_default]
+                   + list(getattr(self, "gpu_dev_cbs", {}).values())
+                   + list(getattr(self, "cpu_dev_cbs", {}).values())
                    + list(self.row_cbs.values()))
         for w in widgets:
             w.blockSignals(True)
@@ -407,6 +546,22 @@ class FloatPage(Page):
                 self.btn_color_custom.setToolTip("打开调色板自选文字颜色")
             for k, cb in self.row_cbs.items():
                 cb.setChecked(k in cur_rows)
+            _gsel = FloatMonitor._int_list(st.get("float_gpus"))
+            if not _gsel:
+                _gsel = list(getattr(self, "gpu_dev_cbs", {}).keys())
+            else:
+                _gsel = [i for i in _gsel if i in getattr(self, "gpu_dev_cbs", {})] \
+                    or list(getattr(self, "gpu_dev_cbs", {}).keys())
+            for k, cb in getattr(self, "gpu_dev_cbs", {}).items():
+                cb.setChecked(k in _gsel)
+            _csel = FloatMonitor._int_list(st.get("float_cpus"))
+            if not _csel:
+                _csel = list(getattr(self, "cpu_dev_cbs", {}).keys())
+            else:
+                _csel = [i for i in _csel if i in getattr(self, "cpu_dev_cbs", {})] \
+                    or list(getattr(self, "cpu_dev_cbs", {}).keys())
+            for k, cb in getattr(self, "cpu_dev_cbs", {}).items():
+                cb.setChecked(k in _csel)
         finally:
             for w in widgets:
                 w.blockSignals(False)

@@ -7925,84 +7925,164 @@ def _nvidia_smi_bin():
 # ---- NVIDIA 显存 / 功耗（悬浮窗用；独立函数，不动 _nvidia_smi 的既有字段）----
 _NV_EXTRA = {"t": 0.0, "v": None}
 _NV_EXTRA_TTL = 5.0
+_NV_EXTRA_LOCK = threading.Lock()
+
+# 完整 19 字段（末尾 memory.free / utilization.gpu / temperature.gpu 依次追加）；
+# 老驱动不认新字段会整条查询失败 → 逐级回退 19→17→16→9→6→5→4（缺的字段为 None）。
+_NV_QUERIES = (
+    ("memory.used,memory.total,power.draw,power.limit,fan.speed,"
+     "clocks.current.graphics,clocks.current.memory,"
+     "utilization.encoder,utilization.decoder,"
+     "utilization.memory,power.default_limit,power.max_limit,"
+     "clocks.max.graphics,pcie.link.gen.current,pcie.link.width.current,"
+     "pstate,memory.free,utilization.gpu,temperature.gpu", 19),
+    ("memory.used,memory.total,power.draw,power.limit,fan.speed,"
+     "clocks.current.graphics,clocks.current.memory,"
+     "utilization.encoder,utilization.decoder,"
+     "utilization.memory,power.default_limit,power.max_limit,"
+     "clocks.max.graphics,pcie.link.gen.current,pcie.link.width.current,"
+     "pstate,memory.free", 17),
+    ("memory.used,memory.total,power.draw,power.limit,fan.speed,"
+     "clocks.current.graphics,clocks.current.memory,"
+     "utilization.encoder,utilization.decoder,"
+     "utilization.memory,power.default_limit,power.max_limit,"
+     "clocks.max.graphics,pcie.link.gen.current,pcie.link.width.current,"
+     "pstate", 16),
+    ("memory.used,memory.total,power.draw,power.limit,fan.speed,"
+     "clocks.current.graphics,clocks.current.memory,"
+     "utilization.encoder,utilization.decoder", 9),
+    ("memory.used,memory.total,power.draw,power.limit,fan.speed,"
+     "clocks.current.graphics", 6),
+    ("memory.used,memory.total,power.draw,power.limit,fan.speed", 5),
+    ("memory.used,memory.total,power.draw,power.limit", 4),
+)
 
 
-def gpu_nv_extra():
-    """NVIDIA 显卡扩展读数（nvidia-smi，5 秒缓存）：
-    {mem_used_mb, mem_total_mb, mem_free_mb, power_w, power_limit_w, fan_pct,
-     gpu_mhz, mem_mhz, enc_pct, dec_pct, mem_util_pct, power_default_w,
-     power_max_w, max_mhz, pcie_gen, pcie_width, pstate}。
+def _nv_num(s):
+    s = (s or "").strip()
+    if not s or s.upper() in ("[N/A]", "N/A", "[NOT SUPPORTED]"):
+        return None
+    try:
+        return float(s)
+    except (TypeError, ValueError):
+        return None
 
-    非 N 卡 / 无 nvidia-smi / 驱动不报 → 返回 None（**不是 0**，让 UI 显示「—」）。
-    老驱动不认新字段会整条查询报错 → 逐级回退 17→16→9→6→5→4 字段
-    （回退后缺的字段为 None）。memory.free 是第 17 个字段（旧 16 字段查询不含它）。
+
+def _gpu_nv_rows():
+    """所有 NVIDIA GPU 的扩展读数（nvidia-smi 一次查询，多卡返回多行）。
+
+    返回列表（每卡一个 dict；无 N 卡/查询失败为 []），5 秒缓存。
+    字段：mem_used_mb, mem_total_mb, mem_free_mb, power_w, power_limit_w,
+          power_default_w, power_max_w, fan_pct, gpu_mhz, mem_mhz, max_mhz,
+          enc_pct, dec_pct, mem_util_pct, pstate, pcie_gen, pcie_width,
+          util_gpu, temp_gpu。
     """
-    now = time.time()
-    if _NV_EXTRA["v"] is not None and now - _NV_EXTRA["t"] < _NV_EXTRA_TTL:
-        return _NV_EXTRA["v"]
-    p = _nvidia_smi_bin()
-    out_v = None
-    if p:
-        _qs = (
-            ("memory.used,memory.total,power.draw,power.limit,fan.speed,"
-             "clocks.current.graphics,clocks.current.memory,"
-             "utilization.encoder,utilization.decoder,"
-             "utilization.memory,power.default_limit,power.max_limit,"
-             "clocks.max.graphics,pcie.link.gen.current,pcie.link.width.current,"
-             "pstate,memory.free", 17),
-            ("memory.used,memory.total,power.draw,power.limit,fan.speed,"
-             "clocks.current.graphics,clocks.current.memory,"
-             "utilization.encoder,utilization.decoder,"
-             "utilization.memory,power.default_limit,power.max_limit,"
-             "clocks.max.graphics,pcie.link.gen.current,pcie.link.width.current,"
-             "pstate", 16),
-            ("memory.used,memory.total,power.draw,power.limit,fan.speed,"
-             "clocks.current.graphics,clocks.current.memory,"
-             "utilization.encoder,utilization.decoder", 9),
-            ("memory.used,memory.total,power.draw,power.limit,fan.speed,"
-             "clocks.current.graphics", 6),
-            ("memory.used,memory.total,power.draw,power.limit,fan.speed", 5),
-            ("memory.used,memory.total,power.draw,power.limit", 4),
-        )
-        rc, out, _nf = -1, "", 0
-        for _qf, _n in _qs:
-            rc, out = run([p, "--query-gpu=" + _qf,
-                           "--format=csv,noheader,nounits"], timeout=8)
-            _nf = _n
-            if rc == 0 and (out or "").strip():
+    with _NV_EXTRA_LOCK:
+        now = time.time()
+        cur = _NV_EXTRA["v"]
+        if isinstance(cur, list) and now - _NV_EXTRA["t"] < _NV_EXTRA_TTL:
+            return [dict(x) for x in cur]
+        p = _nvidia_smi_bin()
+        rows = []
+        if p:
+            for _qf, _n in _NV_QUERIES:
+                rc, out = run([p, "--query-gpu=" + _qf,
+                               "--format=csv,noheader,nounits"], timeout=8)
+                if rc != 0 or not (out or "").strip():
+                    continue
+                for line in out.strip().splitlines():
+                    if not line.strip():
+                        continue
+                    parts = [x.strip() for x in line.split(",")]
+                    vals = [_nv_num(x) for x in parts] + [None] * 19
+                    _ps = parts[15].strip() if len(parts) > 15 else ""
+                    rows.append({
+                        "mem_used_mb": vals[0], "mem_total_mb": vals[1],
+                        "power_w": vals[2], "power_limit_w": vals[3],
+                        "fan_pct": vals[4] if _n >= 5 else None,
+                        "gpu_mhz": vals[5] if _n >= 6 else None,
+                        "mem_mhz": vals[6] if _n >= 9 else None,
+                        "enc_pct": vals[7] if _n >= 9 else None,
+                        "dec_pct": vals[8] if _n >= 9 else None,
+                        "mem_util_pct": vals[9] if _n >= 16 else None,
+                        "power_default_w": vals[10] if _n >= 16 else None,
+                        "power_max_w": vals[11] if _n >= 16 else None,
+                        "max_mhz": vals[12] if _n >= 16 else None,
+                        "pcie_gen": vals[13] if _n >= 16 else None,
+                        "pcie_width": vals[14] if _n >= 16 else None,
+                        "pstate": (_ps if re.match(r"^P\d+$", _ps) else None)
+                                  if _n >= 16 else None,
+                        "mem_free_mb": vals[16] if _n >= 17 else None,
+                        "util_gpu": vals[17] if _n >= 19 else None,
+                        "temp_gpu": vals[18] if _n >= 19 else None,
+                    })
                 break
-        if rc == 0 and out.strip():
-            parts = [x.strip() for x in out.strip().splitlines()[0].split(",")]
+        _NV_EXTRA.update(t=now, v=rows)
+        return [dict(x) for x in rows]
 
-            def _num(s):
-                s = (s or "").strip()
-                if not s or s.upper() in ("[N/A]", "N/A", "[NOT SUPPORTED]"):
-                    return None
-                try:
-                    return float(s)
-                except (TypeError, ValueError):
-                    return None
 
-            vals = [_num(x) for x in parts] + [None] * 17
-            _ps = parts[15].strip() if len(parts) > 15 else ""
-            out_v = {"mem_used_mb": vals[0], "mem_total_mb": vals[1],
-                     "mem_free_mb": vals[16] if _nf >= 17 else None,
-                     "power_w": vals[2], "power_limit_w": vals[3],
-                     "fan_pct": vals[4] if _nf >= 5 else None,
-                     "gpu_mhz": vals[5] if _nf >= 6 else None,
-                     "mem_mhz": vals[6] if _nf >= 9 else None,
-                     "enc_pct": vals[7] if _nf >= 9 else None,
-                     "dec_pct": vals[8] if _nf >= 9 else None,
-                     "mem_util_pct": vals[9] if _nf >= 16 else None,
-                     "power_default_w": vals[10] if _nf >= 16 else None,
-                     "power_max_w": vals[11] if _nf >= 16 else None,
-                     "max_mhz": vals[12] if _nf >= 16 else None,
-                     "pcie_gen": vals[13] if _nf >= 16 else None,
-                     "pcie_width": vals[14] if _nf >= 16 else None,
-                     "pstate": (_ps if re.match(r"^P\d+$", _ps) else None)
-                               if _nf >= 16 else None}
-    _NV_EXTRA.update(t=now, v=out_v)
-    return out_v
+def gpu_nv_all():
+    """所有 NVIDIA GPU 的扩展读数列表（多卡每卡一项；无 N 卡 []）。"""
+    return _gpu_nv_rows()
+
+
+def gpu_nv_extra(idx=0):
+    """第 idx 张 NVIDIA 卡的扩展读数；无卡/越界 → None（不是 0）。
+
+    兼容旧调用：gpu_nv_extra() 取第一张卡，返回 dict 或 None。
+    """
+    rows = _gpu_nv_rows()
+    try:
+        idx = int(idx)
+    except (TypeError, ValueError):
+        idx = 0
+    if not rows or idx < 0 or idx >= len(rows):
+        return None
+    return rows[idx]
+
+
+def gpu_devices():
+    """自动识别显示适配器（过滤虚拟显示 / 基础渲染器）：
+
+    {"nvidia": [{index, name, vendor, monitorable: True}, ...],
+     "others": [{name, vendor, monitorable: False}, ...],
+     "devices": [...]}
+
+    nvidia 项来自 nvidia-smi（可监测全部指标），index 与 gpu_nv_all() 行号一致；
+    others 是 DX 适配器里没有 NVML 的核显/独显（仅识别名称，指标不支持）。
+    """
+    nv = []
+    try:
+        nv = _nvidia_smi_cached() or []
+    except Exception:
+        nv = []
+    out_nv = []
+    for i, g in enumerate(nv):
+        try:
+            gi = int(g.get("index")) if g.get("index") is not None else i
+        except (TypeError, ValueError):
+            gi = i
+        out_nv.append({"index": gi, "name": g.get("name") or ("NVIDIA GPU %d" % (gi + 1)),
+                       "vendor": "NVIDIA", "monitorable": True})
+    out_nv.sort(key=lambda x: x["index"])
+    others = []
+    try:
+        names = {(x["name"] or "").strip().lower() for x in out_nv}
+        for nm in sorted(set((_dx_adapters() or {}).values())):
+            low = (nm or "").strip().lower()
+            if not low or "basic render" in low or "microsoft basic" in low:
+                continue
+            if any(low == n or low in n or n in low for n in names if n):
+                continue
+            if "virtual" in low:
+                continue
+            vendor = ("Intel" if "intel" in low else
+                      ("AMD" if ("amd" in low or "radeon" in low) else ""))
+            others.append({"name": nm.strip(), "vendor": vendor, "monitorable": False})
+    except Exception:
+        others = []
+    return {"nvidia": out_nv, "others": others,
+            "devices": out_nv + [dict(x, index=None) for x in others]}
 
 
 # ---- 系统性能快照（PSAPI K32GetPerformanceInfo；无子进程，~0.1ms）----
@@ -8164,6 +8244,235 @@ def cpu_ku_percent():
             v = None
         _CPU_KU.update(t=now, v=v)
         return v
+
+
+# ---- 多路 CPU：插槽识别 / 每插槽统计（单路时走既有全局函数，不增加开销）----
+_CPU_SOCKS = {"t": 0.0, "v": None}
+_CPU_SOCKS_TTL = 3600.0
+_CPU_SOCKS_LOCK = threading.Lock()
+
+
+def _cpu_pkg_count():
+    """物理 CPU 插槽数（GetLogicalProcessorInformationEx RelationProcessorPackage=3）。"""
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        fn = k32.GetLogicalProcessorInformationEx
+        fn.restype = wt.BOOL
+        fn.argtypes = [wt.DWORD, ctypes.c_void_p, ctypes.POINTER(wt.DWORD)]
+        size = wt.DWORD(0)
+        fn(3, None, ctypes.byref(size))
+        if size.value <= 0:
+            return 1
+        buf = ctypes.create_string_buffer(size.value)
+        if not fn(3, buf, ctypes.byref(size)):
+            return 1
+        raw, end, off, n = buf.raw, size.value, 0, 0
+        while off + 8 <= end:
+            rel, esize = struct.unpack_from("<II", raw, off)
+            if esize <= 0:
+                break
+            if rel == 3:
+                n += 1
+            off += (esize + 7) & ~7
+        return max(1, n)
+    except Exception:
+        return 1
+
+
+def cpu_sockets():
+    """物理 CPU 插槽列表：[{index, name, cores, logical}]（单路也返回 1 项）。1 小时缓存。"""
+    now = time.time()
+    with _CPU_SOCKS_LOCK:
+        if _CPU_SOCKS["v"] is not None and now - _CPU_SOCKS["t"] < _CPU_SOCKS_TTL:
+            return [dict(x) for x in _CPU_SOCKS["v"]]
+    out = []
+    n = _cpu_pkg_count()
+    if n <= 1:
+        name = ""
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                                r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as k:
+                name = str(winreg.QueryValueEx(k, "ProcessorNameString")[0] or "").strip()
+        except OSError:
+            pass
+        name = re.sub(r"\s+", " ", name)
+        cores = 0
+        try:
+            topo = cpu_topology() or {}
+            cores = len(topo.get("cores") or [])
+        except Exception:
+            cores = 0
+        logical = int(os.cpu_count() or 0)
+        out = [{"index": 0, "name": name or "CPU",
+                "cores": cores or logical, "logical": logical}]
+    else:
+        try:
+            rc, txt = ps(
+                "Get-CimInstance Win32_Processor | ForEach-Object { "
+                "([string]$_.Name -replace '\\s+',' ').Trim() + '|' + "
+                "[string]$_.NumberOfCores + '|' + "
+                "[string]$_.NumberOfLogicalProcessors }", 20)
+            if rc == 0:
+                for ln in (txt or "").splitlines():
+                    ln = ln.strip()
+                    if "|" not in ln:
+                        continue
+                    parts = ln.split("|")
+                    if len(parts) < 3:
+                        continue
+                    try:
+                        cores = int(parts[1])
+                        logical = int(parts[2])
+                    except (TypeError, ValueError):
+                        cores, logical = 0, 0
+                    out.append({"index": len(out),
+                                "name": parts[0].strip() or ("CPU %d" % (len(out) + 1)),
+                                "cores": cores, "logical": logical})
+        except Exception:
+            out = []
+        while len(out) < n:
+            out.append({"index": len(out), "name": "CPU %d" % (len(out) + 1),
+                        "cores": 0, "logical": 0})
+        if len(out) > n:
+            out = out[:n]
+    with _CPU_SOCKS_LOCK:
+        _CPU_SOCKS.update(t=now, v=[dict(x) for x in out])
+    return out
+
+
+_CPU_SOCK_ST = {"q": None, "t": 0.0, "v": None, "warm": False}
+_CPU_SOCK_ST_TTL = 0.8
+_CPU_SOCK_ST_LOCK = threading.Lock()
+_CPU_SOCK_VOLT = {"t": 0.0, "v": None}
+_CPU_SOCK_VOLT_TTL = 60.0
+
+
+def _cpu_sock_groups():
+    """PDH Processor Information 的按组 _Total 实例编号（每插槽一组时 = 插槽数）。"""
+    try:
+        gs = []
+        for inst in pdh_instances("Processor Information") or []:
+            m = re.match(r"^(\d+),_Total$", inst)
+            if m:
+                gs.append(int(m.group(1)))
+        return sorted(set(gs))
+    except Exception:
+        return []
+
+
+def _cpu_sock_voltages(n):
+    """多路 CPU 每插槽电压（WMI CurrentVoltage，一次 PowerShell，60 秒缓存）。"""
+    now = time.time()
+    if _CPU_SOCK_VOLT["v"] is not None and now - _CPU_SOCK_VOLT["t"] < _CPU_SOCK_VOLT_TTL:
+        return list(_CPU_SOCK_VOLT["v"])
+    vals = []
+    try:
+        rc, out = ps("Get-CimInstance Win32_Processor | ForEach-Object { "
+                     "[string]$_.CurrentVoltage }", 20)
+        if rc == 0:
+            for ln in (out or "").splitlines():
+                t = ln.strip()
+                if not t:
+                    continue
+                if t.isdigit() and int(t) > 0:
+                    raw = int(t)
+                    vals.append(raw / 10.0 if raw < 100 else raw / 1000.0)
+                else:
+                    vals.append(None)
+    except Exception:
+        vals = []
+    if len(vals) < n:
+        vals += [None] * (n - len(vals))
+    vals = vals[:n]
+    _CPU_SOCK_VOLT.update(t=now, v=list(vals))
+    return list(vals)
+
+
+def cpu_socket_stats():
+    """多路 CPU 每插槽实时数据：[{index, load, kernel, user, mhz, cores, volt}]。
+
+    单路 / 读不到 → None（单路走既有全局 cpu_percent 等）。
+    每插槽进程组（`Processor Information(N,_Total)`）与插槽数一致时按组读
+    load/kernel/user；mhz 与每核占用来自 cpu_per_core() 的 per-core 数据按组归并。
+    """
+    socks = cpu_sockets()
+    if len(socks) <= 1:
+        return None
+    now = time.time()
+    with _CPU_SOCK_ST_LOCK:
+        if now - _CPU_SOCK_ST["t"] < _CPU_SOCK_ST_TTL and _CPU_SOCK_ST["v"] is not None:
+            return [dict(x) for x in _CPU_SOCK_ST["v"]]
+        v = None
+        try:
+            groups = _cpu_sock_groups()
+            if len(groups) == len(socks):
+                q = _CPU_SOCK_ST["q"]
+                if q is None:
+                    paths = []
+                    for g in groups:
+                        base = "\\Processor Information(%d,_Total)" % g
+                        paths += [base + "\\% Processor Time",
+                                  base + "\\% Privileged Time",
+                                  base + "\\% User Time"]
+                    q = _PdhQuery(paths)
+                    if q.open():
+                        _CPU_SOCK_ST["q"] = q
+                        _CPU_SOCK_ST["warm"] = False
+                    else:
+                        q = None
+                if q is not None:
+                    if not _CPU_SOCK_ST["warm"]:
+                        _CPU_SOCK_ST["warm"] = True
+                    else:
+                        vals = q.collect_and_read() or {}
+
+                        def _cl(x):
+                            if x is None:
+                                return None
+                            try:
+                                return max(0.0, min(100.0, float(x)))
+                            except (TypeError, ValueError):
+                                return None
+
+                        rows = []
+                        ok = True
+                        for g in groups:
+                            base = "\\Processor Information(%d,_Total)" % g
+                            ld = _cl(vals.get(base + "\\% Processor Time"))
+                            kn = _cl(vals.get(base + "\\% Privileged Time"))
+                            us = _cl(vals.get(base + "\\% User Time"))
+                            if ld is None and kn is None and us is None:
+                                ok = False
+                                break
+                            rows.append({"load": ld, "kernel": kn, "user": us,
+                                         "mhz": None, "cores": None})
+                        if ok:
+                            per_group = {}
+                            try:
+                                pc = cpu_per_core() or {}
+                                for c in pc.get("cores") or []:
+                                    gid = c.get("group")
+                                    if gid is not None:
+                                        per_group.setdefault(gid, []).append(c)
+                            except Exception:
+                                per_group = {}
+                            volts = _cpu_sock_voltages(len(socks))
+                            for i, (g, row) in enumerate(zip(groups, rows)):
+                                cs = per_group.get(g) or []
+                                if cs:
+                                    row["cores"] = [max(0, min(100, int(round(
+                                        c.get("util") or 0)))) for c in cs]
+                                    ms = [c.get("mhz") for c in cs if c.get("mhz")]
+                                    if ms:
+                                        row["mhz"] = sum(ms) / float(len(ms))
+                                row["volt"] = volts[i] if i < len(volts) else None
+                            for i, row in enumerate(rows):
+                                row["index"] = socks[i].get("index", i) if i < len(socks) else i
+                            v = rows
+        except Exception:
+            v = None
+        _CPU_SOCK_ST.update(t=now, v=v)
+        return [dict(x) for x in v] if v is not None else None
 
 
 # ---- 内存频率（悬浮窗用；WMI ConfiguredClockSpeed，10 分钟缓存）----
@@ -8816,8 +9125,12 @@ def cpu_per_core():
         except Exception:
             idx = -1
         freq = base * (perf or 0.0) / 100.0 if perf is not None else None
-        cores.append({"id": idx, "util": util, "mhz": freq})
-    cores.sort(key=lambda c: c["id"])
+        try:
+            _grp = int(inst.split(",")[0])
+        except Exception:
+            _grp = 0
+        cores.append({"id": idx, "group": _grp, "util": util, "mhz": freq})
+    cores.sort(key=lambda c: (c.get("group", 0), c["id"]))
     return {"cores": cores, "base_mhz": base}
 
 

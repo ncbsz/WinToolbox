@@ -20,7 +20,7 @@ import time
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QApplication, QFrame, QGridLayout, QHBoxLayout,
-                               QLabel, QMenu, QVBoxLayout, QWidget)
+                               QLabel, QMenu, QSizePolicy, QVBoxLayout, QWidget)
 
 import server as S
 import theme as T
@@ -194,8 +194,31 @@ class FloatMonitor(QWidget):
     _FONT_DEFAULT = 13
     # 组标题色（主题调色板 token；透明背景下自动改用深色盘亮色，读得清）
     _GROUP_COLOR = {"cpu": "ACCENT_CPU", "gpu": "ACCENT_GPU",
-                    "mem": "ACCENT_MEM", "disk": "WARN",
+                    "mem": "ACCENT_MEM", "disk": "ACCENT_DISK",
                     "net": "ACCENT_NET", "sys": "BLUE"}
+    # 设置页「显示的信息参数」的子分类（组 key → ((子类名, 参数 key 元组), ...)）
+    # 把一窝蜂的复选框按含义分行，看的时候能按需勾
+    _SUBGROUPS = {
+        "cpu": (("负载", ("cpu", "cpu_kernel", "cpu_user", "cpu_cores")),
+                ("温度", ("cpu_temp",)),
+                ("频率", ("mhz",)),
+                ("电压", ("volt",))),
+        "gpu": (("负载", ("gpu", "gpu_enc", "gpu_dec", "gpu_mem_util",
+                         "gpu_pstate", "gpu_pcie")),
+                ("温度", ("gpu_temp",)),
+                ("频率", ("gpu_mhz", "gpu_mem_mhz", "gpu_max_mhz")),
+                ("显存", ("vram", "gpu_vram_free", "gpu_vram_pct")),
+                ("功耗", ("power", "gpu_limit", "fan"))),
+        "mem": (("占用", ("mem", "mem_mhz")),
+                ("可用", ("mem_avail", "commit", "cache")),
+                ("系统池", ("pool_paged", "pool_nonpaged"))),
+        "disk": (("读写", ("disk", "disk_util")),
+                 ("健康", ("disk_temp", "disk_wear"))),
+        "net": (("速率", ("net",)),
+                ("质量", ("latency", "loss", "jitter"))),
+        "sys": (("系统", ("uptime", "diskfree", "battery")),
+                ("进程", ("procs", "handles", "cpu_queue"))),
+    }
 
     @classmethod
     def preset_keys(cls, name):
@@ -282,6 +305,10 @@ class FloatMonitor(QWidget):
 
         self.vals = {}
         self.subs = {}
+        self._panels = []
+        self._row_meta = {}
+        self._head_kind = {}
+        self._panel_by_ik = {}
         self._rebuild()
 
         self.timer = QTimer(self)
@@ -310,40 +337,144 @@ class FloatMonitor(QWidget):
                 self._clear_layout(sub)
 
     def _eff_cols(self):
-        """明细模式实际列数：h 恒 2 列；v 在勾选超过 _DETAIL_1COL_MAX 项时自动双列防超高。"""
+        """明细模式实际列数：h 恒 2 列；v 在可见参数行数超过 _DETAIL_1COL_MAX 时自动双列。"""
         if self._mode == "h":
             return 2
-        if self._mode == "v" and len(self._on) > self._DETAIL_1COL_MAX:
-            return 2
+        if self._mode == "v":
+            panels = getattr(self, "_panels", None)
+            n = (sum(len(p[4]) for p in panels) if panels is not None
+                 else len(self._on))
+            if n > self._DETAIL_1COL_MAX:
+                return 2
         return 1
 
+    @staticmethod
+    def _int_list(v):
+        if not isinstance(v, (list, tuple)):
+            return []
+        out = []
+        for x in v:
+            try:
+                i = int(x)
+            except (TypeError, ValueError):
+                continue
+            if i >= 0 and i not in out:
+                out.append(i)
+        return out
+
+    def _selected(self, kind):
+        """当前选中的设备实例序号列表（GPU: NVIDIA 卡序号；CPU: 插槽序号）。
+
+        新装/未设置默认全选（多卡 / 双路都自动显示，各占一组）；
+        float_gpus / float_cpus 可多选或只留一张。
+        """
+        st = self.win.settings or {}
+        raw = self._int_list(st.get("float_gpus" if kind == "gpu" else "float_cpus"))
+        try:
+            if kind == "gpu":
+                devs = (S.gpu_devices() or {}).get("nvidia") or []
+                avail = [int(g.get("index", i)) for i, g in enumerate(devs)]
+            else:
+                socks = S.cpu_sockets() or []
+                avail = [int(x.get("index", i)) for i, x in enumerate(socks)]
+        except Exception:
+            avail = []
+        if not avail:
+            avail = [0]
+        sel = [i for i in raw if i in avail]
+        if not sel:
+            sel = list(avail)
+        return sel or [avail[0]]
+
+    def _panel_specs(self):
+        """按勾选参数 + 选中的硬件实例，展开成面板：
+        (实例 key, 标题, 类别, 实例序号, [(参数key, 名, tip), ...])
+
+        单实例（单卡/单路）实例 key 就是原组 key（cpu / gpu / ...）；
+        多实例为 gpu#0 / gpu#1 / cpu#0 ...，标题「显卡 1」「CPU 2」。
+        """
+        gpus = self._selected("gpu")
+        cpus = self._selected("cpu")
+        out = []
+        for gk, gl, ps in self._GROUPS:
+            on_ps = [p for p in ps if p[0] in self._on]
+            if not on_ps:
+                continue
+            if gk == "gpu":
+                if len(gpus) > 1:
+                    for idx in gpus:
+                        out.append(("gpu#%d" % idx, "显卡 %d" % (idx + 1), gk, idx, on_ps))
+                else:
+                    idx = gpus[0]
+                    out.append((gk, gl if idx == 0 else "显卡 %d" % (idx + 1), gk, idx, on_ps))
+            elif gk == "cpu":
+                if len(cpus) > 1:
+                    for idx in cpus:
+                        out.append(("cpu#%d" % idx, "CPU %d" % (idx + 1), gk, idx, on_ps))
+                else:
+                    idx = cpus[0]
+                    out.append((gk, gl if idx == 0 else "CPU %d" % (idx + 1), gk, idx, on_ps))
+            else:
+                out.append((gk, gl, gk, 0, on_ps))
+        return out
+
+    def set_gpus(self, sel):
+        """选择显示哪些显卡（NVIDIA 卡序号列表；至少留一张）。"""
+        cur = self._int_list(sel)
+        if not cur:
+            return
+        self.win.settings["float_gpus"] = sorted(set(cur))
+        self._save_settings()
+        self._rebuild()
+        self.apply_theme()
+
+    def set_cpus(self, sel):
+        """选择显示哪些 CPU 插槽（序号列表；至少留一颗）。"""
+        cur = self._int_list(sel)
+        if not cur:
+            return
+        self.win.settings["float_cpus"] = sorted(set(cur))
+        self._save_settings()
+        self._rebuild()
+        self.apply_theme()
     def _rebuild(self):
         """按当前布局模式重建内容区。
 
-        v / h（逐项明细，AIDA64 式框架）：每个单项（组）一个着色标题，组内每个勾选
-            参数独占一行「标签 …… 右对齐数值」；v 单列（>26 项自动双列）、h 恒双列。
-        c（紧凑，旧版）：每单项一行，组名 + 整组拼接文字。
+        v / h（逐项明细，AIDA64 式框架）：每个面板（单项；多卡/双路时每实例一个）一个
+            着色标题，组内每个勾选参数独占一行「标签 …… 右对齐数值」；
+            v 单列（>26 项自动双列）、h 恒双列。
+        c（紧凑）：每单项一行，组名 + 整组拼接文字。
         """
         self._clear_layout(self._body_lay)
         self.vals, self.subs = {}, {}
         self._pvals, self._pkeys, self._heads = {}, {}, {}
+        self._row_meta, self._head_kind, self._panel_by_ik = {}, {}, {}
         self._shown = {}
         self._color_cache = {}
-        visible = []
-        for gk, gl, ps in self._GROUPS:
-            on_ps = [p for p in ps if p[0] in self._on]
-            if on_ps:
-                visible.append((gk, gl, on_ps))
+        self._panels = self._panel_specs()
+        for ik, _title, kind, idx, ps in self._panels:
+            self._head_kind[ik] = kind
+            self._panel_by_ik[ik] = (kind, idx, ps)
         if self._mode == "c":
-            self._rebuild_compact(visible)
+            self._rebuild_compact(self._panels)
         else:
-            self._rebuild_detail(visible, self._eff_cols())
+            self._rebuild_detail(self._panels, self._eff_cols())
         if self._last:
             self._render(self._last)
         self._fit_width()
         if getattr(self, "_corner", ""):
             self._snap_to_corner(self._corner)
 
+    def _mk_sep(self):
+        sep = QFrame()
+        sep.setObjectName("FloatSep")
+        sep.setFixedHeight(1)
+        sep.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        return sep
+
+    @staticmethod
+    def _row_key(ik, kind, pk):
+        return pk if ik == kind else "%s:%s" % (ik, pk)
     def _mk_head(self, gl, ps):
         lb = QLabel(gl)
         lb.setObjectName("FloatHead")
@@ -353,11 +484,11 @@ class FloatMonitor(QWidget):
     def _mk_prow(self, pk, pn, tp):
         rw = QWidget()
         h = QHBoxLayout(rw)
-        h.setContentsMargins(0, 0, 0, 0)
+        h.setContentsMargins(0, 1, 0, 1)
         h.setSpacing(8)
         lb_k = QLabel(pn)
         lb_k.setObjectName("FloatKey")
-        lb_k.setIndent(6)                 # 相对组标题缩进一档，有层次
+        lb_k.setIndent(4)                 # 相对组标题缩进一档，有层次
         lb_k.setToolTip(tp)
         lb_v = QLabel("…")
         lb_v.setObjectName("FloatVal")
@@ -369,52 +500,60 @@ class FloatMonitor(QWidget):
         self._pvals[pk] = lb_v
         self._pkeys[pk] = lb_k
         return rw
+    def _rebuild_detail(self, panels, cols):
+        """逐项明细布局：组标题（彩色）+ 每个参数一行（左标签 / 右对齐数值）。
 
-    def _rebuild_detail(self, visible, cols):
-        """逐项明细布局：组标题（彩色）+ 每个参数一行（左标签 / 右对齐数值）。"""
-        self._body_lay.setContentsMargins(12, 8, 12, 8)
+        panels：(ik, 标题, 类别, 实例序号, 参数列表)；多卡/双路时每组一个面板。
+        """
         if cols == 1:
-            self._body_lay.setSpacing(8)
-            for gk, gl, ps in visible:
+            self._body_lay.setContentsMargins(14, 10, 14, 11)
+            self._body_lay.setSpacing(7)
+            for gi, (ik, gl, kind, idx, ps) in enumerate(panels):
+                if gi:
+                    self._body_lay.addWidget(self._mk_sep())
                 box = QWidget()
                 lv = QVBoxLayout(box)
                 lv.setContentsMargins(0, 0, 0, 0)
-                lv.setSpacing(1)
+                lv.setSpacing(2)
                 lb_h = self._mk_head(gl, ps)
                 lv.addWidget(lb_h)
-                self._heads[gk] = lb_h
+                self._heads[ik] = lb_h
                 for pk, pn, tp in ps:
-                    lv.addWidget(self._mk_prow(pk, pn, tp))
+                    rk = self._row_key(ik, kind, pk)
+                    self._row_meta[rk] = (ik, kind, idx, pk)
+                    lv.addWidget(self._mk_prow(rk, pn, tp))
                 self._body_lay.addWidget(box)
             return
+        self._body_lay.setContentsMargins(14, 10, 14, 11)
         grid = QGridLayout()
         grid.setContentsMargins(0, 0, 0, 0)
-        grid.setHorizontalSpacing(14)
-        grid.setVerticalSpacing(1)
+        grid.setHorizontalSpacing(16)
+        grid.setVerticalSpacing(2)
         r = 0
-        for gi, (gk, gl, ps) in enumerate(visible):
+        for gi, (ik, gl, kind, idx, ps) in enumerate(panels):
             if gi:
-                grid.setRowMinimumHeight(r, 6)        # 组间留空
+                grid.setRowMinimumHeight(r, 8)        # 组间留空
                 r += 1
             lb_h = self._mk_head(gl, ps)
             grid.addWidget(lb_h, r, 0, 1, 2)
-            self._heads[gk] = lb_h
+            self._heads[ik] = lb_h
             r += 1
             for i, (pk, pn, tp) in enumerate(ps):
-                grid.addWidget(self._mk_prow(pk, pn, tp), r + i // 2, i % 2)
+                rk = self._row_key(ik, kind, pk)
+                self._row_meta[rk] = (ik, kind, idx, pk)
+                grid.addWidget(self._mk_prow(rk, pn, tp), r + i // 2, i % 2)
             r += (len(ps) + 1) // 2
         self._body_lay.setSpacing(0)
         self._body_lay.addLayout(grid)
-
-    def _rebuild_compact(self, visible):
+    def _rebuild_compact(self, panels):
         """紧凑布局（旧版）：每单项一行，组名 + 整组参数拼接。"""
-        self._body_lay.setSpacing(3)
-        self._body_lay.setContentsMargins(12, 8, 12, 8)
-        for gk, gl, ps in visible:
+        self._body_lay.setSpacing(4)
+        self._body_lay.setContentsMargins(14, 9, 14, 9)
+        for ik, gl, _kind, _idx, ps in panels:
             tip = " · ".join("%s（%s）" % (pn, tp) for pk, pn, tp in ps)
             row_w = QWidget()
             row = QHBoxLayout(row_w)
-            row.setContentsMargins(0, 0, 0, 0)
+            row.setContentsMargins(0, 1, 0, 1)
             row.setSpacing(6)
             lb_k = QLabel(gl)
             lb_k.setObjectName("FloatKey")
@@ -428,9 +567,8 @@ class FloatMonitor(QWidget):
             row.addStretch(1)
             row.addWidget(lb_v)
             self._body_lay.addWidget(row_w)
-            self.vals[gk] = lb_v
-            self.subs[gk] = lb_k
-
+            self.vals[ik] = lb_v
+            self.subs[ik] = lb_k
     def set_mode(self, mode):
         if mode not in ("v", "h", "c") or mode == self._mode:
             return
@@ -579,29 +717,33 @@ class FloatMonitor(QWidget):
         if a <= 0.001:
             body = "background:transparent;border:none;"
         else:
-            body = ("background:%s;border:1px solid %s;border-radius:10px;"
+            body = ("background:%s;border:1px solid %s;border-radius:12px;"
                     % (self._rgba(T.get_color("CARD", dark), a),
-                       self._rgba(T.get_color("BLUE_SOFT", dark), min(1.0, a + 0.15))))
+                       self._rgba(T.get_color("LINE2", dark), min(1.0, a + 0.1))))
         fs = self._font_size()
         # 基础字色（QSS 默认；具体每项颜色由 _paint_colors 内联覆盖）：
         # 半透明/透明背景用亮字（配黑投影），实底走主题文字色。
         if a < 0.5:
-            tx, t3 = "#FFFFFF", "rgba(255,255,255,185)"
+            tx, t3 = "#FFFFFF", "rgba(255,255,255,190)"
         else:
             tx, t3 = T.get_color("TEXT", dark), T.get_color("TEXT2", dark)
+        sep = ("rgba(255,255,255,68)" if a < 0.5
+               else self._rgba(T.get_color("LINE", dark), max(0.55, a)))
         self.setStyleSheet(
             "QFrame#FloatBody{%s}"
-            "QLabel#FloatHead{font-size:%dpx;font-weight:700;background:transparent;border:none;}"
+            "QLabel#FloatHead{font-size:%dpx;font-weight:700;padding:1px 0 2px 0;"
+            "background:transparent;border:none;}"
             "QLabel#FloatKey{color:%s;font-size:%dpx;background:transparent;border:none;}"
             "QLabel#FloatVal{color:%s;font-size:%dpx;font-weight:600;"
+            "font-family:\"Cascadia Mono\",\"Consolas\",\"Microsoft YaHei UI\";"
             "background:transparent;border:none;}"
             "QLabel#FloatSub{color:%s;font-size:%dpx;background:transparent;border:none;}"
-            % (body, fs + 1, t3, fs, tx, fs, t3, max(10, fs - 1)))
+            "QFrame#FloatSep{background:%s;border:none;max-height:1px;}"
+            % (body, fs + 1, t3, fs, tx, fs, t3, max(10, fs - 1), sep))
         self._paint_colors(self._last)
         self._apply_shadow(a < 0.5)
         self._fit_width()
         QTimer.singleShot(0, self._fit_width)
-
     @staticmethod
     def _num(d, key):
         try:
@@ -644,13 +786,11 @@ class FloatMonitor(QWidget):
         return ""
 
     def _paint_colors(self, d=None):
-        """按语义给标签上色（只对颜色变化的控件 setStyleSheet，避免每拍重绘）。
+        """按语义给每个面板上色（只对颜色变化的控件 setStyleSheet，避免每拍重绘）。
 
-        - 自定义文字颜色（float_text_color，7 位 #RRGGBB）→ 标题/标签/数值统一用它；
-          仅当它在当前实底卡片上对比够（否则白底白字/黑底黑字看不见）才生效，
-          对比不足时自动回退默认配色（设置本身保留，拉回透明/深色卡片后恢复）；
-        - 否则：组标题按硬件分色（透明背景自动换深色盘亮色）；标签次级色；
-          数值默认正文色，温度/电压/寿命/电池按 _value_token 语义变色。
+        - 自定义文字颜色（float_text_color）且与当前实底卡片对比够 → 统一用它；
+        - 否则：组标题按硬件分色（透明背景自动换亮色）；标签次级色；数值正文色，
+          温度/电压/寿命/电池按 _value_token 语义变色；多实例面板按各自数据判定。
         """
         d = d if isinstance(d, dict) else (self._last or {})
         custom = str((self.win.settings or {}).get("float_text_color") or "").strip()
@@ -659,8 +799,6 @@ class FloatMonitor(QWidget):
         dark = bool(getattr(self.win, "dark", False))
         bright = dark or (a < 0.5)
         if has_custom and a >= 0.5:
-            # 实底（卡片色铺满/大半）：自定义色和卡片底色太接近就回退默认配色。
-            # 例：浅色主题 CARD=#FFFFFF + 之前透明挂件选的白色 → 整窗白底白字。
             has_custom = _custom_color_ok(custom, T.get_color("CARD", dark))
 
         def _put(w, css):
@@ -676,32 +814,35 @@ class FloatMonitor(QWidget):
         if has_custom:
             key_c = val_def = custom
         else:
-            key_c = ("rgba(255,255,255,185)" if a < 0.5
+            key_c = ("rgba(255,255,255,190)" if a < 0.5
                      else T.get_color("TEXT2", dark))
             val_def = "#FFFFFF" if a < 0.5 else T.get_color("TEXT", dark)
         key_css = "color:%s;" % key_c
         val_def_css = "color:%s;" % val_def
-        for gk, lb in self._heads.items():
+        for ik, lb in self._heads.items():
             if has_custom:
                 c = custom
             else:
-                c = T.get_color(self._GROUP_COLOR.get(gk, "BLUE"), bright)
+                kind = self._head_kind.get(ik, ik)
+                c = T.get_color(self._GROUP_COLOR.get(kind, "BLUE"), bright)
             _put(lb, "color:%s;" % c)
-        for _pk, lb in self._pkeys.items():
+        for _rk, lb in self._pkeys.items():
             _put(lb, key_css)
-        for pk, lb in self._pvals.items():
+        for rk, lb in self._pvals.items():
             css = val_def_css
             if not has_custom:
-                tok = self._value_token(pk, d)
+                meta = self._row_meta.get(rk)
+                pk = meta[3] if meta else rk
+                dd = (self._data_for(d, meta[1], meta[2]) if meta else d)
+                tok = self._value_token(pk, dd)
                 if tok:
                     css = "color:%s;" % T.get_color(tok, bright)
             _put(lb, css)
         if self._mode == "c":
-            for _gk, lb in self.subs.items():
+            for _ik, lb in self.subs.items():
                 _put(lb, key_css)
-            for _gk, lb in self.vals.items():
+            for _ik, lb in self.vals.items():
                 _put(lb, val_def_css)
-
     # ---------------------------------------------------------------- 位置
     def _flags(self):
         f = Qt.FramelessWindowHint | Qt.Tool
@@ -825,6 +966,18 @@ class FloatMonitor(QWidget):
                 out["mem_total_gb"] = m.ullTotalPhys / _GB
             except Exception:
                 pass
+            # 多路 CPU：每插槽各自的占用/内核/用户/频率/每核/电压（单路返回 None 不做事）
+            try:
+                st = S.cpu_socket_stats()
+                if st:
+                    out["cpu_inst"] = [
+                        {"index": x.get("index", i),
+                         "cpu": x.get("load"), "cpu_kernel": x.get("kernel"),
+                         "cpu_user": x.get("user"), "mhz": x.get("mhz"),
+                         "cpu_cores": x.get("cores"), "cpu_volt": x.get("volt")}
+                        for i, x in enumerate(st)]
+            except Exception:
+                pass
             return out
 
         def work_slow():
@@ -857,10 +1010,17 @@ class FloatMonitor(QWidget):
             except Exception:
                 pass
             try:
-                nv = S.gpu_nv_extra()
+                nv_rows = S.gpu_nv_all()
             except Exception:
-                nv = None
-            if nv:
+                nv_rows = []
+            if not nv_rows:
+                try:
+                    _one = S.gpu_nv_extra()
+                    nv_rows = [_one] if _one else []
+                except Exception:
+                    nv_rows = []
+            if nv_rows:
+                nv = nv_rows[0]
                 out["vram_used_mb"] = nv.get("mem_used_mb")
                 out["vram_total_mb"] = nv.get("mem_total_mb")
                 out["mem_free_mb"] = nv.get("mem_free_mb")
@@ -877,6 +1037,32 @@ class FloatMonitor(QWidget):
                 out["max_mhz"] = nv.get("max_mhz")
                 out["pcie_gen"] = nv.get("pcie_gen")
                 out["pcie_width"] = nv.get("pcie_width")
+                # 每张卡各自的读数（多卡各占一组面板；单卡也走这份保持口径一致）
+                out["gpu_inst"] = []
+                for i, r in enumerate(nv_rows):
+                    out["gpu_inst"].append({
+                        "index": i,
+                        "gpu": (r.get("util_gpu") if r.get("util_gpu") is not None
+                                else out.get("gpu")),
+                        "gpu_temp": (r.get("temp_gpu") if r.get("temp_gpu") is not None
+                                     else out.get("gpu_temp")),
+                        "gpu_mhz": r.get("gpu_mhz"),
+                        "gpu_mem_mhz": r.get("mem_mhz"),
+                        "vram_used_mb": r.get("mem_used_mb"),
+                        "vram_total_mb": r.get("mem_total_mb"),
+                        "mem_free_mb": r.get("mem_free_mb"),
+                        "power_w": r.get("power_w"),
+                        "power_limit_w": r.get("power_limit_w"),
+                        "power_default_w": r.get("power_default_w"),
+                        "fan_pct": r.get("fan_pct"),
+                        "enc_pct": r.get("enc_pct"),
+                        "dec_pct": r.get("dec_pct"),
+                        "mem_util_pct": r.get("mem_util_pct"),
+                        "pstate": r.get("pstate"),
+                        "max_mhz": r.get("max_mhz"),
+                        "pcie_gen": r.get("pcie_gen"),
+                        "pcie_width": r.get("pcie_width"),
+                    })
             try:
                 out["cpu_volt"] = S.cpu_voltage()
             except Exception:
@@ -925,10 +1111,10 @@ class FloatMonitor(QWidget):
                 pass
             if slow:
                 try:
-                    items = (S.net_info() or {}).get("items") or []
-                    cur = next((x for x in items if x.get("up")), None) \
-                        or (items[0] if items else None)
-                    out["net"] = cur
+                    ni = S.net_info() or {}
+                    if ni.get("rx_mbps") is not None or ni.get("tx_mbps") is not None:
+                        out["net"] = {"rx_mbps": ni.get("rx_mbps"),
+                                      "tx_mbps": ni.get("tx_mbps")}
                 except Exception:
                     pass
             return out
@@ -1036,6 +1222,64 @@ class FloatMonitor(QWidget):
         if v >= 1024.0:
             return "%.1fGB/s" % (v / 1024.0)
         return "%.1fMB/s" % v
+
+    def _data_for(self, d, kind, idx):
+        """按实例（GPU 序号 / CPU 插槽序号）取该实例的数据视图。
+
+        单实例旧路径（无 gpu_inst / cpu_inst）直接返回 d —— 与旧行为一致；
+        多实例时用对应实例的字段覆盖，另一张卡/另一颗 CPU 的数据不会串。
+        """
+        d = d if isinstance(d, dict) else {}
+        if kind == "gpu":
+            keys = ("gpu", "gpu_temp", "gpu_mhz", "gpu_mem_mhz", "vram_used_mb",
+                    "vram_total_mb", "mem_free_mb", "power_w", "power_limit_w",
+                    "power_default_w", "fan_pct", "enc_pct", "dec_pct",
+                    "mem_util_pct", "pstate", "max_mhz", "pcie_gen", "pcie_width")
+            arr = d.get("gpu_inst")
+            if isinstance(arr, (list, tuple)) and arr:
+                pick = None
+                for x in arr:
+                    if isinstance(x, dict) and x.get("index") == idx:
+                        pick = x
+                        break
+                if pick is None and 0 <= idx < len(arr):
+                    pick = arr[idx]
+                if isinstance(pick, dict):
+                    dd = dict(d)
+                    for k in keys:
+                        if k in pick:
+                            dd[k] = pick.get(k)
+                    return dd
+            if idx != 0:
+                dd = dict(d)
+                for k in keys:
+                    dd.pop(k, None)
+                return dd
+            return d
+        if kind == "cpu":
+            keys = ("cpu", "cpu_kernel", "cpu_user", "mhz", "cpu_cores", "cpu_volt")
+            arr = d.get("cpu_inst")
+            if isinstance(arr, (list, tuple)) and arr:
+                pick = None
+                for x in arr:
+                    if isinstance(x, dict) and x.get("index") == idx:
+                        pick = x
+                        break
+                if pick is None and 0 <= idx < len(arr):
+                    pick = arr[idx]
+                if isinstance(pick, dict):
+                    dd = dict(d)
+                    for k in keys:
+                        if k in pick:
+                            dd[k] = pick.get(k)
+                    return dd
+            if idx != 0:
+                dd = dict(d)
+                for k in keys:
+                    dd.pop(k, None)
+                return dd
+            return d
+        return d
 
     def _fmt_param(self, key, d):
         """单个参数的显示文本。None = 这拍数据还没到（保持上次显示/「…」）；
@@ -1233,60 +1477,61 @@ class FloatMonitor(QWidget):
         return None
 
     def _fmt_group(self, gk, d):
-        """一个单项（组）的显示文本：把该组勾选的参数拼成一行。"""
-        for g, _gl, params in self._GROUPS:
-            if g == gk:
-                parts = []
-                for pk, _pn, _tp in params:
-                    if pk not in self._on:
-                        continue
-                    v = self._fmt_param(pk, d)
-                    if v is None:
-                        continue
-                    parts.append(v)
-                return " ".join(parts) if parts else None
-        return None
-
+        """一个面板（单项）的显示文本：把该面板勾选的参数拼成一行（紧凑模式用）。"""
+        meta = getattr(self, "_panel_by_ik", {}).get(gk)
+        if not meta:
+            return None
+        kind, idx, params = meta
+        dd = self._data_for(d, kind, idx)
+        parts = []
+        for pk, _pn, _tp in params:
+            if pk not in self._on:
+                continue
+            v = self._fmt_param(pk, dd)
+            if v is None:
+                continue
+            parts.append(v)
+        return " ".join(parts) if parts else None
     def _render(self, d, raw=False):
         """把数据铺到当前布局。某拍没取到该项 → 保留上一次显示的值（不闪「—」）。"""
         d = d if isinstance(d, dict) else {}
         if self._mode == "c":
-            for gk in list(self.vals):
-                txt = self._fmt_group(gk, d)
+            for ik in list(self.vals):
+                txt = self._fmt_group(ik, d)
                 if txt is not None:
-                    self._shown[gk] = txt
-                self.vals[gk].setText(self._shown.get(gk, "…"))
+                    self._shown[ik] = txt
+                self.vals[ik].setText(self._shown.get(ik, "…"))
         else:
-            for pk, lb in list(self._pvals.items()):
-                txt = self._fmt_param(pk, d)
+            for rk, lb in list(self._pvals.items()):
+                meta = self._row_meta.get(rk)
+                if meta is None:
+                    pk, dd = rk, d
+                else:
+                    _ik, kind, idx, pk = meta
+                    dd = self._data_for(d, kind, idx)
+                txt = self._fmt_param(pk, dd)
                 if txt is not None:
-                    self._shown[pk] = txt
-                lb.setText(self._shown.get(pk, "…"))
+                    self._shown[rk] = txt
+                lb.setText(self._shown.get(rk, "…"))
         self._paint_colors(d)
         self._fit_width()
-
     def _measure_rows(self):
-        """量当前布局所需宽度。
-
-        返回 (最宽组标题 px, 最宽内容 px)：
-        - 紧凑 c：ml = 最宽组名，mv = 最宽拼接值；
-        - 明细 v/h：ml = 最宽组标题，mv = 最宽「标签 + 8 + 数值」单行宽。
-        """
+        """量当前布局所需宽度：返回 (最宽组标题 px, 最宽内容 px)。"""
         ml = mv = 0
         if self._mode == "c":
-            for gk, lb_v in self.vals.items():
-                lb_k = self.subs.get(gk)
+            for ik, lb_v in self.vals.items():
+                lb_k = self.subs.get(ik)
                 if lb_k is not None:
                     ml = max(ml, lb_k.fontMetrics().horizontalAdvance(lb_k.text() or ""))
                 mv = max(mv, lb_v.fontMetrics().horizontalAdvance(lb_v.text() or ""))
             return ml, mv
-        for _gk, lb in self._heads.items():
+        for _ik, lb in self._heads.items():
             try:
                 ml = max(ml, lb.fontMetrics().horizontalAdvance(lb.text() or ""))
             except RuntimeError:
                 pass
-        for pk, lb_v in self._pvals.items():
-            lb_k = self._pkeys.get(pk)
+        for rk, lb_v in self._pvals.items():
+            lb_k = self._pkeys.get(rk)
             try:
                 wk = (lb_k.fontMetrics().horizontalAdvance(lb_k.text() or "") + 6
                       if lb_k is not None else 0)
@@ -1295,7 +1540,6 @@ class FloatMonitor(QWidget):
                 continue
             mv = max(mv, wk + 8 + wv)
         return ml, mv
-
     def _fit_width(self):
         """窗口宽高跟着内容自适应（旧版固定 226px → 文字被裁；逐项明细同样按内容算）。"""
         try:
@@ -1304,18 +1548,18 @@ class FloatMonitor(QWidget):
             self._body.ensurePolished()
             ml, mv = self._measure_rows()
             if self._mode == "c":
-                need = 24 + ml + 6 + int(mv * 1.08) + 8
-                min_w = 226
+                need = 28 + ml + 6 + int(mv * 1.08) + 8
+                min_w = 236
             else:
                 cell = int(mv * 1.08) + 8
                 cols = self._eff_cols()
                 if cols == 1:
-                    need = 24 + max(cell, ml) + 10
-                    min_w = 226
+                    need = 28 + max(cell, ml) + 10
+                    min_w = 236
                 else:
                     colw = max(ml, cell)
-                    need = 24 + colw * 2 + 14 + 10
-                    min_w = 280
+                    need = 28 + colw * 2 + 16 + 10
+                    min_w = 296
             w = max(min_w, min(900, int(need)))
             changed = False
             if self.minimumWidth() != w:

@@ -6296,6 +6296,133 @@ except Exception as _e:
 
 print()
 print("=" * 62)
+print("101b 悬浮窗多实例（多 GPU / 双路 CPU）+ 外观打磨 + 网络主网卡")
+print("=" * 62)
+try:
+    _FM101 = _FW.FloatMonitor
+    chk("def _panel_specs(" in _fwsrc and "def _data_for(" in _fwsrc
+        and "def set_gpus(" in _fwsrc and "def set_cpus(" in _fwsrc
+        and '"float_gpus"' in _fwsrc and '"float_cpus"' in _fwsrc,
+        "floatwin：多实例面板展开 / 按实例取数 / set_gpus·set_cpus（float_gpus / float_cpus）")
+    chk("def _mk_sep(" in _fwsrc and "FloatSep" in _fwsrc
+        and "Cascadia Mono" in _fwsrc and "border-radius:12px" in _fwsrc
+        and "LINE2" in _fwsrc,
+        "外观打磨：组间分隔线 FloatSep / 数值等宽字体 / 12px 圆角 / LINE2 边框")
+    chk("def gpu_nv_all(" in _sv_src and "utilization.gpu,temperature.gpu" in _sv_src
+        and "def gpu_devices(" in _sv_src and "def cpu_sockets(" in _sv_src
+        and "def cpu_socket_stats(" in _sv_src,
+        "server：多卡 gpu_nv_all（19 字段含每卡占用/温度）/ gpu_devices / cpu_sockets / cpu_socket_stats")
+    _net_src2 = io.open(os.path.join(_root, "services", "net.py"), encoding="utf-8").read()
+    chk('"meta tunnel"' in _net_src2 and "_net_span_of(a, spans)" in _net_src2
+        and 'def _net_is_virtual(' in _net_src2,
+        "网络：过滤 Meta Tunnel 等虚拟网卡 + 主网卡按物理在线网卡真实流量选")
+    chk("S.net_info() or {}" in _fwsrc and 'ni.get("rx_mbps")' in _fwsrc
+        and "out[\"net\"] = {\"rx_mbps\"" in _fwsrc,
+        "悬浮窗网络改用 net_info 顶层主网卡上下行（不再拿 items[0] / 虚拟网卡）")
+    _allsub = [k for gk, _l, _ps in _FM101._GROUPS
+               for _n, ks in _FM101._SUBGROUPS[gk] for k in ks]
+    chk(len(_allsub) == len(_FM101._ALL_KEYS) == 44
+        and set(_allsub) == set(_FM101._ALL_KEYS),
+        "显示项子分类 _SUBGROUPS 覆盖全部 44 参数且不重不漏")
+    chk(_FM101._GROUP_COLOR.get("disk") == "ACCENT_DISK",
+        "磁盘组标题用 ACCENT_DISK（不再借用 WARN 橙色）")
+    _gd101 = S.gpu_devices()
+    chk(isinstance(_gd101, dict) and isinstance(_gd101.get("nvidia"), list)
+        and all(g.get("monitorable") for g in (_gd101.get("nvidia") or []))
+        and isinstance(_gd101.get("others"), list)
+        and all(not g.get("monitorable") for g in (_gd101.get("others") or [])),
+        "gpu_devices：NVIDIA 可监测 / 核显等只识别不可监测（本机 %d + %d）"
+        % (len(_gd101.get("nvidia") or []), len(_gd101.get("others") or [])))
+    _cs101 = S.cpu_sockets()
+    chk(isinstance(_cs101, list) and len(_cs101) >= 1
+        and _cs101[0].get("index") == 0 and bool(_cs101[0].get("name")),
+        "cpu_sockets：至少 1 个插槽 + 名称（%s）" % (_cs101[0].get("name") if _cs101 else ""))
+    chk(S.cpu_socket_stats() is None or isinstance(S.cpu_socket_stats(), list),
+        "cpu_socket_stats：单路返回 None（走全局路径）")
+    _nvall101 = S.gpu_nv_all()
+    chk(isinstance(_nvall101, list)
+        and (not _nvall101 or all(k in _nvall101[0] for k in
+                                  ("util_gpu", "temp_gpu", "mem_free_mb",
+                                   "max_mhz", "power_default_w"))),
+        "gpu_nv_all：每卡含 util_gpu / temp_gpu / mem_free_mb / max_mhz / power_default_w")
+
+    # 多 GPU + 双路 CPU 模拟（数据各归各组不串）
+    _ogd, _ocs = S.gpu_devices, S.cpu_sockets
+    try:
+        S.gpu_devices = lambda: {"nvidia": [
+            {"index": 0, "name": "GPU A", "vendor": "NVIDIA", "monitorable": True},
+            {"index": 1, "name": "GPU B", "vendor": "NVIDIA", "monitorable": True}],
+            "others": [], "devices": []}
+        S.cpu_sockets = lambda: [
+            {"index": 0, "name": "CPU A", "cores": 8, "logical": 16},
+            {"index": 1, "name": "CPU B", "cores": 8, "logical": 16}]
+
+        class _WM101(QWidget):
+            dark = False
+            def __init__(self, st):
+                super().__init__()
+                self.settings = st
+            def busy(self, *a): pass
+            def idle(self, *a): pass
+            def _sync_float_act(self): pass
+
+        _wm = _WM101({"float_rows": list(_FM101._PRESET_COMMON)
+                                     + ["gpu_limit", "gpu_max_mhz"],
+                      "float_rows_v": _FM101._ROWS_V,
+                      "float_bg": 100, "float_text_color": ""})
+        _fmw = _FW.FloatMonitor(_wm)
+        _fmw.setAttribute(_QtFW.WA_DontShowOnScreen, True)
+        _fmw._save_settings = lambda: None
+        pump(0.15)
+        chk([(p[0], p[1]) for p in _fmw._panels][:4]
+            == [("cpu#0", "CPU 1"), ("cpu#1", "CPU 2"),
+                ("gpu#0", "显卡 1"), ("gpu#1", "显卡 2")],
+            "多 GPU + 双路：自动展开 CPU 1 / CPU 2 / 显卡 1 / 显卡 2 面板")
+        _md101 = {
+            "cpu": 11, "cpu_temp": 66, "mhz": 4100, "cpu_kernel": 2, "cpu_user": 9,
+            "cpu_inst": [
+                {"index": 0, "cpu": 11, "cpu_kernel": 2, "cpu_user": 9, "mhz": 4000,
+                 "cpu_cores": [11] * 16, "cpu_volt": 1.05},
+                {"index": 1, "cpu": 77, "cpu_kernel": 20, "cpu_user": 57, "mhz": 3500,
+                 "cpu_cores": [77] * 16, "cpu_volt": 1.15}],
+            "gpu": 10, "gpu_temp": 50, "gpu_mhz": 900, "vram_used_mb": 1024,
+            "vram_total_mb": 8192, "power_w": 100, "power_limit_w": 200,
+            "power_default_w": 180, "max_mhz": 1800,
+            "gpu_inst": [
+                {"index": 0, "gpu": 10, "gpu_temp": 50, "gpu_mhz": 900,
+                 "vram_used_mb": 1024, "vram_total_mb": 8192, "power_w": 100,
+                 "power_limit_w": 200, "power_default_w": 180, "max_mhz": 1800},
+                {"index": 1, "gpu": 88, "gpu_temp": 75, "gpu_mhz": 1700,
+                 "vram_used_mb": 4096, "vram_total_mb": 12288, "power_w": 150,
+                 "power_limit_w": 250, "power_default_w": 200, "max_mhz": 1980}],
+            "mem": 40, "mem_used_gb": 12, "mem_total_gb": 32,
+            "net": {"rx_mbps": 12.3, "tx_mbps": 1.5}}
+        _fmw._last.update(_md101)
+        _fmw._render(_md101)
+        chk(_fmw._pvals["cpu#0:cpu"].text() == "11%" and _fmw._pvals["cpu#1:cpu"].text() == "77%"
+            and _fmw._pvals["cpu#1:mhz"].text() == "3.50GHz",
+            "两颗 CPU 数据各归各组不串（CPU 1=11%% / CPU 2=77%% / 3.50GHz）")
+        chk(_fmw._pvals["gpu#0:gpu"].text() == "10%" and _fmw._pvals["gpu#1:gpu"].text() == "88%"
+            and _fmw._pvals["gpu#1:vram"].text() == "4.0/12.0G"
+            and _fmw._pvals["gpu#1:gpu_limit"].text() == "250W"
+            and _fmw._pvals["gpu#1:gpu_max_mhz"].text() == "1980MHz"
+            and _fmw._pvals["net"].text() == "↓12.3Mbps ↑1.5Mbps",
+            "两张显卡数据各归各组（10%%/88%%、4.0/12.0G、250W、1980MHz）+ 网络上下行")
+        _wm.settings["float_gpus"] = [1]
+        _fmw.set_cpus([1])
+        chk([(p[0], p[1]) for p in _fmw._panels][:2] == [("cpu", "CPU 2"), ("gpu", "显卡 2")],
+            "只选第二颗 CPU / 第二张显卡：面板标题变 CPU 2 / 显卡 2")
+        chk(_fmw._pvals["gpu"].text() == "88%" and _fmw._pvals["cpu"].text() == "77%",
+            "单选 GPU 2 / CPU 2 时显示的是第 2 个实例的读数（88%% / 77%%）")
+        _fmw.deleteLater()
+        pump(0.05)
+    finally:
+        S.gpu_devices, S.cpu_sockets = _ogd, _ocs
+except Exception as _e:
+    chk(False, "多实例检查异常：%r" % _e)
+
+print()
+print("=" * 62)
 print("85 系统快照（时间点回滚：服务/任务/启动项禁用状态 + 电源计划）")
 print("=" * 62)
 try:
@@ -7358,6 +7485,8 @@ try:
         def apply_theme(self): pass
         def set_font_size(self, px): self.calls.append(("font", int(px)))
         def set_preset(self, name): self.calls.append(("preset", name))
+        def set_gpus(self, sel): self.calls.append(("gpus", tuple(sel)))
+        def set_cpus(self, sel): self.calls.append(("cpus", tuple(sel)))
 
     class _W102(QWidget):
         dark = False
@@ -7455,6 +7584,42 @@ try:
     chk(_fp.lb_color_note.isHidden(),
         "深色主题实底（#121826）+ 白字对比 17.7 → 正常，无提示")
     _w102.dark = False
+    chk(len(_fp.gpu_dev_cbs) == len((S.gpu_devices() or {}).get("nvidia") or [])
+        and hasattr(_fp, "cpu_dev_cbs"),
+        "设置页「监控设备」自动读取：显卡复选框 %d 个 / CPU 复选框 %d 个（单路不拆）"
+        % (len(_fp.gpu_dev_cbs), len(_fp.cpu_dev_cbs)))
+    if _fp.gpu_dev_cbs:
+        _kg102 = next(iter(_fp.gpu_dev_cbs))
+        _fp.gpu_dev_cbs[_kg102].setChecked(False)
+        chk(_fp.gpu_dev_cbs[_kg102].isChecked(),
+            "只有一张显卡时取消勾选被弹回（至少留一张）")
+    # 双卡 + 双路模拟：勾选/取消写 float_gpus / float_cpus 并作用到悬浮窗
+    _ogd102, _ocs102 = S.gpu_devices, S.cpu_sockets
+    try:
+        S.gpu_devices = lambda: {"nvidia": [
+            {"index": 0, "name": "GPU A", "vendor": "NVIDIA", "monitorable": True},
+            {"index": 1, "name": "GPU B", "vendor": "NVIDIA", "monitorable": True}],
+            "others": [], "devices": []}
+        S.cpu_sockets = lambda: [
+            {"index": 0, "name": "CPU A", "cores": 8, "logical": 16},
+            {"index": 1, "name": "CPU B", "cores": 8, "logical": 16}]
+        _w103 = _W102()
+        _w103.settings = {}
+        _fp103 = _FP101.FloatPage(_w103)
+        chk(len(_fp103.gpu_dev_cbs) == 2 and len(_fp103.cpu_dev_cbs) == 2,
+            "检测到 2 张可监测显卡 / 2 颗 CPU → 页面上各 2 个复选框")
+        _fp103.gpu_dev_cbs[1].setChecked(False)
+        chk(_w103.settings.get("float_gpus") == [0],
+            "取消勾选显卡 2 → float_gpus=[0]")
+        _fp103.cpu_dev_cbs[0].setChecked(False)
+        chk(_w103.settings.get("float_cpus") == [1],
+            "取消勾选 CPU 1 → float_cpus=[1]")
+        _fp103.gpu_dev_cbs[0].setChecked(False)
+        chk(_fp103.gpu_dev_cbs[0].isChecked(),
+            "显卡全部取消被弹回（至少保留一张）")
+        _fp103.deleteLater()
+    finally:
+        S.gpu_devices, S.cpu_sockets = _ogd102, _ocs102
     _fp.deleteLater()
     # 悬浮窗本体：置顶开关与四角贴边
     import floatwin as _FW101
