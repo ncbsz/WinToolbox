@@ -34,6 +34,37 @@ _TEXT_COLORS = (("#FFFFFF", "白"), ("#111111", "黑"), ("#4ADE80", "绿"),
                 ("#60A5FA", "蓝"), ("#C084FC", "紫"))
 
 
+def _rel_luminance(hexv):
+    """#RRGGBB → 相对亮度（WCAG）；非法值返回 0（按黑处理）。"""
+    h = str(hexv or "").strip().lstrip("#")
+    if len(h) == 8:
+        h = h[2:]
+    if len(h) != 6:
+        return 0.0
+    try:
+        rgb = [int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4)]
+    except ValueError:
+        return 0.0
+    lin = [(c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4)
+           for c in rgb]
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+
+def contrast_ratio(fg_hex, bg_hex):
+    """两色对比度（1.0 ~ 21.0）；用于判断自定义字色在实底卡片上是否读得清。"""
+    l1, l2 = _rel_luminance(fg_hex), _rel_luminance(bg_hex)
+    hi, lo = max(l1, l2), min(l1, l2)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def _custom_color_ok(custom, bg_hex, mine=2.5):
+    """自定义字色在给定底色上是否可读（白底白字 / 黑底黑字这类要拦下来）。"""
+    try:
+        return contrast_ratio(custom, bg_hex) >= mine
+    except Exception:
+        return True
+
+
 class FloatMonitor(QWidget):
     """悬浮窗本体。主窗口持有唯一实例（win._float），不要重复 new。"""
 
@@ -616,6 +647,8 @@ class FloatMonitor(QWidget):
         """按语义给标签上色（只对颜色变化的控件 setStyleSheet，避免每拍重绘）。
 
         - 自定义文字颜色（float_text_color，7 位 #RRGGBB）→ 标题/标签/数值统一用它；
+          仅当它在当前实底卡片上对比够（否则白底白字/黑底黑字看不见）才生效，
+          对比不足时自动回退默认配色（设置本身保留，拉回透明/深色卡片后恢复）；
         - 否则：组标题按硬件分色（透明背景自动换深色盘亮色）；标签次级色；
           数值默认正文色，温度/电压/寿命/电池按 _value_token 语义变色。
         """
@@ -625,6 +658,10 @@ class FloatMonitor(QWidget):
         a = self._bg_alpha()
         dark = bool(getattr(self.win, "dark", False))
         bright = dark or (a < 0.5)
+        if has_custom and a >= 0.5:
+            # 实底（卡片色铺满/大半）：自定义色和卡片底色太接近就回退默认配色。
+            # 例：浅色主题 CARD=#FFFFFF + 之前透明挂件选的白色 → 整窗白底白字。
+            has_custom = _custom_color_ok(custom, T.get_color("CARD", dark))
 
         def _put(w, css):
             k = id(w)

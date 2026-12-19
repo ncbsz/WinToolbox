@@ -6197,9 +6197,31 @@ try:
         and "color:" in _fw._heads["cpu"].styleSheet(),
         "按数值着色：91° 红 ≠ 58° 绿 ≠ 默认正文；组标题有独立颜色（%s / %s）" % (_c_hot, _c_ok))
     _fw.set_text_color("#4ADE80")
+    _fw.set_bg(0)                         # 透明背景：自定义色直接生效
     chk(_fw._pvals["cpu_temp"].styleSheet() == "color:#4ADE80;"
         and _fw._heads["cpu"].styleSheet() == "color:#4ADE80;",
         "自定义文字颜色优先：标题/数值统一 #4ADE80（不按温度变色）")
+    # 回归（2026-12-20 用户报）：背景不透明度拉满直接变白、什么数据都没有 ——
+    # 浅色主题 CARD=#FFFFFF + 之前透明挂件用的自定义白字 → 白底白字。
+    _fw.set_bg(100)
+    chk(_fw._pvals["cpu"].styleSheet() == "color:%s;" % T.get_color("TEXT", False)
+        and _fw._heads["cpu"].styleSheet() != "color:#FFFFFF;",
+        "实底浅色卡片 + 自定义白字 → 自动回退默认配色（不再白底白字）")
+    _fw.set_text_color("#131A22")
+    chk(_fw._pvals["cpu"].styleSheet() == "color:#131A22;"
+        and _fw._heads["cpu"].styleSheet() == "color:#131A22;",
+        "实底浅色卡片 + 高对比自定义深色 #131A22 → 仍按自定义色显示")
+    _fw.set_text_color("#4ADE80")
+    chk(_fw._pvals["cpu"].styleSheet() != "color:#4ADE80;",
+        "实底浅色卡片 + 低对比自定义色 #4ADE80 → 回退默认（对比 %.2f < 2.5）"
+        % _FW.contrast_ratio("#4ADE80", T.get_color("CARD", False)))
+    _fw.set_bg(0)
+    chk(_fw._pvals["cpu"].styleSheet() == "color:#4ADE80;",
+        "拉回透明背景（0%）→ 自定义 #4ADE80 恢复生效")
+    _fw.set_text_color("")
+    _fw.set_bg(100)
+    chk(_fw._pvals["cpu"].styleSheet() == "color:#131A22;",
+        "默认配色（无自定义色）实底浅色 → 正文色 #131A22（不受对比保护影响）")
     _fw.set_text_color(_old_tc)
     _fw.set_bg(_old_bg)
     _fw.set_opacity(0.7)
@@ -6244,6 +6266,7 @@ try:
         return [a for a in _sub.actions() if not a.isSeparator()]
 
     _fw.set_text_color("")
+    _fw.set_bg(0)                         # 透明背景：任意预设色（含浅绿）都能生效
     _acts101 = _tc_acts101()
     chk(next(a for a in _acts101 if a.text().startswith("默认")).isChecked(),
         "默认色时「默认（跟随主题）」勾选")
@@ -6265,6 +6288,7 @@ try:
         and "#22D3EE" in _curc101[0].text(),
         "自定义色在菜单里显示「当前自定义 #22D3EE」（不可点提示）")
     _fw.set_text_color("")
+    _fw.set_bg(_old_bg)
     _fw.hide()
     _fw.deleteLater()
 except Exception as _e:
@@ -7407,6 +7431,30 @@ try:
     _fp.row_cbs["gpu_enc"].setChecked(True)
     chk("gpu_enc" in _w102.settings["float_rows"]
         and _fp.row_cbs["gpu_enc"].isChecked(), "重新勾选编码生效")
+    # 回归（2026-12-20）：实底 + 与底色太接近的自定义字色 → 页面提示「已自动用默认配色」
+    _w102.settings["float_bg"] = 100
+    _w102.settings["float_text_color"] = "#FFFFFF"
+    _w102.dark = False
+    _fp._sync_ui()
+    chk((not _fp.lb_color_note.isHidden())
+        and "自动用默认配色" in _fp.lb_color_note.text()
+        and "100%" in _fp.lb_color_note.text(),
+        "设置页提示：白字 + 浅色实底卡片太接近，悬浮窗已自动用默认配色")
+    _fp.sl_bg.setValue(0)
+    chk(_fp.lb_color_note.isHidden(),
+        "背景不透明度降到 0%（透明挂件）→ 白字可用，提示消失")
+    _fp.sl_bg.setValue(100)
+    _fp.btn_color_default.click()
+    _w102.settings["float_text_color"] = ""   # 真实悬浮窗 set_text_color 会写 settings；fake 只记录
+    _fp._sync_ui()
+    chk(_fp.lb_color_note.isHidden(),
+        "改用「默认」文字颜色 → 提示消失")
+    _w102.dark = True
+    _w102.settings["float_text_color"] = "#FFFFFF"
+    _fp._sync_ui()
+    chk(_fp.lb_color_note.isHidden(),
+        "深色主题实底（#121826）+ 白字对比 17.7 → 正常，无提示")
+    _w102.dark = False
     _fp.deleteLater()
     # 悬浮窗本体：置顶开关与四角贴边
     import floatwin as _FW101
@@ -7420,6 +7468,10 @@ try:
         "floatwin：背景不透明度（0=纯透明挂件，白字+黑投影）")
     chk("def set_text_color(" in _fw_src101 and "float_text_color" in _fw_src101,
         "floatwin：文字颜色可改（float_text_color，空=默认跟随主题/透明自动白字）")
+    chk("def contrast_ratio(" in _fw_src101 and "def _custom_color_ok(" in _fw_src101
+        and "def _rel_luminance(" in _fw_src101
+        and "_custom_color_ok(custom, T.get_color(\"CARD\", dark))" in _fw_src101,
+        "floatwin：实底自定义字色对比度保护（_custom_color_ok 回退默认配色）")
     chk("MB/s" in _fw_src101 and "Mbps" in _fw_src101 and "def _rate(" in _fw_src101,
         "磁盘带单位（读/写 MB/s·GB/s）、网络带单位（Mbps）")
     chk("def cpu_voltage(" in _sv_src and "CurrentVoltage" in _sv_src,

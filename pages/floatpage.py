@@ -14,7 +14,8 @@ from PySide6.QtWidgets import (QVBoxLayout, QHBoxLayout, QLabel, QCheckBox,
 from ui_base import Page, settings_save
 from ui_kit import btn, card, notice, pill
 from ui_widgets import restyle
-from floatwin import FloatMonitor
+from floatwin import FloatMonitor, _custom_color_ok
+import theme as T
 
 _CORNERS = (("tl", "左上"), ("tr", "右上"), ("bl", "左下"), ("br", "右下"))
 _MODES = FloatMonitor._MODES
@@ -159,6 +160,11 @@ class FloatPage(Page):
         r5.addWidget(self.btn_color_custom)
         r5.addStretch(1)
         v1.addLayout(r5)
+        self.lb_color_note = QLabel("")
+        self.lb_color_note.setObjectName("Muted")
+        self.lb_color_note.setWordWrap(True)
+        self.lb_color_note.setVisible(False)
+        v1.addWidget(self.lb_color_note)
         root.addWidget(f1)
 
         # ---- 显示的信息参数（按单项分组：CPU / 显卡 / 内存 / 磁盘 / 网络 / 系统）----
@@ -296,6 +302,7 @@ class FloatPage(Page):
         else:
             self.win.settings["float_bg"] = pct
             self._save()
+        self._sync_color_note(pct)
 
     def _apply_color(self, color):
         """文字颜色（#RRGGBB 大写；空串 = 默认跟随主题/透明自动白字）。"""
@@ -403,6 +410,28 @@ class FloatPage(Page):
         finally:
             for w in widgets:
                 w.blockSignals(False)
+        self._sync_color_note(bg, tc)
+
+    def _sync_color_note(self, bg=None, tc=None):
+        """实底卡片 + 自定义字色对比不足（如白底白字）时，提示已自动改用默认配色。"""
+        try:
+            st = self.win.settings or {}
+            if bg is None:
+                bg = int(round(float(st.get("float_bg", 100))))
+            if tc is None:
+                tc = str(st.get("float_text_color") or "").strip().upper()
+            bg = max(0, min(100, int(bg)))
+            dark = bool(getattr(self.win, "dark", False))
+            bad = (bg >= 50 and len(tc) == 7 and tc.startswith("#")
+                   and not _custom_color_ok(tc, T.get_color("CARD", dark)))
+            if bad:
+                self.lb_color_note.setText(
+                    "所选文字颜色 %s 在当前卡片底色上太接近（背景不透明度 %d%%），"
+                    "悬浮窗已自动用默认配色保证可读。想要 %s 字色，请把背景不透明度"
+                    "降到 50%% 以下，或换深色主题。" % (tc, bg, tc))
+            self.lb_color_note.setVisible(bool(bad))
+        except Exception:
+            pass
 
     def first_show(self):
         self._sync_ui()
