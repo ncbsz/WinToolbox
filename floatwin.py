@@ -143,6 +143,38 @@ class FloatMonitor(QWidget):
     _NEW_V7 = ("gpu_vram_pct",)
     _ROWS_V = 7
 
+    # ---- 布局框架（AIDA64 OSD 式：组标题 + 每参数一行「标签 | 右对齐数值」）----
+    # v = 逐项明细·单列（默认；勾选 > _DETAIL_1COL_MAX 时自动转双列防超高）
+    # h = 逐项明细·双列    c = 紧凑（旧版：每组一行拼接，省高度）
+    _MODES = (("v", "逐项明细（单列）"), ("h", "逐项明细（双列）"),
+              ("c", "紧凑（每组一行）"))
+    _DETAIL_1COL_MAX = 26
+    # 快速选择预设（防 44 项全堆上去又长又乱）
+    _PRESET_BASIC = ("cpu", "cpu_temp", "mhz", "gpu", "gpu_temp", "vram",
+                     "mem", "disk", "net")
+    _PRESET_COMMON = _PRESET_BASIC + ("cpu_kernel", "cpu_user", "volt",
+                                      "gpu_mhz", "gpu_vram_pct", "power",
+                                      "mem_avail", "disk_util", "uptime",
+                                      "diskfree")
+    _PRESETS = (("basic", "精简"), ("common", "常用"), ("all", "全部"))
+    # 文字大小（px）：设置页下拉 / 右键「文字大小」/ 直接写 float_fs（10~24 夹紧）
+    _FONT_SIZES = ((11, "小 11px"), (13, "标准 13px"), (15, "中 15px"),
+                   (17, "大 17px"), (20, "特大 20px"))
+    _FONT_DEFAULT = 13
+    # 组标题色（主题调色板 token；透明背景下自动改用深色盘亮色，读得清）
+    _GROUP_COLOR = {"cpu": "ACCENT_CPU", "gpu": "ACCENT_GPU",
+                    "mem": "ACCENT_MEM", "disk": "WARN",
+                    "net": "ACCENT_NET", "sys": "BLUE"}
+
+    @classmethod
+    def preset_keys(cls, name):
+        """预设名 → 参数 key 元组（未知/全部 → 全部参数）。"""
+        if name == "basic":
+            return cls._PRESET_BASIC
+        if name == "common":
+            return cls._PRESET_COMMON
+        return cls._ALL_KEYS
+
     @classmethod
     def normalize_rows(cls, st):
         """把 settings 的 float_rows 规范成参数 key 集合（兼版本迁移）。
@@ -163,7 +195,8 @@ class FloatMonitor(QWidget):
         except Exception:
             ver = 0
         if not rows:
-            return set(keys)
+            # 新装 / 没保存过：默认「常用」预设（逐项明细下不至于一上来就 44 行）
+            return set(cls._PRESET_COMMON)
         on = set(rows) & set(keys)
         if ver < cls._ROWS_V:
             if ver < 2:
@@ -245,77 +278,162 @@ class FloatMonitor(QWidget):
             if sub is not None:
                 self._clear_layout(sub)
 
+    def _eff_cols(self):
+        """明细模式实际列数：h 恒 2 列；v 在勾选超过 _DETAIL_1COL_MAX 项时自动双列防超高。"""
+        if self._mode == "h":
+            return 2
+        if self._mode == "v" and len(self._on) > self._DETAIL_1COL_MAX:
+            return 2
+        return 1
+
     def _rebuild(self):
-        """按当前模式（纵向/横向）与勾选的参数重建内容区：每个单项（组）占一行。"""
+        """按当前布局模式重建内容区。
+
+        v / h（逐项明细，AIDA64 式框架）：每个单项（组）一个着色标题，组内每个勾选
+            参数独占一行「标签 …… 右对齐数值」；v 单列（>26 项自动双列）、h 恒双列。
+        c（紧凑，旧版）：每单项一行，组名 + 整组拼接文字。
+        """
         self._clear_layout(self._body_lay)
         self.vals, self.subs = {}, {}
-        visible = [(gk, gl, ps) for gk, gl, ps in self._GROUPS
-                   if any(p[0] in self._on for p in ps)]
-
-        if self._mode == "h":
-            grid = QGridLayout()
-            grid.setContentsMargins(0, 0, 0, 0)
-            grid.setHorizontalSpacing(14)
-            grid.setVerticalSpacing(6)
-            for i, (gk, gl, ps) in enumerate(visible):
-                tip = " · ".join("%s（%s）" % (pn, tp) for pk, pn, tp in ps
-                                 if pk in self._on)
-                cell = QWidget()
-                cv = QVBoxLayout(cell)
-                cv.setContentsMargins(0, 0, 0, 0)
-                cv.setSpacing(1)
-                lb_v = QLabel("…")
-                lb_v.setObjectName("FloatVal")
-                lb_v.setToolTip(tip)
-                lb_s = QLabel(gl)
-                lb_s.setObjectName("FloatSub")
-                lb_s.setToolTip(tip)
-                cv.addWidget(lb_v)
-                cv.addWidget(lb_s)
-                # 奇数项时最后一项跨两列，右下角不留半格空白
-                if i == len(visible) - 1 and len(visible) % 2 == 1:
-                    grid.addWidget(cell, i // 2, 0, 1, 2)
-                else:
-                    grid.addWidget(cell, i // 2, i % 2)
-                self.vals[gk] = lb_v
-                self.subs[gk] = lb_s
-            self._body_lay.addLayout(grid)
-            self.setFixedWidth(272)
+        self._pvals, self._pkeys, self._heads = {}, {}, {}
+        self._shown = {}
+        self._color_cache = {}
+        visible = []
+        for gk, gl, ps in self._GROUPS:
+            on_ps = [p for p in ps if p[0] in self._on]
+            if on_ps:
+                visible.append((gk, gl, on_ps))
+        if self._mode == "c":
+            self._rebuild_compact(visible)
         else:
-            for gk, gl, ps in visible:
-                tip = " · ".join("%s（%s）" % (pn, tp) for pk, pn, tp in ps
-                                 if pk in self._on)
-                row_w = QWidget()
-                row = QHBoxLayout(row_w)
-                row.setContentsMargins(0, 0, 0, 0)
-                row.setSpacing(6)
-                lb_k = QLabel(gl)
-                lb_k.setObjectName("FloatKey")
-                lb_k.setToolTip(tip)
-                lb_v = QLabel("…")
-                lb_v.setObjectName("FloatVal")
-                lb_v.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-                lb_v.setMinimumWidth(84)
-                lb_v.setToolTip(tip)
-                row.addWidget(lb_k)
-                row.addStretch(1)
-                row.addWidget(lb_v)
-                self._body_lay.addWidget(row_w)
-                self.vals[gk] = lb_v
-                self.subs[gk] = lb_k
-            self.setFixedWidth(226)
-        # 重建后立刻把上一拍数据铺上，别变回「…」
+            self._rebuild_detail(visible, self._eff_cols())
         if self._last:
-            self._render(self._last, raw=True)
-        # 尺寸变了（切换布局 / 增减显示项）→ 贴角模式要重新贴回角落
+            self._render(self._last)
+        self._fit_width()
         if getattr(self, "_corner", ""):
             self._snap_to_corner(self._corner)
 
+    def _mk_head(self, gl, ps):
+        lb = QLabel(gl)
+        lb.setObjectName("FloatHead")
+        lb.setToolTip(" · ".join("%s（%s）" % (pn, tp) for _pk, pn, tp in ps))
+        return lb
+
+    def _mk_prow(self, pk, pn, tp):
+        rw = QWidget()
+        h = QHBoxLayout(rw)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(8)
+        lb_k = QLabel(pn)
+        lb_k.setObjectName("FloatKey")
+        lb_k.setIndent(6)                 # 相对组标题缩进一档，有层次
+        lb_k.setToolTip(tp)
+        lb_v = QLabel("…")
+        lb_v.setObjectName("FloatVal")
+        lb_v.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        lb_v.setToolTip(tp)
+        h.addWidget(lb_k)
+        h.addStretch(1)
+        h.addWidget(lb_v)
+        self._pvals[pk] = lb_v
+        self._pkeys[pk] = lb_k
+        return rw
+
+    def _rebuild_detail(self, visible, cols):
+        """逐项明细布局：组标题（彩色）+ 每个参数一行（左标签 / 右对齐数值）。"""
+        self._body_lay.setContentsMargins(12, 8, 12, 8)
+        if cols == 1:
+            self._body_lay.setSpacing(8)
+            for gk, gl, ps in visible:
+                box = QWidget()
+                lv = QVBoxLayout(box)
+                lv.setContentsMargins(0, 0, 0, 0)
+                lv.setSpacing(1)
+                lb_h = self._mk_head(gl, ps)
+                lv.addWidget(lb_h)
+                self._heads[gk] = lb_h
+                for pk, pn, tp in ps:
+                    lv.addWidget(self._mk_prow(pk, pn, tp))
+                self._body_lay.addWidget(box)
+            return
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(1)
+        r = 0
+        for gi, (gk, gl, ps) in enumerate(visible):
+            if gi:
+                grid.setRowMinimumHeight(r, 6)        # 组间留空
+                r += 1
+            lb_h = self._mk_head(gl, ps)
+            grid.addWidget(lb_h, r, 0, 1, 2)
+            self._heads[gk] = lb_h
+            r += 1
+            for i, (pk, pn, tp) in enumerate(ps):
+                grid.addWidget(self._mk_prow(pk, pn, tp), r + i // 2, i % 2)
+            r += (len(ps) + 1) // 2
+        self._body_lay.setSpacing(0)
+        self._body_lay.addLayout(grid)
+
+    def _rebuild_compact(self, visible):
+        """紧凑布局（旧版）：每单项一行，组名 + 整组参数拼接。"""
+        self._body_lay.setSpacing(3)
+        self._body_lay.setContentsMargins(12, 8, 12, 8)
+        for gk, gl, ps in visible:
+            tip = " · ".join("%s（%s）" % (pn, tp) for pk, pn, tp in ps)
+            row_w = QWidget()
+            row = QHBoxLayout(row_w)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(6)
+            lb_k = QLabel(gl)
+            lb_k.setObjectName("FloatKey")
+            lb_k.setToolTip(tip)
+            lb_v = QLabel("…")
+            lb_v.setObjectName("FloatVal")
+            lb_v.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            lb_v.setMinimumWidth(84)
+            lb_v.setToolTip(tip)
+            row.addWidget(lb_k)
+            row.addStretch(1)
+            row.addWidget(lb_v)
+            self._body_lay.addWidget(row_w)
+            self.vals[gk] = lb_v
+            self.subs[gk] = lb_k
+
     def set_mode(self, mode):
-        if mode not in ("v", "h") or mode == self._mode:
+        if mode not in ("v", "h", "c") or mode == self._mode:
             return
         self._mode = mode
         self.win.settings["float_mode"] = mode
+        self._save_settings()
+        self._rebuild()
+        self.apply_theme()
+
+    def _font_size(self):
+        """当前字号 px（float_fs，10~24 夹紧；默认 13）。"""
+        try:
+            px = int((self.win.settings or {}).get("float_fs") or self._FONT_DEFAULT)
+        except Exception:
+            px = self._FONT_DEFAULT
+        return max(10, min(24, px))
+
+    def set_font_size(self, px):
+        """文字大小（px，10~24 夹紧）；立即重排并保存（float_fs）。"""
+        try:
+            px = max(10, min(24, int(round(float(px)))))
+        except Exception:
+            px = self._FONT_DEFAULT
+        self.win.settings["float_fs"] = px
+        self._save_settings()
+        self.apply_theme()
+
+    def set_preset(self, name):
+        """应用显示项预设（basic 精简 / common 常用 / all 全部）；写 float_rows 并重建。"""
+        keys = self.preset_keys(name)
+        on = set(k for k in self._ALL_KEYS if k in set(keys)) or {"cpu"}
+        self._on = on
+        self.win.settings["float_rows"] = [k for k in self._ALL_KEYS if k in on]
+        self.win.settings["float_rows_v"] = self._ROWS_V
         self._save_settings()
         self._rebuild()
         self.apply_theme()
@@ -424,7 +542,7 @@ class FloatMonitor(QWidget):
                     lb.setGraphicsEffect(None)
 
     def apply_theme(self):
-        """主题切换 / 背景透明度变化时调用（QSS 重画，不重建控件）。"""
+        """主题切换 / 背景透明度 / 字号变化时调用（QSS 重画 + 重算宽度，不重建控件）。"""
         dark = bool(getattr(self.win, "dark", False))
         a = self._bg_alpha()
         if a <= 0.001:
@@ -433,23 +551,119 @@ class FloatMonitor(QWidget):
             body = ("background:%s;border:1px solid %s;border-radius:10px;"
                     % (self._rgba(T.get_color("CARD", dark), a),
                        self._rgba(T.get_color("BLUE_SOFT", dark), min(1.0, a + 0.15))))
-        # 文字颜色：用户选了自定义色优先；否则背景半透明/全透明时自动白字 +
-        # 黑投影（主题深色字在花壁纸上读不清），实底走主题文字色。
-        _tc = str((self.win.settings or {}).get("float_text_color") or "").strip()
-        if len(_tc) == 7 and _tc.startswith("#"):
-            tx, t3 = _tc, _tc
-        elif a < 0.5:
-            tx, t3 = "#FFFFFF", "rgba(255,255,255,224)"
+        fs = self._font_size()
+        # 基础字色（QSS 默认；具体每项颜色由 _paint_colors 内联覆盖）：
+        # 半透明/透明背景用亮字（配黑投影），实底走主题文字色。
+        if a < 0.5:
+            tx, t3 = "#FFFFFF", "rgba(255,255,255,185)"
         else:
-            tx, t3 = T.get_color("TEXT", dark), T.get_color("TEXT3", dark)
+            tx, t3 = T.get_color("TEXT", dark), T.get_color("TEXT2", dark)
         self.setStyleSheet(
             "QFrame#FloatBody{%s}"
-            "QLabel#FloatKey{color:%s;font-size:11px;background:transparent;border:none;}"
-            "QLabel#FloatVal{color:%s;font-size:12px;font-weight:600;"
+            "QLabel#FloatHead{font-size:%dpx;font-weight:700;background:transparent;border:none;}"
+            "QLabel#FloatKey{color:%s;font-size:%dpx;background:transparent;border:none;}"
+            "QLabel#FloatVal{color:%s;font-size:%dpx;font-weight:600;"
             "background:transparent;border:none;}"
-            "QLabel#FloatSub{color:%s;font-size:10px;background:transparent;border:none;}"
-            % (body, t3, tx, t3))
+            "QLabel#FloatSub{color:%s;font-size:%dpx;background:transparent;border:none;}"
+            % (body, fs + 1, t3, fs, tx, fs, t3, max(10, fs - 1)))
+        self._paint_colors(self._last)
         self._apply_shadow(a < 0.5)
+        self._fit_width()
+        QTimer.singleShot(0, self._fit_width)
+
+    @staticmethod
+    def _num(d, key):
+        try:
+            v = d.get(key)
+            if v is None or isinstance(v, bool):
+                return None
+            return float(v)
+        except (TypeError, ValueError, AttributeError):
+            return None
+
+    def _value_token(self, pk, d):
+        """数值语义色（主题调色板 token）："" = 默认正文色。
+
+        温度：<70 绿（OK）/ ≥70 橙（WARN）/ ≥85 红（ERR）；
+        电压：青（TEMP，同 AIDA64 电压色）；磁盘寿命：≤20 橙 / ≤10 红；
+        电池（未接电）：≤20% 红。其余走正文色。
+        """
+        if pk in ("cpu_temp", "gpu_temp", "disk_temp"):
+            t = self._num(d, pk)
+            if t is None:
+                return ""
+            return "ERR" if t >= 85 else ("WARN" if t >= 70 else "OK")
+        if pk == "volt":
+            return "TEMP" if self._num(d, "cpu_volt") is not None else ""
+        if pk == "disk_wear":
+            w = self._num(d, "disk_wear")
+            if w is None:
+                return ""
+            return "ERR" if w <= 10 else ("WARN" if w <= 20 else "")
+        if pk == "battery":
+            b = d.get("batt")
+            if isinstance(b, dict) and b.get("has_battery") and b.get("pct") is not None:
+                try:
+                    pct = float(b.get("pct"))
+                except (TypeError, ValueError):
+                    return ""
+                if not b.get("ac") and pct <= 20:
+                    return "ERR"
+            return ""
+        return ""
+
+    def _paint_colors(self, d=None):
+        """按语义给标签上色（只对颜色变化的控件 setStyleSheet，避免每拍重绘）。
+
+        - 自定义文字颜色（float_text_color，7 位 #RRGGBB）→ 标题/标签/数值统一用它；
+        - 否则：组标题按硬件分色（透明背景自动换深色盘亮色）；标签次级色；
+          数值默认正文色，温度/电压/寿命/电池按 _value_token 语义变色。
+        """
+        d = d if isinstance(d, dict) else (self._last or {})
+        custom = str((self.win.settings or {}).get("float_text_color") or "").strip()
+        has_custom = len(custom) == 7 and custom.startswith("#")
+        a = self._bg_alpha()
+        dark = bool(getattr(self.win, "dark", False))
+        bright = dark or (a < 0.5)
+
+        def _put(w, css):
+            k = id(w)
+            if self._color_cache.get(k) == css:
+                return
+            self._color_cache[k] = css
+            try:
+                w.setStyleSheet(css)
+            except RuntimeError:
+                pass
+
+        if has_custom:
+            key_c = val_def = custom
+        else:
+            key_c = ("rgba(255,255,255,185)" if a < 0.5
+                     else T.get_color("TEXT2", dark))
+            val_def = "#FFFFFF" if a < 0.5 else T.get_color("TEXT", dark)
+        key_css = "color:%s;" % key_c
+        val_def_css = "color:%s;" % val_def
+        for gk, lb in self._heads.items():
+            if has_custom:
+                c = custom
+            else:
+                c = T.get_color(self._GROUP_COLOR.get(gk, "BLUE"), bright)
+            _put(lb, "color:%s;" % c)
+        for _pk, lb in self._pkeys.items():
+            _put(lb, key_css)
+        for pk, lb in self._pvals.items():
+            css = val_def_css
+            if not has_custom:
+                tok = self._value_token(pk, d)
+                if tok:
+                    css = "color:%s;" % T.get_color(tok, bright)
+            _put(lb, css)
+        if self._mode == "c":
+            for _gk, lb in self.subs.items():
+                _put(lb, key_css)
+            for _gk, lb in self.vals.items():
+                _put(lb, val_def_css)
 
     # ---------------------------------------------------------------- 位置
     def _flags(self):
@@ -998,47 +1212,88 @@ class FloatMonitor(QWidget):
 
     def _render(self, d, raw=False):
         """把数据铺到当前布局。某拍没取到该项 → 保留上一次显示的值（不闪「—」）。"""
-        for gk in list(self.vals):
-            txt = self._fmt_group(gk, d)
-            if txt is not None:
-                self._shown[gk] = txt
-            self.vals[gk].setText(self._shown.get(gk, "…"))
+        d = d if isinstance(d, dict) else {}
+        if self._mode == "c":
+            for gk in list(self.vals):
+                txt = self._fmt_group(gk, d)
+                if txt is not None:
+                    self._shown[gk] = txt
+                self.vals[gk].setText(self._shown.get(gk, "…"))
+        else:
+            for pk, lb in list(self._pvals.items()):
+                txt = self._fmt_param(pk, d)
+                if txt is not None:
+                    self._shown[pk] = txt
+                lb.setText(self._shown.get(pk, "…"))
+        self._paint_colors(d)
         self._fit_width()
 
     def _measure_rows(self):
-        """按当前显示文本量每行需要的宽度：返回 (最宽标签 px, 最宽组值 px)。"""
+        """量当前布局所需宽度。
+
+        返回 (最宽组标题 px, 最宽内容 px)：
+        - 紧凑 c：ml = 最宽组名，mv = 最宽拼接值；
+        - 明细 v/h：ml = 最宽组标题，mv = 最宽「标签 + 8 + 数值」单行宽。
+        """
         ml = mv = 0
-        for gk, lb_v in self.vals.items():
-            lb_k = self.subs.get(gk)
-            if lb_k is not None:
-                ml = max(ml, lb_k.fontMetrics().horizontalAdvance(lb_k.text() or ""))
-            fm_v = lb_v.fontMetrics()
-            t = lb_v.text() or ""
-            mv = max(mv, fm_v.horizontalAdvance(t))
+        if self._mode == "c":
+            for gk, lb_v in self.vals.items():
+                lb_k = self.subs.get(gk)
+                if lb_k is not None:
+                    ml = max(ml, lb_k.fontMetrics().horizontalAdvance(lb_k.text() or ""))
+                mv = max(mv, lb_v.fontMetrics().horizontalAdvance(lb_v.text() or ""))
+            return ml, mv
+        for _gk, lb in self._heads.items():
+            try:
+                ml = max(ml, lb.fontMetrics().horizontalAdvance(lb.text() or ""))
+            except RuntimeError:
+                pass
+        for pk, lb_v in self._pvals.items():
+            lb_k = self._pkeys.get(pk)
+            try:
+                wk = (lb_k.fontMetrics().horizontalAdvance(lb_k.text() or "") + 6
+                      if lb_k is not None else 0)
+                wv = lb_v.fontMetrics().horizontalAdvance(lb_v.text() or "")
+            except RuntimeError:
+                continue
+            mv = max(mv, wk + 8 + wv)
         return ml, mv
 
     def _fit_width(self):
-        """窗口宽度跟着最长的组行自适应：旧实现固定 226px，像显卡行
-        「0% 51° 1740MHz 1.5/4.0G 17.6W —」超出后被右对齐裁掉左边几个字符。"""
+        """窗口宽高跟着内容自适应（旧版固定 226px → 文字被裁；逐项明细同样按内容算）。"""
         try:
-            if not self.vals:
+            if not (self.vals or self._pvals):
                 return
+            self._body.ensurePolished()
             ml, mv = self._measure_rows()
-            mv = int(mv * 1.08) + 8          # 粗体/字距余量
-            if self._mode == "h":
-                col = max(mv, ml) + 6
-                need = 12 + 12 + col * 2 + 14 + 8
-                min_w = 272
-            else:
-                need = 12 + 12 + ml + 6 + mv + 8
+            if self._mode == "c":
+                need = 24 + ml + 6 + int(mv * 1.08) + 8
                 min_w = 226
+            else:
+                cell = int(mv * 1.08) + 8
+                cols = self._eff_cols()
+                if cols == 1:
+                    need = 24 + max(cell, ml) + 10
+                    min_w = 226
+                else:
+                    colw = max(ml, cell)
+                    need = 24 + colw * 2 + 14 + 10
+                    min_w = 280
             w = max(min_w, min(900, int(need)))
+            changed = False
             if self.minimumWidth() != w:
                 self.setFixedWidth(w)
+                changed = True
+            # 高度（行数 / 字号变化后）由布局 sizeHint 推回窗口
+            self.layout().activate()
+            h = self.sizeHint().height()
+            if h > 0 and self.height() != h:
+                self.resize(self.width(), int(h))
+                changed = True
+            if changed:
                 if getattr(self, "_corner", ""):
                     self._snap_to_corner(self._corner)
                 elif self.isVisible():
-                    # 自由位置：变宽后超出屏幕右缘则整体左移（别让右半截跑出屏）
                     geo = self._avail_geo()
                     if geo is not None and self.x() + self.width() > geo.right() + 1:
                         self.move(max(geo.left(), geo.right() - self.width() - 24),
@@ -1128,11 +1383,27 @@ class FloatMonitor(QWidget):
         m.addSeparator()
 
         sub_lay = m.addMenu("布局")
-        for mode, label in (("v", "纵向（每行一项）"), ("h", "横向（两列网格）")):
+        for mode, label in self._MODES:
             a = sub_lay.addAction(label)
             a.setCheckable(True)
             a.setChecked(self._mode == mode)
             a.triggered.connect(lambda _c=False, mm=mode: self.set_mode(mm))
+        sub_lay.addSeparator()
+        a_note = sub_lay.addAction("单列超过 %d 项自动转双列" % self._DETAIL_1COL_MAX)
+        a_note.setEnabled(False)
+
+        sub_fs = m.addMenu("文字大小")
+        _fs_cur = self._font_size()
+        for px, lab in self._FONT_SIZES:
+            a_fs = sub_fs.addAction(lab)
+            a_fs.setCheckable(True)
+            a_fs.setChecked(px == _fs_cur)
+            a_fs.triggered.connect(lambda _c=False, p=px: self.set_font_size(p))
+
+        sub_pre = m.addMenu("显示预设")
+        for nm, lab in self._PRESETS:
+            a_pr = sub_pre.addAction("%s（%d 项）" % (lab, len(self.preset_keys(nm))))
+            a_pr.triggered.connect(lambda _c=False, n=nm: self.set_preset(n))
 
         sub_row = m.addMenu("显示项")
         for gk, gl, params in self._GROUPS:

@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
-"""桌面悬浮窗设置页：位置（四角 / 自由拖动）、置顶、透明度、显示项、布局。
+"""桌面悬浮窗设置页：位置（四角 / 自由拖动）、置顶、透明度、字号、布局、显示项。
 
 所有设置都实时作用于桌面小窗（`win._float`），并写入 `win.settings`
 （float_on / float_top / float_corner / float_pos / float_opacity /
-float_mode / float_rows）；小窗没打开时只写 settings，下次打开生效。
+float_mode / float_rows / float_fs）；小窗没打开时只写 settings，下次打开生效。
 """
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
@@ -17,7 +17,7 @@ from ui_widgets import restyle
 from floatwin import FloatMonitor
 
 _CORNERS = (("tl", "左上"), ("tr", "右上"), ("bl", "左下"), ("br", "右下"))
-_MODES = (("v", "纵向（每行一项）"), ("h", "横向（两列网格）"))
+_MODES = FloatMonitor._MODES
 # 文字颜色预设（hex 大写 → 名称）；「默认」= 透明背景自动白字 / 实底跟随主题
 _TEXT_COLORS = (("#FFFFFF", "白"), ("#111111", "黑"), ("#4ADE80", "绿"),
                 ("#FACC15", "黄"), ("#FB923C", "橙"), ("#F87171", "红"),
@@ -87,6 +87,16 @@ class FloatPage(Page):
         self.cb_mode.currentIndexChanged.connect(
             lambda _i: self._apply_mode(self.cb_mode.currentData()))
         r2.addWidget(self.cb_mode)
+        r2.addSpacing(18)
+        r2.addWidget(QLabel("文字大小："))
+        self.cb_fs = QComboBox()
+        for _px, _lab in FloatMonitor._FONT_SIZES:
+            self.cb_fs.addItem(_lab, _px)
+        self.cb_fs.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        self.cb_fs.setToolTip("悬浮窗文字字号（px），实时生效；也可右键小窗 → 文字大小")
+        self.cb_fs.currentIndexChanged.connect(
+            lambda _i: self._apply_fs(self.cb_fs.currentData()))
+        r2.addWidget(self.cb_fs)
         r2.addStretch(1)
         v1.addLayout(r2)
 
@@ -153,6 +163,20 @@ class FloatPage(Page):
 
         # ---- 显示的信息参数（按单项分组：CPU / 显卡 / 内存 / 磁盘 / 网络 / 系统）----
         f2, v2 = card("显示的信息参数")
+        rp = QHBoxLayout()
+        rp.setSpacing(8)
+        rp.addWidget(QLabel("快速选择："))
+        self.preset_btns = {}
+        _tips = {"basic": "精简 9 项：占用 / 温度 / 频率 / 显存 / 内存 / 磁盘 / 网络",
+                 "common": "常用 19 项：精简 + 内核用户 / 电压 / 显存占比 / 功率 / 内存可用 / 磁盘活动 / 运行时长 / 系统盘",
+                 "all": "全部 44 项（逐项明细会很长，建议只留常用）"}
+        for _nm, _lab in FloatMonitor._PRESETS:
+            b = btn(_lab, on_click=lambda *_a, n=_nm: self._apply_preset(n))
+            b.setToolTip(_tips.get(_nm, ""))
+            rp.addWidget(b)
+            self.preset_btns[_nm] = b
+        rp.addStretch(1)
+        v2.addLayout(rp)
         self.row_cbs = {}
         for gk, gl, params in FloatMonitor._GROUPS:
             grow = QHBoxLayout()
@@ -174,7 +198,8 @@ class FloatPage(Page):
             grow.addStretch(1)
             v2.addLayout(grow)
         v2.addWidget(notice(
-            "每个单项一行（如 CPU 行显示所选的占用/温度/频率/电压）；总共至少留一项。", "info"))
+            "逐项明细：每个参数一行（左标签 / 右数值，组标题按硬件分色）；"
+            "紧凑为旧版每组一行。至少留一项。", "info"))
         root.addWidget(f2)
         root.addStretch(1)
         self._sync_ui()
@@ -223,6 +248,32 @@ class FloatPage(Page):
             f.set_mode(mode)
         else:
             self.win.settings["float_mode"] = mode
+            self._save()
+        self._sync_ui()
+
+    def _apply_fs(self, px):
+        """文字大小（px）实时作用到悬浮窗并保存。"""
+        if px is None:
+            return
+        px = int(px)
+        f = self._fl()
+        if f is not None:
+            f.set_font_size(px)
+        else:
+            self.win.settings["float_fs"] = px
+            self._save()
+        self._sync_ui()
+
+    def _apply_preset(self, name):
+        """快速选择预设（basic 精简 / common 常用 / all 全部）。"""
+        f = self._fl()
+        if f is not None:
+            f.set_preset(name)
+        else:
+            keys = FloatMonitor.preset_keys(name)
+            self.win.settings["float_rows"] = [k for k in FloatMonitor._ALL_KEYS
+                                               if k in set(keys)]
+            self.win.settings["float_rows_v"] = FloatMonitor._ROWS_V
             self._save()
         self._sync_ui()
 
@@ -299,13 +350,18 @@ class FloatPage(Page):
         op = max(0.4, min(1.0, op))
         mode = st.get("float_mode") or "v"
         try:
+            fs = int(st.get("float_fs") or FloatMonitor._FONT_DEFAULT)
+        except Exception:
+            fs = FloatMonitor._FONT_DEFAULT
+        fs = max(10, min(24, fs))
+        try:
             bg = int(round(float(st.get("float_bg", 100))))
         except Exception:
             bg = 100
         bg = max(0, min(100, bg))
         cur_rows = FloatMonitor.normalize_rows(st)
         tc = str(st.get("float_text_color") or "").strip().upper()
-        widgets = ([self.cb_on, self.cb_top, self.cb_mode, self.sl_op, self.sl_bg]
+        widgets = ([self.cb_on, self.cb_top, self.cb_mode, self.cb_fs, self.sl_op, self.sl_bg]
                    + list(self.corner_btns.values())
                    + list(self.color_btns.values()) + [self.btn_color_default]
                    + list(self.row_cbs.values()))
@@ -322,6 +378,12 @@ class FloatPage(Page):
             _ix = self.cb_mode.findData(mode)
             if _ix >= 0:
                 self.cb_mode.setCurrentIndex(_ix)
+            _fx = self.cb_fs.findData(fs)
+            if _fx < 0:
+                _fx = min(range(self.cb_fs.count()),
+                          key=lambda i: abs(int(self.cb_fs.itemData(i)) - fs))
+            if _fx >= 0:
+                self.cb_fs.setCurrentIndex(_fx)
             self.sl_op.setValue(int(round(op * 100)))
             self.lb_op.setText("%d%%" % int(round(op * 100)))
             self.sl_bg.setValue(bg)

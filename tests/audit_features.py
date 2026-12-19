@@ -6101,26 +6101,107 @@ try:
     chk("ControlModifier" in _fwsrc and "wheelEvent" in _fwsrc, "Ctrl+滚轮调透明度")
     _fw.show()
     pump(0.2)
+    _FW101 = _FW.FloatMonitor
+    chk(_FW101._MODES and [m[0] for m in _FW101._MODES] == ["v", "h", "c"]
+        and _FW101._DETAIL_1COL_MAX == 26 and len(_FW101._FONT_SIZES) == 5
+        and len(_FW101._PRESETS) == 3,
+        "布局 3 模式（逐项单列 / 逐项双列 / 紧凑）+ 字号 5 档 + 预设 3 个")
+    chk(len(_FW101._PRESET_BASIC) == 9 and len(_FW101._PRESET_COMMON) == 19
+        and len(_FW101._ALL_KEYS) == 44
+        and _FW101._PRESET_BASIC <= _FW101._PRESET_COMMON
+        and set(_FW101._PRESET_COMMON) <= set(_FW101._ALL_KEYS),
+        "预设：精简 9 ⊂ 常用 19 ⊂ 全部 44（全是真实参数 key）")
+    _st_none = {}
+    chk(_FW101.normalize_rows(_st_none) == set(_FW101._PRESET_COMMON),
+        "没保存过显示项 → 默认「常用」预设（不再一上来 44 项全堆）")
+    _fw.set_preset("common")
+    chk(_fw._mode == "v" and set(_fw._on) == set(_FW101._PRESET_COMMON)
+        and set(_fw._pvals) == set(_fw._on) and len(_fw._heads) == 6
+        and "FloatHead" in _fwsrc and "def _rebuild_detail(" in _fwsrc,
+        "AIDA 式逐项明细：常用 19 项 → 每参数一行（_pvals）+ 6 个着色组标题")
+    chk(all(_fw._pkeys[pk].text() for pk in _fw._pvals)
+        and all(_fw._pvals[pk].alignment() & _QtFW.AlignRight for pk in _fw._pvals),
+        "每行都有独立标签，数值右对齐")
     _fw.set_mode("h")
-    chk(_fw._mode == "h" and len(_fw.vals) == 6, "切横向后仍是 6 组（单项）")
+    chk(_fw._mode == "h" and _fw._eff_cols() == 2 and len(_fw._pvals) == 19,
+        "双列明细：_eff_cols==2，仍 19 个逐项标签")
+    _fw.set_mode("c")
+    chk(_fw._mode == "c" and len(_fw.vals) == 6 and not _fw._pvals,
+        "紧凑模式：回每组一行（6 组），明细标签清空")
     _fw.set_mode("v")
-    chk(_fw._mode == "v" and len(_fw.vals) == 6, "切回纵向 6 组")
+    chk(_fw._mode == "v" and _fw._eff_cols() == 1 and len(_fw._pvals) == 19,
+        "回单列明细：19 项 < 阈值 26 → 单列")
     _fw.set_row_on("mhz", False)
-    chk(len(_fw.vals) == 6 and "mhz" not in _fw._on, "关掉「频率」参数（CPU 组仍保留）")
+    chk("mhz" not in _fw._pvals and "mhz" not in _fw._on, "关掉「频率」→ 该行控件消失")
     _fw.set_row_on("mhz", True)
-    chk("mhz" in _fw._on, "重新打开频率参数")
+    chk("mhz" in _fw._pvals, "重新打开频率")
     for _k in ("cpu", "cpu_kernel", "cpu_user", "cpu_temp", "mhz", "volt", "cpu_cores"):
         _fw.set_row_on(_k, False)
-    chk(len(_fw.vals) == 5 and "cpu" not in _fw.vals,
-        "一组参数全关 → 该组行消失（剩 5 组）")
+    chk("cpu" not in _fw._pvals and "cpu" not in _fw._heads and len(_fw._heads) == 5,
+        "一组参数全关 → 组标题与该组行都消失（剩 5 组）")
     for _k in ("cpu", "cpu_kernel", "cpu_user", "cpu_temp", "mhz", "volt", "cpu_cores"):
         _fw.set_row_on(_k, True)
-    chk(len(_fw.vals) == 6, "重新打开 CPU 组全部参数 → 恢复 6 组")
+    chk(len(_fw._heads) == 6 and "cpu" in _fw._heads, "重新打开 CPU 组全部参数 → 恢复 6 组")
     for _k in _FW.FloatMonitor._ALL_KEYS:
         _fw.set_row_on(_k, False)
-    chk(len(_fw.vals) >= 1, "不允许全部关闭（剩 %d 项）" % len(_fw.vals))
-    for _k in _FW.FloatMonitor._ALL_KEYS:
-        _fw.set_row_on(_k, True)
+    chk(len(_fw._pvals) >= 1, "不允许全部关闭（剩 %d 项）" % len(_fw._pvals))
+    _fw.set_preset("all")
+    chk(len(_fw._on) == len(_FW101._ALL_KEYS)
+        and _fw._eff_cols() == 2 and len(_fw._pvals) == len(_FW101._ALL_KEYS),
+        "全部 44 项：单列超 26 项自动转双列防超高（cols=%d）" % _fw._eff_cols())
+    _fw.set_preset("basic")
+    chk(len(_fw._on) == len(_FW101._PRESET_BASIC) and _fw._eff_cols() == 1,
+        "精简预设 9 项 → 自动回单列")
+    # 字号可调（QSS font-size，10~24 夹紧）
+    chk("def set_font_size(" in _fwsrc and '"float_fs"' in _fwsrc
+        and "font-size:" in _fwsrc and "def _font_size(" in _fwsrc,
+        "floatwin：字号可调（set_font_size / float_fs / QSS font-size）")
+    _fw.set_font_size(17)
+    chk(_fw._font_size() == 17 and "font-size:17px" in _fw.styleSheet()
+        and "font-size:18px" in _fw.styleSheet(),
+        "字号 17 → 正文 17px / 组标题 18px 写入 QSS")
+    _fw.set_font_size(99)
+    chk(_fw._font_size() == 24, "字号上限夹到 24")
+    _fw.set_font_size(1)
+    chk(_fw._font_size() == 10, "字号下限夹到 10")
+    _fw.set_font_size(13)
+    # 语义色（组标题分色 + 温度阈值 / 电压 / 寿命 / 电池）
+    chk("_GROUP_COLOR" in _fwsrc and "def _value_token(" in _fwsrc
+        and "def _paint_colors(" in _fwsrc and "def _eff_cols(" in _fwsrc,
+        "floatwin：组标题分色 + 数值语义色 + 自动双列（_GROUP_COLOR/_value_token/_paint_colors/_eff_cols）")
+
+    def _tok(pk, dd):
+        return _fw._value_token(pk, dd)
+
+    chk(_tok("cpu_temp", {"cpu_temp": 50}) == "OK"
+        and _tok("cpu_temp", {"cpu_temp": 75}) == "WARN"
+        and _tok("cpu_temp", {"cpu_temp": 90}) == "ERR"
+        and _tok("gpu_temp", {"gpu_temp": None}) == ""
+        and _tok("volt", {"cpu_volt": 1.1}) == "TEMP"
+        and _tok("disk_wear", {"disk_wear": 8}) == "ERR"
+        and _tok("disk_wear", {"disk_wear": 50}) == ""
+        and _tok("battery", {"batt": {"has_battery": True, "pct": 15, "ac": False}}) == "ERR"
+        and _tok("battery", {"batt": {"has_battery": True, "pct": 15, "ac": True}}) == ""
+        and _tok("mhz", {"mhz": 4000}) == "",
+        "语义色：温度 50→OK / 75→WARN / 90→ERR；电压→TEMP；寿命≤10→ERR；电池低电未接电→ERR")
+    _old_tc = (win.settings or {}).get("float_text_color") or ""
+    _old_bg = (win.settings or {}).get("float_bg", 20)
+    _fw.set_text_color("")
+    _fw.set_bg(100)                       # 实底：浅色主题调色板（结果可预期）
+    _fw._last.update({"cpu_temp": 91, "gpu_temp": 58, "cpu_volt": 1.1})
+    _fw._render(_fw._last)
+    _c_hot = _fw._pvals["cpu_temp"].styleSheet()
+    _c_ok = _fw._pvals["gpu_temp"].styleSheet()
+    _c_val = _fw._pvals["cpu"].styleSheet()
+    chk("color:" in _c_hot and _c_hot != _c_ok and _c_ok != _c_val
+        and "color:" in _fw._heads["cpu"].styleSheet(),
+        "按数值着色：91° 红 ≠ 58° 绿 ≠ 默认正文；组标题有独立颜色（%s / %s）" % (_c_hot, _c_ok))
+    _fw.set_text_color("#4ADE80")
+    chk(_fw._pvals["cpu_temp"].styleSheet() == "color:#4ADE80;"
+        and _fw._heads["cpu"].styleSheet() == "color:#4ADE80;",
+        "自定义文字颜色优先：标题/数值统一 #4ADE80（不按温度变色）")
+    _fw.set_text_color(_old_tc)
+    _fw.set_bg(_old_bg)
     _fw.set_opacity(0.7)
     chk(abs(_fw.windowOpacity() - 0.7) < 0.02,
         "透明度 70%% 生效（%.2f）" % _fw.windowOpacity())
@@ -6141,6 +6222,22 @@ try:
     chk(any(a.text() == "默认（跟随主题）" and a.isCheckable() for a in _acts101)
         and any(a.text() == "自定义…" for a in _acts101),
         "文字颜色子菜单含「默认（跟随主题）」与「自定义…」")
+    _m_lay = next(a.menu() for a in _m101.actions() if a.text() == "布局")
+    _lay_acts = [a for a in _m_lay.actions()
+                 if a.isCheckable() and not a.text().startswith("单列超过")]
+    chk([a.text() for a in _lay_acts] == ["逐项明细（单列）", "逐项明细（双列）",
+                                        "紧凑（每组一行）"],
+        "右键「布局」子菜单：逐项单列 / 逐项双列 / 紧凑 3 项")
+    _m_fs = next(a.menu() for a in _m101.actions() if a.text() == "文字大小")
+    _fs_acts = [a for a in _m_fs.actions() if a.isCheckable()]
+    chk(len(_fs_acts) == 5 and sum(1 for a in _fs_acts if a.isChecked()) == 1,
+        "右键「文字大小」子菜单：5 档且当前档打勾")
+    _m_pre = next(a.menu() for a in _m101.actions() if a.text() == "显示预设")
+    _pre_txt = [a.text() for a in _m_pre.actions()]
+    chk(any("精简（9 项）" in t for t in _pre_txt)
+        and any("常用（19 项）" in t for t in _pre_txt)
+        and any("全部（44 项）" in t for t in _pre_txt),
+        "右键「显示预设」子菜单：精简 9 / 常用 19 / 全部 44")
     def _tc_acts101():
         _m = _fw._build_menu()
         _sub = next(a.menu() for a in _m.actions() if a.text() == "文字颜色")
@@ -6154,8 +6251,9 @@ try:
     _green101.trigger()
     pump(0.1)
     chk(str((win.settings or {}).get("float_text_color") or "").upper() == "#4ADE80"
-        and "#4ADE80" in _fw.styleSheet(),
-        "菜单点「绿」→ 写 float_text_color 并立即应用到悬浮窗")
+        and "#4ADE80" in _fw._heads["cpu"].styleSheet()
+        and "#4ADE80" in next(iter(_fw._pvals.values())).styleSheet(),
+        "菜单点「绿」→ 写 float_text_color 并立即应用到悬浮窗（标题/数值内联绿）")
     _acts101 = _tc_acts101()
     chk(next(a for a in _acts101 if "绿" in a.text()).isChecked()
         and not next(a for a in _acts101 if a.text().startswith("默认")).isChecked(),
@@ -7234,6 +7332,8 @@ try:
         def set_text_color(self, c): self.calls.append(("color", c))
         def _rebuild(self): self.calls.append(("rebuild", 1))
         def apply_theme(self): pass
+        def set_font_size(self, px): self.calls.append(("font", int(px)))
+        def set_preset(self, name): self.calls.append(("preset", name))
 
     class _W102(QWidget):
         dark = False
@@ -7254,8 +7354,12 @@ try:
     _w102 = _W102()
     _fp = _FP101.FloatPage(_w102)
     chk(all(hasattr(_fp, n) for n in ("cb_on", "cb_top", "sl_op", "sl_bg",
-                                      "corner_btns", "row_cbs", "cb_mode")),
-        "「桌面悬浮窗」独立页：开关/四角+自由拖动/置顶/透明度/背景/显示项/布局 都在")
+                                      "corner_btns", "row_cbs", "cb_mode",
+                                      "cb_fs", "preset_btns")),
+        "「桌面悬浮窗」独立页：开关/四角+自由拖动/置顶/透明度/背景/显示项/布局/字号/预设 都在")
+    chk(_fp.cb_mode.count() == 3 and _fp.cb_fs.count() == 5
+        and len(_fp.preset_btns) == 3,
+        "页面布局下拉 3 档 / 字号下拉 5 档 / 快速选择 3 个预设按钮")
     chk(len(_fp.corner_btns) == 5 and len(_fp.row_cbs) == 44
         and len(_fp.color_btns) == 8 and hasattr(_fp, "btn_color_custom"),
         "四角 + 自由拖动共 5 个位置按钮；显示项 44 个参数复选框（按单项分组）；文字颜色 8 个预设 + 自定义")
@@ -7266,12 +7370,15 @@ try:
     _fp.sl_bg.setValue(0)
     _fp.color_btns["#4ADE80"].click()
     _fp.cb_mode.setCurrentIndex(_fp.cb_mode.findData("h"))
+    _fp.cb_fs.setCurrentIndex(_fp.cb_fs.findData(17))
+    _fp.preset_btns["common"].click()
     _calls102 = _w102._float.calls
     chk(("corner", "tr") in _calls102 and ("top", False) in _calls102
         and ("opacity", 0.7) in _calls102 and ("bg", 0) in _calls102
         and ("color", "#4ADE80") in _calls102
-        and ("mode", "h") in _calls102,
-        "页面上改位置/置顶/透明度/背景/文字颜色/布局 → 实时作用到悬浮窗实例")
+        and ("mode", "h") in _calls102 and ("font", 17) in _calls102
+        and ("preset", "common") in _calls102,
+        "页面上改位置/置顶/透明度/背景/文字颜色/布局/字号/预设 → 实时作用到悬浮窗实例")
     _fp.btn_color_default.click()
     chk(("color", "") in _w102._float.calls,
         "「默认」文字颜色 → set_text_color(\"\")（恢复主题/透明自动白字）")
