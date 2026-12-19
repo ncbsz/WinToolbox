@@ -718,6 +718,12 @@ from services.sysfix_adv import (
     diag_update_tasks_state as upd_tasks_diag,
 )
 
+# 运行环境检测（DirectX / VC++ / .NET / WebView2 等，只读）
+from services.runtime_env import (
+    runtime_env_check,
+    STATE_LABEL as RUNTIME_STATE_LABEL,
+)
+
 
 from services.power import (
     cpu_set_plan,

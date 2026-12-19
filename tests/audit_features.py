@@ -6463,6 +6463,76 @@ try:
         "错误码翻译：0x80070003 → 路径不存在，去重")
     chk(win._nav_vbox.indexOf(win.admin_lb) == win._nav_vbox.count() - 1,
         "侧栏布局：权限行在最后（_nav_items 不重复插入按钮 —— 修过 order 57 vs 33 的错位 bug）")
+    # ---- 页签 7「运行环境检测」（DirectX / VC++ 运行时 / .NET / WebView2）----
+    chk(hasattr(_srp, "tb_env") and hasattr(_srp, "btn_env")
+        and hasattr(_srp, "copy_env_report") and hasattr(_srp, "_env_apply_widths")
+        and _srp.tabs.count() == 7 and _srp.tabs.tabText(6) == "运行环境",
+        "系统修复页签 7「运行环境」：表格/开始检测/复制报告/列宽自适应 + 页签数 7")
+    chk(hasattr(S, "runtime_env_check")
+        and isinstance(getattr(S, "RUNTIME_STATE_LABEL", None), dict),
+        "server 门面导出 runtime_env_check 与 RUNTIME_STATE_LABEL")
+    _env98 = S.runtime_env_check()
+    _envrows = _env98.get("rows") or []
+    chk(isinstance(_env98, dict) and isinstance(_env98.get("ok"), bool)
+        and bool(_env98.get("summary")) and len(_envrows) >= 14,
+        "runtime_env_check 返回 ok/summary/rows（%d 行）" % len(_envrows))
+    chk(all(x.get("group") in ("DirectX", "VC++ 运行库", ".NET", "其它")
+            and x.get("state") in ("ok", "partial", "missing", "info", "na")
+            and x.get("name") and x.get("detail") is not None
+            and isinstance(x.get("required"), bool) for x in _envrows),
+        "每行字段齐全：group/name/state/detail/required")
+    _names98 = [x["name"] for x in _envrows]
+    chk(any("DirectX 核心" in n for n in _names98)
+        and any("DirectX 9 扩展" in n for n in _names98)
+        and any("VC++ 2015" in n for n in _names98)
+        and any("VC++ 2013" in n for n in _names98)
+        and any(".NET Framework 4.x" in n for n in _names98)
+        and any("WebView2" in n for n in _names98),
+        "检出项：DirectX 核心/DX9 扩展/VC++ 2015–2022/2013/.NET 4.x/WebView2")
+    chk(_env98.get("ok") == (not _env98.get("missing"))
+        and _env98.get("missing") == [x["name"] for x in _envrows
+                                      if x["required"] and x["state"] in ("missing", "partial")],
+        "missing 只统计 required 的缺失/不完整项；ok == 无缺失")
+    import services.runtime_env as _RE98
+    _pv = _RE98.parse_vc_uninstall([
+        ("Microsoft Visual C++ 2013 Redistributable (x64) - 12.0.30501", "12.0.30501.0"),
+        ("Microsoft Visual C++ 2013 Redistributable (x64) - 12.0.40664", "12.0.40664.0"),
+        ("Microsoft Visual C++ 2013 Redistributable (x86) - 12.0.30501", "12.0.30501.0"),
+        ("Microsoft Visual C++ 2015 Redistributable (x64) - 14.0.23026", "14.0.23026.0"),
+        ("Microsoft Visual C++ v14 Redistributable (x86) - 14.52.37025", "14.52.37025.0"),
+        ("Microsoft Visual C++ 2005 Redistributable", "8.0.50727.42"),
+        ("Notepad++", "8.6"),
+    ])
+    chk(_pv.get("2013") == {"x64": "12.0.40664.0", "x86": "12.0.30501.0"}
+        and _pv.get("2015-2022") == {"x64": "14.0.23026.0", "x86": "14.52.37025.0"}
+        and _pv.get("2005") == {"x86": "8.0.50727.42"} and len(_pv) == 3,
+        "parse_vc_uninstall：年份归一（2015/v14→2015-2022）/ 架构（x64·x86·无标=x86）/ 取最大版本")
+    chk(_RE98.net4_label(533509) == "4.8.1" and _RE98.net4_label(528040) == "4.8"
+        and _RE98.net4_label(461808) == "4.7.2" and _RE98.net4_label(393295) == "4.6"
+        and _RE98.net4_label(None) == "" and _RE98.net4_label(100) == "",
+        "net4_label：Release → 版本映射（533509→4.8.1 … 393295→4.6，None→空）")
+    _srp._got_env({"ok": False, "summary": "缺 1 项：VC++ 2013 运行库（12.0）",
+                   "missing": ["VC++ 2013 运行库（12.0）"],
+                   "rows": [{"group": "DirectX", "name": "DirectX 核心运行时", "state": "ok",
+                             "detail": "d", "fix": "", "required": True},
+                            {"group": "VC++ 运行库", "name": "VC++ 2013 运行库（12.0）",
+                             "state": "missing", "detail": "未检测到安装",
+                             "fix": "安装 vc_redist", "required": True}]})
+    pump(0.05)
+    chk(_srp.tb_env.rowCount() == 2 and _srp.tb_env.item(0, 2).text() == "正常"
+        and _srp.tb_env.item(1, 2).text() == "缺失"
+        and _srp.tb_env.item(1, 4).text() == "安装 vc_redist"
+        and _srp.pill_env.text() == "缺 1 项"
+        and _srp.lb_env.text().startswith("缺 1 项"),
+        "_got_env：填表 / 状态列文字 / 缺失计数胶囊 / 总结行")
+    _srp._got_env(_env98)          # 恢复真实结果（并置 _env_done=True）
+    chk(_srp.tb_env.rowCount() == len(_envrows) and _srp.pill_env.text() in ("全部齐全", "缺 %d 项" % len(_env98.get("missing") or [])),
+        "_got_env 真实数据回填（%d 行，胶囊=%s）" % (_srp.tb_env.rowCount(), _srp.pill_env.text()))
+    import search as _SE98
+    chk(any(k == "运行环境检测" for k, _d in _SE98.SEARCH_EXTRA.get("sysrepair", ()))
+        and any(k == "DirectX" for k, _d in _SE98.SEARCH_EXTRA.get("sysrepair", ()))
+        and "运行环境检测" in _SE98.PAGE_HINT.get("sysrepair", ""),
+        "Ctrl+F 搜「运行环境检测 / DirectX」直达系统修复 → 运行环境页签")
 except Exception as _e:
     chk(False, "系统修复断言异常：%r" % _e)
 
@@ -6618,11 +6688,11 @@ try:
         and "0x0000007e" in _sf.BUGCHECK_HINTS,
         "蓝屏错误码归一化（0x1000007e→0x0000007e）+ 常见错误码解读表")
     _sr3 = win.pages.get("sysrepair")
-    chk(_sr3 is not None and _sr3.tabs.count() == 6
-        and [_sr3.tabs.tabText(i) for i in range(6)]
+    chk(_sr3 is not None and _sr3.tabs.count() == 7
+        and [_sr3.tabs.tabText(i) for i in range(7)]
         == ["Windows 更新修复", "服务与缓存修复", "文件与启动项", "系统文件修复",
-            "蓝屏诊断", "高级诊断"],
-        "系统修复页 6 个页签（更新 / 服务与缓存 / 文件与启动项 / 系统文件 / 蓝屏诊断 / 高级诊断）")
+            "蓝屏诊断", "高级诊断", "运行环境"],
+        "系统修复页 7 个页签（更新 / 服务与缓存 / 文件与启动项 / 系统文件 / 蓝屏诊断 / 高级诊断 / 运行环境）")
     chk(all(hasattr(_sr3, n) for n in (
         "btn_fix_print", "btn_fix_audio", "btn_fix_time", "btn_fix_icon",
         "btn_fix_font", "btn_fix_dism_sfc", "btn_crash_diag", "do_print_fix",
@@ -6880,8 +6950,12 @@ try:
     _ok_d = _sr98.tabs.currentIndex() == 3
     _sr98.focus_feature("WMI 仓库")
     _ok_w = _sr98.tabs.currentIndex() == 5
-    chk(_ok_b and _ok_p and _ok_pa and _ok_d and _ok_w,
-        "focus_feature：蓝屏→4 / 打印→1 / PATH→2 / DISM→3 / WMI→5")
+    _sr98.focus_feature("运行环境检测")
+    _ok_env = _sr98.tabs.currentIndex() == 6
+    _sr98.focus_feature("DirectX")
+    _ok_dx = _sr98.tabs.currentIndex() == 6
+    chk(_ok_b and _ok_p and _ok_pa and _ok_d and _ok_w and _ok_env and _ok_dx,
+        "focus_feature：蓝屏→4 / 打印→1 / PATH→2 / DISM→3 / WMI→5 / 运行环境·DirectX→6")
     # 高级只读诊断（R34/R35/R36/R39）
     chk(all(callable(getattr(S, n, None)) for n in (
             "adv_diag_readonly", "wmi_state_diag", "bcd_state_diag",

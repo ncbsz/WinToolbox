@@ -83,7 +83,7 @@ PAGE_HINT = {
     "inspect": "一键验机：硬件核对 + 电池健康 + 三档结论报告",
     "undocenter": "撤销中心：把做过的改动按批次退回原值",
     "snapshot": "系统快照：把服务 / 启动项 / 计划任务禁用状态和电源计划存成时间点，可一键回滚",
-    "sysrepair": "系统修复：更新修复（分阶段/ESP/残留）/ 打印·音频·时间·图标·字体缓存 / 文件关联·PATH / DISM→SFC·chkdsk / 关键服务 / WinRE / 蓝屏诊断",
+    "sysrepair": "系统修复：更新修复（分阶段/ESP/残留）/ 打印·音频·时间·图标·字体缓存 / 文件关联·PATH / DISM→SFC·chkdsk / 关键服务 / WinRE / 蓝屏诊断 / 运行环境检测（DirectX·VC++·.NET）",
 }
 
 # 各页功能点补充索引：{页 key: ((功能名, 一句话说明), ...)}。
@@ -318,6 +318,12 @@ SEARCH_EXTRA = {
         ("更新编排任务", "只读检测 UpdateOrchestrator 计划任务是否缺失（不自动重建）"),
         ("UpdateOrchestrator", "Windows 更新编排计划任务缺失检测"),
         ("高级诊断", "系统修复 → 高级诊断（只读：WMI / BCD / ACL / 更新任务）"),
+        ("运行环境检测", "只读检测 DirectX / VC++ 运行库 / .NET / WebView2 是否装全"),
+        ("DirectX", "DirectX 核心运行时（D3D12/11/9、DXGI）与 DX9 扩展库（d3dx9_43 等）"),
+        ("VC++ 运行库", "VC++ 2005–2022 可再发行组件包（x64 / x86）安装情况"),
+        ("C++ 运行库", "VC++ 可再发行组件（vc_redist）逐年份 / 架构检测"),
+        ("运行库", "DirectX / VC++ / .NET 运行环境是否齐全"),
+        (".NET", ".NET Framework 4.x / 3.5 与 .NET Core 运行时装没装"),
     ),
     # 1.7 系统快照：搜索"快照/回滚/时间点/还原系统状态"都命中
     "snapshot": (

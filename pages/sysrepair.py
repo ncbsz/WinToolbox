@@ -1,15 +1,18 @@
 # -*- coding: utf-8 -*-
-"""系统修复页面：Windows 更新修复 / 服务与缓存修复 / DISM→SFC 向导 / 蓝屏诊断。"""
+"""系统修复页面：Windows 更新修复 / 服务与缓存修复 / DISM→SFC 向导 / 蓝屏诊断 /
+运行环境检测（DirectX / VC++ / .NET / WebView2 等，只读）。"""
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QBrush, QColor
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QBrush, QColor, QFontMetrics
 from PySide6.QtWidgets import (QVBoxLayout, QHBoxLayout, QTextBrowser, QTabWidget,
                                QWidget, QSizePolicy, QLabel, QTableWidgetItem)
 
 import server as S
 import theme as T
-from ui_base import Page, Tasks, confirm, info, warn
-from ui_kit import btn, card, notice, make_table, fill_table, pill, fmt_bytes, SortItem
+from ui_base import Page, Tasks, confirm, info, warn, copy_text
+from ui_kit import (btn, card, notice, make_table, fill_table, pill, fmt_bytes,
+                    SortItem)
+from ui_widgets import restyle
 
 
 class SysRepairPage(Page):
@@ -33,6 +36,184 @@ class SysRepairPage(Page):
         self._build_file_tab()
         self._build_crash_tab()
         self._build_adv_tab()
+        # 运行环境检测（页签 7）：首次切到该页签自动跑一次只读检测
+        self._env_done = False
+        self._env_res = None
+        self._build_runtime_tab()
+        self.tabs.currentChanged.connect(self._on_tab_changed)
+
+    # ==================================================================
+    # 页签 7：运行环境检测（只读：DirectX / VC++ 运行库 / .NET / WebView2 等）
+    # ==================================================================
+    _ENV_STATE_STYLE = {
+        "ok": ("正常", "OK"),
+        "partial": ("不完整", "WARN"),
+        "missing": ("缺失", "ERR"),
+        "info": ("提示", "TEXT3"),
+        "na": ("不支持", "TEXT3"),
+    }
+
+    def _build_runtime_tab(self):
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setContentsMargins(14, 12, 14, 12)
+        v.setSpacing(12)
+
+        f, vv = card("运行环境检测（DirectX / VC++ / .NET）")
+        vv.addWidget(notice(
+            "只读检测：注册表 + 系统目录 DLL（不装驱动、不改系统），"
+            "核对 DirectX / VC++ / .NET 等运行库是否装全。", "info"))
+        hb = QHBoxLayout()
+        hb.setSpacing(8)
+        self.btn_env = btn("开始检测", "Primary", on_click=self.do_env_check)
+        hb.addWidget(self.btn_env)
+        hb.addWidget(btn("复制报告", on_click=self.copy_env_report))
+        hb.addStretch(1)
+        self.pill_env = pill("未检测", "")
+        hb.addWidget(self.pill_env)
+        vv.addLayout(hb)
+
+        self.lb_env = QLabel("点「开始检测」查看本机运行环境是否齐全。")
+        self.lb_env.setWordWrap(True)
+        self.lb_env.setObjectName("Muted")
+        vv.addWidget(self.lb_env)
+
+        # 本表自己按可用宽度分配列宽 + 按列宽算多行行高（同「功能自检」页做法），
+        # 关掉通用 _ColFit 免两套压缩逻辑打架
+        self.tb_env = make_table(["分类", "组件", "状态", "版本 / 详情", "建议"],
+                                 fit_cols=False)
+        self.tb_env.setMinimumHeight(300)
+        vv.addWidget(self.tb_env, 1)
+        vv.addWidget(notice(
+            "缺失/不完整按「建议」列补装；「提示」= 可选组件未装"
+            "（XNA/OpenAL/PhysX、VC++ 2005/2008、.NET 3.5），不计入缺失。", "info"))
+
+        v.addWidget(f, 1)
+        self._env_tab = w
+        self.tabs.addTab(w, "运行环境")
+
+    def _on_tab_changed(self, idx):
+        """切到「运行环境」页签：首次自动检测；否则按当前宽度重排列宽/行高。"""
+        try:
+            if idx == self.tabs.indexOf(self._env_tab):
+                if not self._env_done:
+                    self.do_env_check()
+                else:
+                    QTimer.singleShot(0, self._env_apply_widths)
+        except Exception:
+            pass
+
+    def _env_apply_widths(self):
+        """按表格可用宽度分配 5 列列宽（不出横向滚动条），再按列宽算多行行高。"""
+        try:
+            vb = self.tb_env.verticalScrollBar()
+            vpw = self.tb_env.viewport().width()
+        except RuntimeError:
+            return
+        if vb.isVisible():
+            usable = max(420, vpw or 760)
+        else:
+            usable = max(420, (vpw or 760) - max(10, vb.sizeHint().width()))
+        self.tb_env.horizontalHeader().setStretchLastSection(False)
+        widths = [max(104, int(usable * 0.105)),     # 分类（放得下「VC++ 运行库」不换行）
+                  max(150, int(usable * 0.20)),      # 组件
+                  max(52, int(usable * 0.072)),      # 状态
+                  max(170, int(usable * 0.335))]     # 版本 / 详情
+        for c, w in enumerate(widths):
+            self.tb_env.setColumnWidth(c, w)
+        # 末列（建议）= 剩余宽度（至少 150px），列宽和 == viewport
+        self.tb_env.setColumnWidth(4, max(150, usable - sum(widths)))
+        # 等 Qt 用新列宽布局完再算行高（同步算读到旧列宽 → 长文本被裁成「…」）
+        QTimer.singleShot(0, self._env_fit_rows)
+
+    def _env_fit_rows(self):
+        """按当前列宽用 QFontMetrics 精确算行高（详情/建议会自动换行显示全）。"""
+        try:
+            n = self.tb_env.rowCount()
+        except RuntimeError:
+            return
+        if n <= 0:
+            return
+        fm = QFontMetrics(self.tb_env.font())
+        for row in range(n):
+            need = 27
+            for c in range(self.tb_env.columnCount()):
+                it = self.tb_env.item(row, c)
+                if it is None:
+                    continue
+                w = max(30, self.tb_env.columnWidth(c) - 24)   # 扣单元格内边距
+                br = fm.boundingRect(0, 0, w, 10000, int(Qt.TextWordWrap),
+                                     it.text())
+                need = max(need, br.height() + 20)
+            self.tb_env.setRowHeight(row, min(need, 200))
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        # 窗口变宽/变窄时重排列宽与行高（只在本页签已出结果时）
+        try:
+            _et = getattr(self, "_env_tab", None)
+            if (self._env_res is not None and _et is not None
+                    and self.tabs.currentIndex() == self.tabs.indexOf(_et)):
+                QTimer.singleShot(0, self._env_apply_widths)
+        except Exception:
+            pass
+
+    def do_env_check(self):
+        self.win.busy("正在检测运行环境（DirectX / VC++ / .NET）…")
+        self.pill_env.setText("检测中…")
+        Tasks.run(self, S.runtime_env_check, self._got_env,
+                  on_fail=lambda m: (self.win.idle(),
+                                     self.pill_env.setText("检测失败"),
+                                     self.load_fail(self.lb_env, "运行环境检测结果", m))[1])
+
+    def _got_env(self, r):
+        self.win.idle()
+        r = r or {}
+        self._env_res = r
+        self._env_done = True
+        rows = r.get("rows") or []
+        table_rows = []
+        for x in rows:
+            st = x.get("state") or "info"
+            label = self._ENV_STATE_STYLE.get(st, ("提示", "TEXT3"))[0]
+            table_rows.append([x.get("group") or "", x.get("name") or "",
+                               label, x.get("detail") or "", x.get("fix") or ""])
+        fill_table(self.tb_env, table_rows)
+        dark = self.win.dark
+        col_of = {"ok": "OK", "partial": "WARN", "missing": "ERR"}
+        for i, x in enumerate(rows):
+            it = self.tb_env.item(i, 2)
+            if it is None:
+                continue
+            token = col_of.get(x.get("state"))
+            if token:
+                it.setForeground(QBrush(QColor(T.get_color(token, dark))))
+        missing = r.get("missing") or []
+        self.lb_env.setText(r.get("summary") or "")
+        if r.get("ok"):
+            self.pill_env.setText("全部齐全")
+            restyle(self.pill_env, "PillOk")
+        else:
+            self.pill_env.setText("缺 %d 项" % len(missing))
+            restyle(self.pill_env, "PillWarn")
+        self._env_apply_widths()
+
+    def copy_env_report(self):
+        """把检测结果拼成纯文本放剪贴板（便于发群里/对照装运行库）。"""
+        r = self._env_res
+        if not r:
+            info(self, "还没有检测结果", "先点「开始检测」。")
+            return
+        lines = ["【运行环境检测】" + (r.get("summary") or "")]
+        for x in (r.get("rows") or []):
+            st = (x.get("state") or "info")
+            lines.append("- [%s] %s：%s"
+                         % (self._ENV_STATE_STYLE.get(st, ("提示", ""))[0],
+                            x.get("name") or "", x.get("detail") or ""))
+            if x.get("fix"):
+                lines.append("    建议：" + x["fix"])
+        copy_text("\n".join(lines))
+        info(self, "已复制", "运行环境检测报告已复制到剪贴板。")
 
     # ==================================================================
     # 页签 6：高级诊断（只读：R34 WMI / R35 BCD / R36 ACL / R39 更新任务）
@@ -101,6 +282,8 @@ class SysRepairPage(Page):
 
     # 搜索结果标题关键词 → 页签下标（精确到功能：搜「蓝屏」→ 蓝屏诊断，搜「打印」→ 服务与缓存修复）
     _TAB_KW = (
+        (6, ("运行环境", "directx", "dx", "vc++", "c++", "vcredist", "运行库",
+             ".net", "dotnet", "webview2", "xna", "openal", "physx")),
         (5, ("wmi", "bcd", "acl", "权限", "updateorchestrator", "更新计划任务",
              "编排任务", "高级诊断", "只读检测")),
         (4, ("蓝屏", "意外重启", "minidump", "dump")),

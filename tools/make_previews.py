@@ -61,6 +61,7 @@ PAGES = (("overview", "概览", 0),
          ("undocenter", "撤销中心", 0),
          ("snapshot", "系统快照", 0),
          ("sysrepair", "系统修复", 0),
+         ("sysrepair", "运行环境检测", 6),
          ("float", "桌面悬浮窗", 0),
          ("driveruninstall", "驱动卸载", 0),
          ("probe", "功能自检", 0),
@@ -85,7 +86,9 @@ WAIT = {"网络信息": 1.5, "概览": 7.0, "系统优化": 6.0, "CPU调试": 6.
         # 撤销中心：只读本地 history.json + journal.json，毫秒级
         "撤销中心": 1.0,
         # 一键验机：进页不自动采集，静态初始态即可截
-        "一键验机": 1.0}
+        "一键验机": 1.0,
+        # 运行环境检测：切到页签 7 会自动跑一次（注册表+文件，约 0.1s）
+        "运行环境检测": 1.0}
 
 # 截图前的「就绪等待」：**只等，绝不代点任何按钮** —— 预览图拍的就是界面本来的
 # 样子（未诊断 / 未 Ping / 未扫描的初始状态），点了按钮反而是"另一个界面"。
@@ -106,6 +109,8 @@ READY_WAITS = {
     "右键菜单": (lambda page: len(getattr(page, "_items", []) or []) > 0, 30.0),
     "深度清理": (lambda page: len(getattr(page, "_groups", []) or []) > 0, 30.0),
     "驱动卸载": (lambda page: len(getattr(page, "_drivers", []) or []) > 0, 30.0),
+    # 运行环境检测：切页签自动检测，等 _got_env 落结果再截
+    "运行环境检测": (lambda page: getattr(page, "_env_done", False), 20.0),
 }
 
 
