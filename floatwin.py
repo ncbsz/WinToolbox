@@ -42,6 +42,8 @@ class FloatMonitor(QWidget):
     _GROUPS = (
         ("cpu", "CPU", (
             ("cpu", "占用", "CPU 占用率"),
+            ("cpu_kernel", "内核", "CPU 内核态占用 %（PDH % Privileged Time，含中断/DPC）"),
+            ("cpu_user", "用户", "CPU 用户态占用 %（PDH % User Time）"),
             ("cpu_temp", "温度", "CPU 温度"),
             ("mhz", "频率", "当前主频（标称频率 × 性能百分比）"),
             ("volt", "电压", "CPU 电压（WMI CurrentVoltage；不支持显示 —）"),
@@ -99,7 +101,8 @@ class FloatMonitor(QWidget):
     _GROUP_LABEL = {gk: gl for gk, gl, _ps in _GROUPS}
     # 参数 key → 需要的数据键（都没收到 = 这拍未取到 → 保持上次值/「…」）
     _PARAM_DATA = {
-        "cpu": ("cpu",), "cpu_temp": ("cpu_temp",), "mhz": ("mhz",),
+        "cpu": ("cpu",), "cpu_kernel": ("cpu_kernel",), "cpu_user": ("cpu_user",),
+        "cpu_temp": ("cpu_temp",), "mhz": ("mhz",),
         "volt": ("cpu_volt",), "cpu_cores": ("cpu_cores",),
         "gpu": ("gpu",), "gpu_temp": ("gpu_temp",), "gpu_mhz": ("gpu_mhz",),
         "gpu_mem_mhz": ("gpu_mem_mhz",), "vram": ("vram_used_mb", "vram_total_mb"),
@@ -128,7 +131,9 @@ class FloatMonitor(QWidget):
     _NEW_V4 = ("cpu_cores", "gpu_mem_util", "gpu_pstate", "gpu_max_mhz",
                "gpu_pcie", "pool_paged", "pool_nonpaged", "disk_wear",
                "loss", "jitter", "handles", "cpu_queue")
-    _ROWS_V = 4
+    # v5：CPU 内核态 / 用户态占用拆分（老设置迁移自动补勾）
+    _NEW_V5 = ("cpu_kernel", "cpu_user")
+    _ROWS_V = 5
 
     @classmethod
     def normalize_rows(cls, st):
@@ -137,6 +142,8 @@ class FloatMonitor(QWidget):
         v1：cpu / gpu 是「占用+温度」合并行 → 补 cpu_temp / gpu_temp；
         v3：新增 12 个参数（显存频率·编码·解码·功率上限 / 内存可用·提交·缓存 /
         磁盘活动·温度 / 网络延迟 / 电池 / 进程）→ 老设置自动补勾并写回 v=3。
+        v4：每核 / 显存带宽 / P 状态 / 最大频率 / PCIe / 分页池 / 寿命 / 丢包·抖动 / 句柄·队列。
+        v5：CPU 内核态 / 用户态占用（cpu_kernel / cpu_user）。
         """
         st = st if isinstance(st, dict) else {}
         rows = st.get("float_rows")
@@ -158,6 +165,8 @@ class FloatMonitor(QWidget):
                 on |= set(cls._NEW_V3)
             if ver < 4:
                 on |= set(cls._NEW_V4)
+            if ver < 5:
+                on |= set(cls._NEW_V5)
             st["float_rows_v"] = cls._ROWS_V
             st["float_rows"] = [k for k in keys if k in on]
         return on or {"cpu"}
@@ -528,9 +537,16 @@ class FloatMonitor(QWidget):
 
         def work_fast():
             out = {"cpu": None, "mhz": None, "mem": None,
-                   "mem_used_gb": None, "mem_total_gb": None}
+                   "mem_used_gb": None, "mem_total_gb": None,
+                   "cpu_kernel": None, "cpu_user": None}
             try:
                 out["cpu"] = S.cpu_percent()
+            except Exception:
+                pass
+            try:
+                ku = S.cpu_ku_percent() or {}
+                out["cpu_kernel"] = ku.get("kernel")
+                out["cpu_user"] = ku.get("user")
             except Exception:
                 pass
             try:
@@ -764,6 +780,12 @@ class FloatMonitor(QWidget):
         if key == "cpu":
             c = g("cpu")
             return "—" if c is None else "%.0f%%" % c
+        if key == "cpu_kernel":
+            v = g("cpu_kernel")
+            return "—" if v is None else "%.0f%%" % v
+        if key == "cpu_user":
+            v = g("cpu_user")
+            return "—" if v is None else "%.0f%%" % v
         if key == "cpu_temp":
             t = g("cpu_temp")
             return "—" if t is None else "%.0f°" % t

@@ -8099,6 +8099,66 @@ def sys_queue_len():
         return v
 
 
+# ---- CPU 内核 / 用户占用拆分（PDH % Privileged Time / % User Time，悬浮窗用）----
+# 实测口径：Privileged + User ≈ Processor Time（≈ cpu_percent()），均不含空闲；
+# 内核 = % Privileged Time（含中断/DPC），用户 = % User Time。
+_CPU_KU = {"q": None, "t": 0.0, "v": None, "warm": False}
+_CPU_KU_TTL = 0.8
+_CPU_KU_LOCK = threading.Lock()
+_CPU_KU_PATHS = ("\\Processor(_Total)\\% Privileged Time",
+                 "\\Processor(_Total)\\% User Time")
+
+
+def cpu_ku_percent():
+    """CPU 占用的内核态 / 用户态拆分：`{"kernel": %, "user": %}`；读不到/未就绪 None。
+
+    - 每次 collect 约 0.1ms（PDH `_PdhQuery` 内部有全局 `_PDH_LOCK` 串行）；
+      0.8s 缓存，悬浮窗 1s 一拍复用同一次采样。
+    - 刚建查询句柄的第一次调用**不返回数**（PDH 速率计数器要两次采样才有差值，
+      刚 open 就 collect 会得到假 0.0）→ 返回 None（UI 保持「…」），下一拍才有值。
+    - 任一值读不到 → 该键为 None（**不是 0**，UI 显示「—」）；两个都读不到整体 None。
+    - 返回值夹到 0~100（个别驱动/虚拟化环境会报 >100 或负值）。
+    """
+    now = time.time()
+    with _CPU_KU_LOCK:
+        if now - _CPU_KU["t"] < _CPU_KU_TTL:
+            return _CPU_KU["v"]
+        v = None
+        try:
+            q = _CPU_KU["q"]
+            if q is None:
+                q = _PdhQuery(list(_CPU_KU_PATHS))
+                if not q.open():
+                    q = None
+                else:
+                    _CPU_KU["warm"] = False
+                _CPU_KU["q"] = q
+            if q is not None:
+                if not _CPU_KU["warm"]:
+                    # 首拍只标记：open() 里已预热一次，够 0.8s 后再 collect 差值才真
+                    _CPU_KU["warm"] = True
+                    _CPU_KU.update(t=now, v=None)
+                    return None
+                vals = q.collect_and_read() or {}
+                k = vals.get(_CPU_KU_PATHS[0])
+                u = vals.get(_CPU_KU_PATHS[1])
+
+                def _clamp(x):
+                    if x is None:
+                        return None
+                    try:
+                        return max(0.0, min(100.0, float(x)))
+                    except (TypeError, ValueError):
+                        return None
+
+                if k is not None or u is not None:
+                    v = {"kernel": _clamp(k), "user": _clamp(u)}
+        except Exception:
+            v = None
+        _CPU_KU.update(t=now, v=v)
+        return v
+
+
 # ---- 内存频率（悬浮窗用；WMI ConfiguredClockSpeed，10 分钟缓存）----
 _MEM_FREQ = {"t": 0.0, "v": None}
 _MEM_FREQ_TTL = 600.0
