@@ -68,6 +68,11 @@ class SysRepairPage(Page):
         self.btn_env = btn("开始检测", "Primary", on_click=self.do_env_check)
         hb.addWidget(self.btn_env)
         hb.addWidget(btn("复制报告", on_click=self.copy_env_report))
+        self.btn_env_dl = btn("下载所选组件",
+                              on_click=lambda *_a: self.open_env_download())
+        self.btn_env_dl.setEnabled(False)
+        self.btn_env_dl.setToolTip("选中缺失的组件行后打开官方下载页（双击行也行）")
+        hb.addWidget(self.btn_env_dl)
         hb.addStretch(1)
         self.pill_env = pill("未检测", "")
         hb.addWidget(self.pill_env)
@@ -83,6 +88,9 @@ class SysRepairPage(Page):
         self.tb_env = make_table(["分类", "组件", "状态", "版本 / 详情", "建议"],
                                  fit_cols=False)
         self.tb_env.setMinimumHeight(300)
+        self.tb_env.itemSelectionChanged.connect(self._env_sync_dl_btn)
+        self.tb_env.cellDoubleClicked.connect(
+            lambda r, _c: self.open_env_download(r))
         vv.addWidget(self.tb_env, 1)
         vv.addWidget(notice(
             "缺失/不完整按「建议」列补装；「提示」= 可选组件未装"
@@ -196,7 +204,63 @@ class SysRepairPage(Page):
         else:
             self.pill_env.setText("缺 %d 项" % len(missing))
             restyle(self.pill_env, "PillWarn")
+        self._env_sync_dl_btn()
         self._env_apply_widths()
+
+    def _env_links_of_row(self, row):
+        """第 row 行的官方下载入口 `[[标签, url], ...]`（无则 []）。"""
+        try:
+            res = self._env_res or {}
+            rows = res.get("rows") or []
+            if row is None or row < 0 or row >= len(rows):
+                return []
+            links = rows[row].get("links") or []
+            return [l for l in links
+                    if isinstance(l, (list, tuple)) and len(l) >= 2 and l[1]]
+        except Exception:
+            return []
+
+    def _env_sync_dl_btn(self, *a):
+        """选中行有下载入口 → 启用「下载所选组件」，否则禁用。"""
+        try:
+            sm = self.tb_env.selectionModel()
+            row = self.tb_env.currentRow() if (sm is not None
+                                               and sm.hasSelection()) else -1
+            links = self._env_links_of_row(row)
+            self.btn_env_dl.setEnabled(bool(links))
+            if links:
+                self.btn_env_dl.setToolTip(
+                    "用默认浏览器打开官方下载页：\n"
+                    + "\n".join("%s\n%s" % (l[0], l[1]) for l in links))
+            else:
+                self.btn_env_dl.setToolTip(
+                    "选中「缺失 / 不完整 / 提示」的组件行后可打开官方下载页（双击行也行）")
+        except Exception:
+            pass
+
+    def open_env_download(self, row=None):
+        """用默认浏览器打开所选行的官方下载页（只开链接，不代下载/安装）。"""
+        if row is None:
+            try:
+                row = self.tb_env.currentRow()
+            except RuntimeError:
+                row = -1
+        links = self._env_links_of_row(row)
+        if not links:
+            info(self, "没有可下载项",
+                 "这一项已安装，或没有对应的官方下载页（按「建议」列处理）。")
+            return
+        ok_n = 0
+        try:
+            for _lab, url in links:
+                if S.open_url(url):
+                    ok_n += 1
+        except Exception:
+            ok_n = 0
+        if ok_n == 0:
+            warn(self, "没能打开浏览器",
+                 "请手动复制链接到浏览器打开：\n"
+                 + "\n".join(str(u) for _l, u in links))
 
     def copy_env_report(self):
         """把检测结果拼成纯文本放剪贴板（便于发群里/对照装运行库）。"""

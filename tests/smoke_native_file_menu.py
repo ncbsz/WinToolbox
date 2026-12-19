@@ -210,4 +210,5 @@ print("结果：%s（ok %d / fail %d）" % ("全通过" if not FAIL else "有失
 for f in FAIL:
     print("   -", f)
 sys.stdout.flush()
-os._exit(0 if not FAIL else 1)
+from tests._hard_exit import hard_exit as _hard_exit
+_hard_exit(0 if not FAIL else 1)

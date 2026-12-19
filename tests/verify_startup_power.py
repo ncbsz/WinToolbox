@@ -363,4 +363,5 @@ print("总计 %d 项，通过 %d" % (len(LOG), len(LOG) - len(FAILS)))
 win.hide()
 win.deleteLater()
 sys.stdout.flush()
-os._exit(1 if FAILS else 0)
+from tests._hard_exit import hard_exit as _hard_exit
+_hard_exit(1 if FAILS else 0)

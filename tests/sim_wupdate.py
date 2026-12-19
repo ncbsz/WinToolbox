@@ -636,7 +636,8 @@ def main():
     except Exception:
         pass
     sys.stdout.flush()
-    os._exit(0 if not FAIL else 1)
+    from tests._hard_exit import hard_exit as _hard_exit
+    _hard_exit(0 if not FAIL else 1)
 
 
 if __name__ == "__main__":

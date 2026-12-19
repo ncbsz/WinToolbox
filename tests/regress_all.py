@@ -933,9 +933,15 @@ sys.stdout.flush()
 # 退出前先暂停后台采样线程（温度 _temp_loop / 网络 _net_loop）：
 # os._exit 强杀时它们若正在 PDH / 温度 C 调用中，会 access violation（实测栈）。
 try:
+    from ui_base import Tasks as _Tasks
+    _Tasks.shutdown(500)
+except Exception:
+    pass
+try:
     import server as _sv
-    _sv.stop_samplers(6.0)   # 让温度/网络采样线程真正退出（daemon 被 os._exit 硬杀会 access violation）
+    _sv.stop_samplers(3.0)   # 让温度/网络采样线程真正退出（daemon 被 os._exit 硬杀会 access violation）
 except Exception:
     pass
 sys.stdout.flush()
-os._exit(0)
+from tests._hard_exit import hard_exit as _hard_exit   # 强杀退出（见 tests/_hard_exit.py）
+_hard_exit(0)

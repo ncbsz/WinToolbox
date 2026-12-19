@@ -163,4 +163,5 @@ if nfail:
         if s == "FAIL":
             log("   - %s -> %s" % (t, m))
 OUT.close()
-os._exit(1 if nfail else 0)
+from tests._hard_exit import hard_exit as _hard_exit
+_hard_exit(1 if nfail else 0)

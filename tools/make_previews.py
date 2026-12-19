@@ -226,7 +226,8 @@ def main():
         pump(qapp, 0.4)
     print("预览图完成：%d 张 → %s" % (made, OUT_DIR))
     sys.stdout.flush()
-    os._exit(0)
+    from tests._hard_exit import hard_exit as _hard_exit
+    _hard_exit(0)
 
 
 if __name__ == "__main__":

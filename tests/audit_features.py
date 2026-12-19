@@ -4313,6 +4313,26 @@ try:
         "异步读数据的页用**判据轮询**等就绪，不用死等秒数")
     chk("_expected_names" in _mp_src,
         "预览清单仍由 PAGES 单一真源派生")
+    _he_src = io.open(os.path.join(_root, "tests", "_hard_exit.py"),
+                      encoding="utf-8").read()
+    _he_bad = []
+    for _fn in ("smoke_all_buttons.py", "audit_features.py", "regress_all.py",
+                "multiconfig_sim.py", "sim_wupdate.py", "smoke_driver_uninstall.py",
+                "smoke_multipick.py", "smoke_native_file_menu.py",
+                "smoke_no_autowrite.py", "verify_pageswitch_fix.py",
+                "verify_startup_power.py"):
+        _t = io.open(os.path.join(_root, "tests", _fn), encoding="utf-8").read()
+        if "_hard_exit" not in _t or "\nos._exit(" in _t:
+            _he_bad.append(_fn)
+    chk(not _he_bad and "TerminateProcess" in _he_src
+        and "GetCurrentProcess" in _he_src and "_hard_exit" in _mp_src
+        and "\nos._exit(" not in _mp_src,
+        "测试/工具脚本收尾改 TerminateProcess 强杀（hard_exit），不再 os._exit（躲开 DLL 卸载竞态）：%s"
+        % (_he_bad or "全部已改"))
+    _smk_src = io.open(os.path.join(_root, "tests", "smoke_all_buttons.py"),
+                       encoding="utf-8").read()
+    chk("Tasks.shutdown(500)" in _smk_src and "_hard_exit(0)" in _smk_src,
+        "冒烟收尾：先 Tasks.shutdown(500) 断信号等待 → stop_samplers → hard_exit(0)")
     _idle = ("网络修复", "DNS 检测", "策略诊断")
     chk(all(('"%s": 1.0' % n) in _mp_src for n in _idle),
         "三个「待用户点击」的页按静态页处理（1s）")
@@ -6533,6 +6553,57 @@ try:
         and any(k == "DirectX" for k, _d in _SE98.SEARCH_EXTRA.get("sysrepair", ()))
         and "运行环境检测" in _SE98.PAGE_HINT.get("sysrepair", ""),
         "Ctrl+F 搜「运行环境检测 / DirectX」直达系统修复 → 运行环境页签")
+    # ---- 官方下载入口（缺失/不完整/可选未装 → 给微软/厂商官方链接，只开不装）----
+    chk(all(isinstance(x.get("links"), list) for x in _envrows),
+        "每行带 links 列表（ok 行为空、缺失/提示行给官方下载入口）")
+    chk(all(len(x["links"]) == 0 for x in _envrows if x["state"] == "ok"),
+        "已安装（ok）的行不给下载链接")
+    _vl1 = _RE98.vc_links("2015-2022", ["x86"])
+    _vl2 = _RE98.vc_links("2010", ["x64", "x86"])
+    _vl3 = _RE98.vc_links("2013", ["x64"])
+    chk(len(_vl1) == 1 and _vl1[0][1].endswith("/vc_redist.x86.exe")
+        and "aka.ms/vs/17/release" in _vl1[0][1],
+        "vc_links：2015–2022 只缺 x86 → 只给 vc_redist.x86.exe 官方直链")
+    chk(len(_vl2) == 2 and "13523" in _vl2[0][1] and "8328" in _vl2[1][1]
+        and all(u.startswith("https://www.microsoft.com/") for _l, u in _vl2),
+        "vc_links：2010 分架构（x64 id=13523 / x86 id=8328，按 x64→x86 顺序）")
+    chk(len(_vl3) == 1 and "40784" in _vl3[0][1]
+        and _RE98.vc_links("2015-2022", []) == []
+        and _RE98.vc_links("2099", ["x64"]) == [],
+        "vc_links：2013 单一下载页（id=40784）；无缺失/未知年份 → 空")
+    chk(all(u.startswith("https://") for x in _envrows for _l, u in x["links"]),
+        "所有下载链接均为 https 官方地址")
+    _srp_links_res = {"ok": False, "summary": "缺 1 项", "missing": ["VC++ 2013 运行库（12.0）"],
+                      "rows": [{"group": "DirectX", "name": "DirectX 核心运行时",
+                                "state": "ok", "detail": "d", "fix": "", "required": True,
+                                "links": []},
+                               {"group": "VC++ 运行库", "name": "VC++ 2013 运行库（12.0）",
+                                "state": "missing", "detail": "未检测到安装",
+                                "fix": "安装 vc_redist", "required": True,
+                                "links": [["微软官方：VC++ 2013", "https://example.invalid/vc2013"]]}]}
+    _srp._got_env(_srp_links_res)
+    _srp.tb_env.clearSelection()
+    pump(0.05)
+    _dis0 = not _srp.btn_env_dl.isEnabled()
+    _srp.tb_env.selectRow(1)
+    pump(0.05)
+    _en1 = _srp.btn_env_dl.isEnabled()
+    _srp.tb_env.selectRow(0)
+    pump(0.05)
+    _dis2 = not _srp.btn_env_dl.isEnabled()
+    chk(_dis0 and _en1 and _dis2,
+        "未选/选中已安装行 → 「下载所选组件」禁用；选中缺失行 → 启用")
+    _old_open98 = S.open_url
+    _opened98 = []
+    try:
+        S.open_url = lambda u: (_opened98.append(u), True)[1]
+        _srp.tb_env.selectRow(1)
+        _srp.open_env_download()
+    finally:
+        S.open_url = _old_open98
+    chk(_opened98 == ["https://example.invalid/vc2013"],
+        "open_env_download：用 S.open_url 打开所选行官方链接（%r）" % (_opened98,))
+    _srp._got_env(_env98)       # 恢复真实结果
 except Exception as _e:
     chk(False, "系统修复断言异常：%r" % _e)
 
@@ -7312,9 +7383,15 @@ if FAIL:
 # 退出前先暂停后台采样线程（温度 _temp_loop / 网络 _net_loop）：
 # os._exit 强杀时它们若正在 PDH / 温度 C 调用中，会 access violation（实测栈）。
 try:
+    from ui_base import Tasks as _Tasks
+    _Tasks.shutdown(500)
+except Exception:
+    pass
+try:
     import server as _sv
-    _sv.stop_samplers(6.0)   # 让温度/网络采样线程真正退出（daemon 被 os._exit 硬杀会 access violation）
+    _sv.stop_samplers(3.0)   # 让温度/网络采样线程真正退出（daemon 被 os._exit 硬杀会 access violation）
 except Exception:
     pass
 sys.stdout.flush()
-os._exit(0 if not FAIL else 1)
+from tests._hard_exit import hard_exit as _hard_exit   # 强杀退出（见 tests/_hard_exit.py）
+_hard_exit(0 if not FAIL else 1)

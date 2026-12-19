@@ -161,7 +161,7 @@ def _run_regress_once():
 
 def run_regress():
     rc, out = _run_regress_once()
-    # regress_all.py 末尾恒 os._exit(0)，退出码不反映失败 —— 靠输出里的
+    # regress_all.py 末尾恒 hard_exit(0)（TerminateProcess 强杀，退出码 0），靠输出里的
     # 「[FAIL]」标记判定（audit 的 chk 也用同一标记，两个步骤口径一致）。
     #
     # 段错误 flaky 自愈：长回归（10+ 分钟）期间环境偶发劣化，进程崩 0xC0000005
@@ -193,7 +193,7 @@ def run_smoke_buttons():
     rc, out = _run_cmd([PY, "-u", os.path.join("tests", "smoke_all_buttons.py")],
                        SMOKE_BTN_TIMEOUT)
     m = re.search(r"报错 (\d+)", out)
-    # 段错误 flaky 自愈：脚本末尾 os._exit(0)，正常该 rc==0；rc≠0 且输出无 [FAIL]
+    # 段错误 flaky 自愈：脚本末尾 hard_exit(0)，正常该 rc==0；rc≠0 且输出无 [FAIL]
     # → 判定为退出/中途的 Qt 清理崩溃（与代码改动零交集），自动重试一次。
     # 注意：**不要求**已出汇总（实测会崩在跑完之前的某页，日志停在 [PASS] 中间）。
     if rc not in (0, -1) and "[FAIL]" not in out:

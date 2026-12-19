@@ -98,4 +98,5 @@ print("结果：%s" % ("全通过" if not BAD else "有失败"))
 for b in BAD:
     print("  -", b)
 sys.stdout.flush()
-os._exit(0 if not BAD else 1)
+from tests._hard_exit import hard_exit as _hard_exit
+_hard_exit(0 if not BAD else 1)

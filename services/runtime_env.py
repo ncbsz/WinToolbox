@@ -20,13 +20,16 @@ WinRing0 之类内核驱动，也不调用 dxdiag 等慢子进程）：
     {"ok": bool, "summary": str, "rows": [...], "missing": [...]}
 每行：
     {"group", "name", "state": "ok|partial|missing|info|na",
-     "detail", "fix", "required": bool}
+     "detail", "fix", "required": bool,
+     "links": [[按钮文字, 官方下载链接], ...]}
 
 - ok       已安装 / 已满足
 - partial  只装了一部分（如只有 x64 没 x86）→ required 项计入 missing
 - missing  应有而没有 → required 项计入 missing
 - info     可选组件未装的提示（不计入 missing）
 - na       本系统不支持（如 Win7 无 Direct3D 12，不计入 missing）
+- links    仅「未装全 / 可选未装」时给官方下载入口（ok 时为空）；全部为微软 / 厂商
+           官方域名，UI 只负责用默认浏览器打开，不静默下载或安装。
 """
 import os
 import re
@@ -91,6 +94,65 @@ def _reg_str(path, value):
     return str(data).strip()
 
 
+# ---------------- 官方下载入口（只给链接，不代下载/安装） ----------------
+# 均为微软 / 厂商官方域名。2026-12 核对：aka.ms/vs/17/release 的 vc_redist 是
+# 官方稳定直链；其余为 Microsoft Download Center 详情页（单页含 x86/x64）。
+_DL_DX = ("DirectX 最终用户运行库（微软官方）",
+          "https://www.microsoft.com/download/details.aspx?id=35")
+_DL_NET48 = ("下载 .NET Framework 4.8（微软官方）",
+             "https://dotnet.microsoft.com/download/dotnet-framework/net48")
+_DL_DOTNET = ("下载 .NET Desktop Runtime（微软官方）",
+              "https://dotnet.microsoft.com/download/dotnet")
+_DL_WEBVIEW2 = ("微软官方：WebView2 运行时下载",
+                "https://developer.microsoft.com/microsoft-edge/webview2/")
+_DL_XNA = ("微软官方：XNA Framework 4.0",
+           "https://www.microsoft.com/download/details.aspx?id=20914")
+_DL_OPENAL = ("OpenAL 官方下载", "https://www.openal.org/downloads/")
+
+# VC++ 各年份缺失架构 → 官方链接。
+# 「*」= 单一下载页里同时含 x86/x64；按架构分列=下载中心各自独立的安装包页
+_VC_LINKS = {
+    "2015-2022": {
+        "x64": ("下载 vc_redist.x64.exe（2015–2022）",
+                "https://aka.ms/vs/17/release/vc_redist.x64.exe"),
+        "x86": ("下载 vc_redist.x86.exe（2015–2022）",
+                "https://aka.ms/vs/17/release/vc_redist.x86.exe"),
+    },
+    "2013": {"*": ("微软官方：VC++ 2013 可再发行组件包（含 x86/x64）",
+                   "https://www.microsoft.com/download/details.aspx?id=40784")},
+    "2012": {"*": ("微软官方：VC++ 2012 Update 4（含 x86/x64）",
+                   "https://www.microsoft.com/download/details.aspx?id=30679")},
+    "2010": {
+        "x86": ("下载 vcredist_x86.exe（2010 SP1）",
+                "https://www.microsoft.com/download/details.aspx?id=8328"),
+        "x64": ("下载 vcredist_x64.exe（2010 SP1）",
+                "https://www.microsoft.com/download/details.aspx?id=13523"),
+    },
+    "2008": {"*": ("微软官方：VC++ 2008 SP1 可再发行组件包",
+                   "https://www.microsoft.com/download/details.aspx?id=11895")},
+    "2005": {"*": ("微软官方：VC++ 2005 SP1 可再发行组件包",
+                   "https://www.microsoft.com/download/details.aspx?id=26347")},
+}
+
+
+def vc_links(year, miss_archs):
+    """某 VC++ 年份缺失的架构 → `[[标签, 官方链接], ...]`（纯函数，便于测试）。
+
+    miss_archs 为空/仅 ['arm64']（链接表没有）→ []；「*」年份缺任一架构给
+    同一个下载页（去重一次）；分架构年份按 x64→x86 顺序各给一条。
+    """
+    spec = _VC_LINKS.get(year) or {}
+    if not spec:
+        return []
+    if "*" in spec:
+        return [list(spec["*"])]
+    out = []
+    for a in ("x64", "x86"):
+        if a in (miss_archs or []) and a in spec:
+            out.append(list(spec[a]))
+    return out
+
+
 # ---------------- DirectX ----------------
 # (显示名, DLL)；「Direct3D 12」只在 Win10+ 要求
 _DX_CORE = (
@@ -145,6 +207,7 @@ def _dx_rows(dirs):
             "detail": " · ".join(parts) + "（缺 %s）" % "、".join(lack),
             "fix": "系统文件缺失：先跑「系统文件修复」的 sfc /scannow，"
                    "仍未恢复再 DISM /RestoreHealth；旧系统请升级 Windows",
+            "links": [],
         })
     else:
         dx12 = "" if major >= 10 else "（本系统不支持 Direct3D 12，需 Win10+）"
@@ -153,6 +216,7 @@ def _dx_rows(dirs):
             "state": "ok", "required": True,
             "detail": " · ".join(parts) + dx12,
             "fix": "",
+            "links": [],
         })
 
     # 2) DirectX 9 扩展库（DirectX 最终用户运行库，老游戏常缺）
@@ -183,6 +247,7 @@ def _dx_rows(dirs):
     rows.append({
         "group": "DirectX", "name": "DirectX 9 扩展库（老游戏）",
         "state": state, "required": True, "detail": detail, "fix": fix,
+        "links": [] if state == "ok" else [list(_DL_DX)],
     })
 
     # 3) DirectX 输入 / 音频组件
@@ -197,12 +262,14 @@ def _dx_rows(dirs):
             "detail": " · ".join(parts2) + "（缺 %s）" % "、".join(lack2),
             "fix": "安装 DirectX 最终用户运行库（dxwebsetup）；仍是手柄/无声问题"
                    "可在「系统修复 → 服务与缓存修复」重启音频服务",
+            "links": [list(_DL_DX)],
         })
     else:
         rows.append({
             "group": "DirectX", "name": "DirectX 输入 / 音频组件",
             "state": "ok", "required": True, "detail": " · ".join(parts2),
             "fix": "",
+            "links": [],
         })
     return rows
 
@@ -341,7 +408,8 @@ def _vc_rows(uninstall_entries=None):
             detail = ver_txt
             fix = ""
         rows.append({"group": "VC++ 运行库", "name": name, "state": state,
-                     "required": required, "detail": detail, "fix": fix})
+                     "required": required, "detail": detail, "fix": fix,
+                     "links": [] if state == "ok" else vc_links(year, miss)})
     return rows
 
 
@@ -396,13 +464,14 @@ def _net_rows():
             "state": "missing", "required": True,
             "detail": "未检测到 .NET Framework 4.x（Release 缺失）",
             "fix": "安装 .NET Framework 4.8（Win7/8.1 需手动装；Win10/11 自带）",
+            "links": [list(_DL_NET48)],
         })
     elif label in ("4.8", "4.8.1"):
         rows.append({
             "group": ".NET", "name": ".NET Framework 4.x",
             "state": "ok", "required": True,
             "detail": "%s（%s，Release %s）" % (label, ver, rel),
-            "fix": "",
+            "fix": "", "links": [],
         })
     elif rel >= 393295:  # 4.6+ 但低于 4.8
         rows.append({
@@ -410,6 +479,7 @@ def _net_rows():
             "state": "partial", "required": True,
             "detail": "%s（%s，Release %s）" % (label, ver, rel),
             "fix": "升级到 .NET Framework 4.8（Win7 SP1 起可在线装；Win10 1803+ 自带 4.8）",
+            "links": [list(_DL_NET48)],
         })
     else:
         rows.append({
@@ -417,6 +487,7 @@ def _net_rows():
             "state": "partial", "required": True,
             "detail": "%s（%s，Release %s）" % (label, ver, rel),
             "fix": "版本过旧（低于 4.6）：装 .NET Framework 4.8（或 4.6.2+）",
+            "links": [list(_DL_NET48)],
         })
 
     # .NET Framework 3.5（含 2.0/3.0，可选功能）
@@ -426,7 +497,7 @@ def _net_rows():
         rows.append({
             "group": ".NET", "name": ".NET Framework 3.5（含 2.0/3.0）",
             "state": "ok", "required": False,
-            "detail": "已启用（3.5 SP1）", "fix": "",
+            "detail": "已启用（3.5 SP1）", "fix": "", "links": [],
         })
     else:
         rows.append({
@@ -435,6 +506,7 @@ def _net_rows():
             "detail": "未启用（可选功能，老软件需要时才装）",
             "fix": "控制面板 → 程序 → 启用或关闭 Windows 功能 → 勾选 .NET Framework 3.5；"
                    "或运行 DISM /Online /Enable-Feature /FeatureName:NetFx3 /All",
+            "links": [],       # 系统可选功能，无独立安装包链接
         })
 
     # .NET Core / .NET 5+ 运行时
@@ -449,7 +521,7 @@ def _net_rows():
         rows.append({
             "group": ".NET", "name": ".NET (Core) 5+ 运行时",
             "state": "ok", "required": False,
-            "detail": " · ".join(bits), "fix": "",
+            "detail": " · ".join(bits), "fix": "", "links": [],
         })
     else:
         rows.append({
@@ -457,6 +529,7 @@ def _net_rows():
             "state": "info", "required": False,
             "detail": "未安装（只有 .NET 5/6/7/8/9 程序需要）",
             "fix": "需要时到微软官网下载 .NET Desktop Runtime（x64）安装",
+            "links": [list(_DL_DOTNET)],
         })
     return rows
 
@@ -478,6 +551,7 @@ def _other_rows(dirs):
         rows.append({
             "group": "其它", "name": "Edge WebView2 运行时",
             "state": "ok", "required": False, "detail": "版本 %s" % pv, "fix": "",
+            "links": [],
         })
     else:
         rows.append({
@@ -485,6 +559,7 @@ def _other_rows(dirs):
             "state": "info", "required": False,
             "detail": "未安装（很多新软件 / 登录窗口内嵌网页需要）",
             "fix": "安装 Microsoft Edge WebView2 Runtime（Evergreen，微软官网）",
+            "links": [list(_DL_WEBVIEW2)],
         })
 
     # XNA Framework 4.0
@@ -499,7 +574,7 @@ def _other_rows(dirs):
         rows.append({
             "group": "其它", "name": "XNA Framework 4.0",
             "state": "ok", "required": False,
-            "detail": "已安装（%s）" % xna_ver, "fix": "",
+            "detail": "已安装（%s）" % xna_ver, "fix": "", "links": [],
         })
     else:
         rows.append({
@@ -507,6 +582,7 @@ def _other_rows(dirs):
             "state": "info", "required": False,
             "detail": "未安装（只有 XNA 做的独立游戏需要）",
             "fix": "老游戏提示 XNA Framework 缺失时装 XNA Framework Redistributable 4.0",
+            "links": [list(_DL_XNA)],
         })
 
     # OpenAL
@@ -517,7 +593,7 @@ def _other_rows(dirs):
             "group": "其它", "name": "OpenAL 音频库",
             "state": "ok", "required": False,
             "detail": "已安装（OpenAL32.dll %s）" % ("有" if oal_dll else "未见于系统目录"),
-            "fix": "",
+            "fix": "", "links": [],
         })
     else:
         rows.append({
@@ -525,6 +601,7 @@ def _other_rows(dirs):
             "state": "info", "required": False,
             "detail": "未安装（很多老游戏的 3D 音效用它）",
             "fix": "老游戏没声音 / 提示 OpenAL 缺失时安装 OpenAL 运行库（oalinst.exe）",
+            "links": [list(_DL_OPENAL)],
         })
 
     # NVIDIA PhysX（老游戏常带）
@@ -545,7 +622,7 @@ def _other_rows(dirs):
         rows.append({
             "group": "其它", "name": "NVIDIA PhysX 系统软件",
             "state": "ok", "required": False,
-            "detail": "已安装（Engine %s）" % px_ver, "fix": "",
+            "detail": "已安装（Engine %s）" % px_ver, "fix": "", "links": [],
         })
     else:
         rows.append({
@@ -553,6 +630,7 @@ def _other_rows(dirs):
             "state": "info", "required": False,
             "detail": "未安装（只有用 PhysX 物理加速的老游戏需要）",
             "fix": "老游戏报 PhysX 缺失时装 NVIDIA PhysX 系统软件（游戏目录常自带 Installer）",
+            "links": [],       # 没有稳定的官方独立下载页：按游戏自带安装包处理
         })
     return rows
 
