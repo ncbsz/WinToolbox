@@ -6064,7 +6064,7 @@ try:
     for _rk in ('("cpu"', '("cpu_kernel"', '("cpu_user"', '("cpu_temp"', '("mhz"',
                 '("volt"', '("cpu_cores"',
                 '("gpu"', '("gpu_temp"', '("gpu_mhz"', '("gpu_mem_mhz"',
-                '("vram"', '("power"', '("gpu_limit"', '("fan"', '("gpu_enc"',
+                '("vram"', '("gpu_vram_free"', '("power"', '("gpu_limit"', '("fan"', '("gpu_enc"',
                 '("gpu_dec"', '("gpu_mem_util"', '("gpu_pstate"',
                 '("gpu_max_mhz"', '("gpu_pcie"',
                 '("mem"', '("mem_mhz"', '("mem_avail"', '("commit"', '("cache"',
@@ -6073,7 +6073,7 @@ try:
                 '("net"', '("latency"', '("loss"', '("jitter"',
                 '("uptime"', '("diskfree"', '("battery"', '("procs"',
                 '("handles"', '("cpu_queue"'):
-        chk(_rk in _fwsrc, "42 个参数含 %s" % _rk.strip('("'))
+        chk(_rk in _fwsrc, "43 个参数含 %s" % _rk.strip('("'))
     # 主窗口集成
     chk("_toggle_float" in _app_src and "_act_float" in _app_src,
         "托盘菜单有「显示悬浮窗」入口")
@@ -6604,6 +6604,31 @@ try:
         S.open_url = _old_open98
     chk(_opened98 == ["https://example.invalid/vc2013"],
         "open_env_download：用 S.open_url 打开所选行官方链接（%r）" % (_opened98,))
+    # 「复制链接」：同样只在选中带链接行时启用；只进剪贴板、不开浏览器；按钮短暂显示「已复制」
+    chk(hasattr(_srp, "btn_env_copy_link") and hasattr(_srp, "copy_env_link"),
+        "运行环境工具栏有「复制链接」按钮与 copy_env_link")
+    _srp.tb_env.clearSelection()
+    pump(0.05)
+    _cp_dis0 = not _srp.btn_env_copy_link.isEnabled()
+    _srp.tb_env.selectRow(1)
+    pump(0.05)
+    _cp_en1 = _srp.btn_env_copy_link.isEnabled()
+    import pages.sysrepair as _SRM98
+    _old_cp98 = _SRM98.copy_text
+    _copied98 = []
+    try:
+        _SRM98.copy_text = lambda t: _copied98.append(t)
+        _srp.copy_env_link()
+    finally:
+        _SRM98.copy_text = _old_cp98
+    _cp_lbl = _srp.btn_env_copy_link.text()
+    _srp.tb_env.selectRow(0)
+    pump(0.05)
+    _cp_dis2 = not _srp.btn_env_copy_link.isEnabled()
+    chk(_cp_dis0 and _cp_en1 and _cp_dis2 and _copied98 == ["https://example.invalid/vc2013"]
+        and _cp_lbl == "已复制",
+        "复制链接：选缺失行启用 / 只复制 URL 进剪贴板（%r）/ 按钮变「已复制」/ 选已装行禁用"
+        % (_copied98,))
     _srp._got_env(_env98)       # 恢复真实结果
 except Exception as _e:
     chk(False, "系统修复断言异常：%r" % _e)
@@ -7231,9 +7256,9 @@ try:
     chk(all(hasattr(_fp, n) for n in ("cb_on", "cb_top", "sl_op", "sl_bg",
                                       "corner_btns", "row_cbs", "cb_mode")),
         "「桌面悬浮窗」独立页：开关/四角+自由拖动/置顶/透明度/背景/显示项/布局 都在")
-    chk(len(_fp.corner_btns) == 5 and len(_fp.row_cbs) == 42
+    chk(len(_fp.corner_btns) == 5 and len(_fp.row_cbs) == 43
         and len(_fp.color_btns) == 8 and hasattr(_fp, "btn_color_custom"),
-        "四角 + 自由拖动共 5 个位置按钮；显示项 42 个参数复选框（按单项分组）；文字颜色 8 个预设 + 自定义")
+        "四角 + 自由拖动共 5 个位置按钮；显示项 43 个参数复选框（按单项分组）；文字颜色 8 个预设 + 自定义")
     _w102._float = _FakeFloat101()
     _fp.corner_btns["tr"].click()
     _fp.cb_top.setChecked(False)
@@ -7250,7 +7275,7 @@ try:
     _fp.btn_color_default.click()
     chk(("color", "") in _w102._float.calls,
         "「默认」文字颜色 → set_text_color(\"\")（恢复主题/透明自动白字）")
-    _w102.settings["float_rows_v"] = 5
+    _w102.settings["float_rows_v"] = 6
     _w102.settings["float_rows"] = ["cpu"]
     _fp._sync_ui()
     _fp.row_cbs["cpu"].setChecked(False)
@@ -7262,7 +7287,7 @@ try:
         "勾选显示项 → 写回 float_rows 并重建悬浮窗")
     # 回归（2026-12-19 用户报）：GPU 编码/解码勾不掉也点不上 —— _apply_row 写死
     # float_rows_v=2，下次 normalize 按 ver<3 又把 12 个新参数全加回来。
-    _w102.settings["float_rows_v"] = 5
+    _w102.settings["float_rows_v"] = 6
     _w102.settings["float_rows"] = list(_FP101.FloatMonitor._ALL_KEYS)
     _fp._sync_ui()
     _fp.row_cbs["gpu_enc"].setChecked(False)
@@ -7270,7 +7295,7 @@ try:
     chk("gpu_enc" not in _w102.settings["float_rows"]
         and "gpu_dec" not in _w102.settings["float_rows"]
         and not _fp.row_cbs["gpu_enc"].isChecked()
-        and _w102.settings.get("float_rows_v") == 5,
+        and _w102.settings.get("float_rows_v") == 6,
         "取消「编码/解码」真的生效（写当前版本号，不被迁移弹回）")
     _fp.row_cbs["gpu_enc"].setChecked(True)
     chk("gpu_enc" in _w102.settings["float_rows"]
@@ -7324,22 +7349,28 @@ try:
         and "latency" in _g101["net"] and "battery" in _g101["sys"]
         and "procs" in _g101["sys"],
         "磁盘活动/温度、网络延迟、电池、进程 已加入对应单项")
-    chk(len(_FW101.FloatMonitor._ALL_KEYS) == 42
+    chk(len(_FW101.FloatMonitor._ALL_KEYS) == 43
         and len(_FW101.FloatMonitor._NEW_V3) == 12
         and len(_FW101.FloatMonitor._NEW_V4) == 12
         and len(_FW101.FloatMonitor._NEW_V5) == 2
-        and _FW101.FloatMonitor._ROWS_V == 5,
-        "共 42 个参数（v3 新增 12 + v4 新增 12 + v5 内核/用户 2）")
+        and len(_FW101.FloatMonitor._NEW_V6) == 1
+        and _FW101.FloatMonitor._ROWS_V == 6,
+        "共 43 个参数（v3 新增 12 + v4 新增 12 + v5 内核/用户 2 + v6 显存空闲 1）")
     _st101 = {"float_rows": ["cpu", "mem"]}
     _on101 = _FW101.FloatMonitor.normalize_rows(_st101)
     chk({"cpu", "cpu_temp", "mem"} <= _on101
         and all(k in _on101 for k in _FW101.FloatMonitor._NEW_V3)
         and all(k in _on101 for k in _FW101.FloatMonitor._NEW_V4)
         and all(k in _on101 for k in _FW101.FloatMonitor._NEW_V5)
-        and _st101.get("float_rows_v") == 5,
-        "旧 float_rows 自动迁移（v1 补温度 + v3/v4/v5 补勾新参数）")
-    chk("cpu_kernel" in _g101["cpu"] and "cpu_user" in _g101["cpu"],
-        "CPU 单项新增：内核 / 用户（PDH % Privileged Time / % User Time）")
+        and all(k in _on101 for k in _FW101.FloatMonitor._NEW_V6)
+        and _st101.get("float_rows_v") == 6,
+        "旧 float_rows 自动迁移（v1 补温度 + v3/v4/v5/v6 补勾新参数）")
+    chk("cpu_kernel" in _g101["cpu"] and "cpu_user" in _g101["cpu"]
+        and "gpu_vram_free" in _g101["gpu"],
+        "CPU 单项新增：内核 / 用户（PDH % Privileged Time / % User Time）；显卡单项新增：显存空闲")
+    chk("memory.free" in _sv_src and "mem_free_mb" in _sv_src
+        and "mem_free_mb" in _fw_src101 and "gpu_vram_free" in _fw_src101,
+        "gpu_nv_extra 增加 memory.free（17 字段，回退 17→16→9→6→5→4）；悬浮窗渲染 mem_free_mb")
     chk(callable(getattr(S, "cpu_ku_percent", None))
         and "Privileged Time" in _sv_src and "User Time" in _sv_src
         and "def cpu_ku_percent(" in _sv_src,

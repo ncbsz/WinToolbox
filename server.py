@@ -7929,13 +7929,13 @@ _NV_EXTRA_TTL = 5.0
 
 def gpu_nv_extra():
     """NVIDIA 显卡扩展读数（nvidia-smi，5 秒缓存）：
-    {mem_used_mb, mem_total_mb, power_w, power_limit_w, fan_pct, gpu_mhz,
-     mem_mhz, enc_pct, dec_pct, mem_util_pct, power_default_w, power_max_w,
-     max_mhz, pcie_gen, pcie_width, pstate}。
+    {mem_used_mb, mem_total_mb, mem_free_mb, power_w, power_limit_w, fan_pct,
+     gpu_mhz, mem_mhz, enc_pct, dec_pct, mem_util_pct, power_default_w,
+     power_max_w, max_mhz, pcie_gen, pcie_width, pstate}。
 
     非 N 卡 / 无 nvidia-smi / 驱动不报 → 返回 None（**不是 0**，让 UI 显示「—」）。
-    老驱动不认新字段会整条查询报错 → 逐级回退 16→9→6→5→4 字段
-    （回退后缺的字段为 None）。
+    老驱动不认新字段会整条查询报错 → 逐级回退 17→16→9→6→5→4 字段
+    （回退后缺的字段为 None）。memory.free 是第 17 个字段（旧 16 字段查询不含它）。
     """
     now = time.time()
     if _NV_EXTRA["v"] is not None and now - _NV_EXTRA["t"] < _NV_EXTRA_TTL:
@@ -7944,6 +7944,12 @@ def gpu_nv_extra():
     out_v = None
     if p:
         _qs = (
+            ("memory.used,memory.total,power.draw,power.limit,fan.speed,"
+             "clocks.current.graphics,clocks.current.memory,"
+             "utilization.encoder,utilization.decoder,"
+             "utilization.memory,power.default_limit,power.max_limit,"
+             "clocks.max.graphics,pcie.link.gen.current,pcie.link.width.current,"
+             "pstate,memory.free", 17),
             ("memory.used,memory.total,power.draw,power.limit,fan.speed,"
              "clocks.current.graphics,clocks.current.memory,"
              "utilization.encoder,utilization.decoder,"
@@ -7977,9 +7983,10 @@ def gpu_nv_extra():
                 except (TypeError, ValueError):
                     return None
 
-            vals = [_num(x) for x in parts] + [None] * 16
+            vals = [_num(x) for x in parts] + [None] * 17
             _ps = parts[15].strip() if len(parts) > 15 else ""
             out_v = {"mem_used_mb": vals[0], "mem_total_mb": vals[1],
+                     "mem_free_mb": vals[16] if _nf >= 17 else None,
                      "power_w": vals[2], "power_limit_w": vals[3],
                      "fan_pct": vals[4] if _nf >= 5 else None,
                      "gpu_mhz": vals[5] if _nf >= 6 else None,

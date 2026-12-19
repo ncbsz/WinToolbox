@@ -73,6 +73,11 @@ class SysRepairPage(Page):
         self.btn_env_dl.setEnabled(False)
         self.btn_env_dl.setToolTip("选中缺失的组件行后打开官方下载页（双击行也行）")
         hb.addWidget(self.btn_env_dl)
+        self.btn_env_copy_link = btn("复制链接",
+                                     on_click=lambda *_a: self.copy_env_link())
+        self.btn_env_copy_link.setEnabled(False)
+        self.btn_env_copy_link.setToolTip("只把所选组件的官方下载链接复制到剪贴板，不开浏览器")
+        hb.addWidget(self.btn_env_copy_link)
         hb.addStretch(1)
         self.pill_env = pill("未检测", "")
         hb.addWidget(self.pill_env)
@@ -221,21 +226,59 @@ class SysRepairPage(Page):
             return []
 
     def _env_sync_dl_btn(self, *a):
-        """选中行有下载入口 → 启用「下载所选组件」，否则禁用。"""
+        """选中行有下载入口 → 启用「下载所选组件」「复制链接」，否则禁用。"""
         try:
             sm = self.tb_env.selectionModel()
             row = self.tb_env.currentRow() if (sm is not None
                                                and sm.hasSelection()) else -1
             links = self._env_links_of_row(row)
             self.btn_env_dl.setEnabled(bool(links))
+            self.btn_env_copy_link.setEnabled(bool(links))
             if links:
                 self.btn_env_dl.setToolTip(
                     "用默认浏览器打开官方下载页：\n"
                     + "\n".join("%s\n%s" % (l[0], l[1]) for l in links))
+                self.btn_env_copy_link.setToolTip(
+                    "复制 %d 条官方下载链接到剪贴板（不开浏览器）：\n%s"
+                    % (len(links), "\n".join(str(u) for _l, u in links)))
             else:
                 self.btn_env_dl.setToolTip(
                     "选中「缺失 / 不完整 / 提示」的组件行后可打开官方下载页（双击行也行）")
+                self.btn_env_copy_link.setToolTip(
+                    "选中「缺失 / 不完整 / 提示」的组件行后可复制官方下载链接")
         except Exception:
+            pass
+
+    def copy_env_link(self, row=None):
+        """把所选行的官方下载链接复制到剪贴板（只复制，不开浏览器）。"""
+        if row is None:
+            try:
+                row = self.tb_env.currentRow()
+            except RuntimeError:
+                row = -1
+        links = self._env_links_of_row(row)
+        if not links:
+            info(self, "没有可复制链接",
+                 "这一项已安装，或没有对应的官方下载页（按「建议」列处理）。")
+            return
+        txt = "\n".join(str(u) for _l, u in links)
+        try:
+            copy_text(txt)
+        except Exception:
+            warn(self, "复制失败", "请手动复制链接：\n" + txt)
+            return
+        # 无弹窗反馈：按钮文字短暂变「已复制 N 条」，1.2s 后还原（不打断操作）
+        try:
+            self.btn_env_copy_link.setText(
+                ("已复制 %d 条" % len(links)) if len(links) > 1 else "已复制")
+            QTimer.singleShot(1200, self._env_reset_copy_text)
+        except RuntimeError:
+            pass
+
+    def _env_reset_copy_text(self):
+        try:
+            self.btn_env_copy_link.setText("复制链接")
+        except RuntimeError:
             pass
 
     def open_env_download(self, row=None):
