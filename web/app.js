@@ -158,11 +158,6 @@ PAGES.overview = async () => {
           <button class="btn primary" id="q-trim">一键整理内存</button>
           <button class="btn" id="q-diag">网络快速诊断</button>
         </div>
-        <div class="notice info" style="margin-top:14px;margin-bottom:0">
-          本工具是<b>功能整合版</b>：系统优化、软件卸载、启动项与服务管理、内存监控与整理、
-          网络诊断修复、策略诊断（针对“受组织管理”问题）等功能集中在一处。全部<b>自行实现</b>，
-          未复用任何第三方代码。
-        </div>
       </div>
     </div>`;
 
