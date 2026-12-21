@@ -6072,8 +6072,11 @@ try:
                 '("disk"', '("disk_util"', '("disk_temp"', '("disk_wear"',
                 '("net"', '("latency"', '("loss"', '("jitter"',
                 '("uptime"', '("diskfree"', '("battery"', '("procs"',
-                '("handles"', '("cpu_queue"'):
-        chk(_rk in _fwsrc, "44 个参数含 %s" % _rk.strip('("'))
+                '("handles"', '("cpu_queue"',
+                '("gpu_volt"', '("gpu_power_max"', '("gpu_energy"',
+                '("mem_total"', '("disk_health"', '("disk_hours"',
+                '("net_link"', '("threads"'):
+        chk(_rk in _fwsrc, "参数含 %s" % _rk.strip('("'))
     # 主窗口集成
     chk("_toggle_float" in _app_src and "_act_float" in _app_src,
         "托盘菜单有「显示悬浮窗」入口")
@@ -6110,13 +6113,13 @@ try:
         and len(_FW101._PRESETS) == 3,
         "布局 3 模式（逐项单列 / 逐项双列 / 紧凑）+ 字号 5 档 + 预设 3 个")
     chk(len(_FW101._PRESET_BASIC) == 9 and len(_FW101._PRESET_COMMON) == 19
-        and len(_FW101._ALL_KEYS) == 44
+        and len(_FW101._ALL_KEYS) == 52 + _FW101._N_CORES
         and _FW101._PRESET_BASIC <= _FW101._PRESET_COMMON
         and set(_FW101._PRESET_COMMON) <= set(_FW101._ALL_KEYS),
-        "预设：精简 9 ⊂ 常用 19 ⊂ 全部 44（全是真实参数 key）")
+        "预设：精简 9 ⊂ 常用 19 ⊂ 全部 %d（全是真实参数 key）" % len(_FW101._ALL_KEYS))
     _st_none = {}
     chk(_FW101.normalize_rows(_st_none) == set(_FW101._PRESET_COMMON),
-        "没保存过显示项 → 默认「常用」预设（不再一上来 44 项全堆）")
+        "没保存过显示项 → 默认「常用」预设（不再一上来把全部参数全堆上）")
     _fw.set_preset("common")
     chk(_fw._mode == "v" and set(_fw._on) == set(_FW101._PRESET_COMMON)
         and set(_fw._pvals) == set(_fw._on) and len(_fw._heads) == 6
@@ -6151,7 +6154,8 @@ try:
     _fw.set_preset("all")
     chk(len(_fw._on) == len(_FW101._ALL_KEYS)
         and _fw._eff_cols() == 2 and len(_fw._pvals) == len(_FW101._ALL_KEYS),
-        "全部 44 项：单列超 26 项自动转双列防超高（cols=%d）" % _fw._eff_cols())
+        "全部 %d 项：单列超 26 项自动转双列防超高（cols=%d）"
+        % (len(_FW101._ALL_KEYS), _fw._eff_cols()))
     _fw.set_preset("basic")
     chk(len(_fw._on) == len(_FW101._PRESET_BASIC) and _fw._eff_cols() == 1,
         "精简预设 9 项 → 自动回单列")
@@ -6261,8 +6265,8 @@ try:
     _pre_txt = [a.text() for a in _m_pre.actions()]
     chk(any("精简（9 项）" in t for t in _pre_txt)
         and any("常用（19 项）" in t for t in _pre_txt)
-        and any("全部（44 项）" in t for t in _pre_txt),
-        "右键「显示预设」子菜单：精简 9 / 常用 19 / 全部 44")
+        and any("全部（%d 项）" % len(_FW101._ALL_KEYS) in t for t in _pre_txt),
+        "右键「显示预设」子菜单：精简 9 / 常用 19 / 全部 %d" % len(_FW101._ALL_KEYS))
     def _tc_acts101():
         _m = _fw._build_menu()
         _sub = next(a.menu() for a in _m.actions() if a.text() == "文字颜色")
@@ -6328,9 +6332,9 @@ try:
         "悬浮窗网络改用 net_info 顶层主网卡上下行（不再拿 items[0] / 虚拟网卡）")
     _allsub = [k for gk, _l, _ps in _FM101._GROUPS
                for _n, ks in _FM101._SUBGROUPS[gk] for k in ks]
-    chk(len(_allsub) == len(_FM101._ALL_KEYS) == 44
+    chk(len(_allsub) == len(_FM101._ALL_KEYS) == 52 + _FM101._N_CORES
         and set(_allsub) == set(_FM101._ALL_KEYS),
-        "显示项子分类 _SUBGROUPS 覆盖全部 44 参数且不重不漏")
+        "显示项子分类 _SUBGROUPS 覆盖全部 %d 参数且不重不漏" % len(_FM101._ALL_KEYS))
     chk(_FM101._GROUP_COLOR.get("disk") == "ACCENT_DISK",
         "磁盘组标题用 ACCENT_DISK（不再借用 WARN 橙色）")
     _gd101 = S.gpu_devices()
@@ -7562,9 +7566,11 @@ try:
     chk(_fp.cb_mode.count() == 3 and _fp.cb_fs.count() == 5
         and len(_fp.preset_btns) == 3,
         "页面布局下拉 3 档 / 字号下拉 5 档 / 快速选择 3 个预设按钮")
-    chk(len(_fp.corner_btns) == 5 and len(_fp.row_cbs) == 44
+    chk(len(_fp.corner_btns) == 5
+        and len(_fp.row_cbs) == len(_FP101.FloatMonitor._ALL_KEYS)
         and len(_fp.color_btns) == 8 and hasattr(_fp, "btn_color_custom"),
-        "四角 + 自由拖动共 5 个位置按钮；显示项 44 个参数复选框（按单项分组）；文字颜色 8 个预设 + 自定义")
+        "四角 + 自由拖动共 5 个位置按钮；显示项 %d 个参数复选框（按单项分组）；文字颜色 8 个预设 + 自定义"
+        % len(_fp.row_cbs))
     _w102._float = _FakeFloat101()
     _fp.corner_btns["tr"].click()
     _fp.cb_top.setChecked(False)
@@ -7584,7 +7590,7 @@ try:
     _fp.btn_color_default.click()
     chk(("color", "") in _w102._float.calls,
         "「默认」文字颜色 → set_text_color(\"\")（恢复主题/透明自动白字）")
-    _w102.settings["float_rows_v"] = 7
+    _w102.settings["float_rows_v"] = _FP101.FloatMonitor._ROWS_V
     _w102.settings["float_rows"] = ["cpu"]
     _fp._sync_ui()
     _fp.row_cbs["cpu"].setChecked(False)
@@ -7596,7 +7602,7 @@ try:
         "勾选显示项 → 写回 float_rows 并重建悬浮窗")
     # 回归（2026-12-19 用户报）：GPU 编码/解码勾不掉也点不上 —— _apply_row 写死
     # float_rows_v=2，下次 normalize 按 ver<3 又把 12 个新参数全加回来。
-    _w102.settings["float_rows_v"] = 7
+    _w102.settings["float_rows_v"] = _FP101.FloatMonitor._ROWS_V
     _w102.settings["float_rows"] = list(_FP101.FloatMonitor._ALL_KEYS)
     _fp._sync_ui()
     _fp.row_cbs["gpu_enc"].setChecked(False)
@@ -7604,7 +7610,7 @@ try:
     chk("gpu_enc" not in _w102.settings["float_rows"]
         and "gpu_dec" not in _w102.settings["float_rows"]
         and not _fp.row_cbs["gpu_enc"].isChecked()
-        and _w102.settings.get("float_rows_v") == 7,
+        and _w102.settings.get("float_rows_v") == _FP101.FloatMonitor._ROWS_V,
         "取消「编码/解码」真的生效（写当前版本号，不被迁移弹回）")
     _fp.row_cbs["gpu_enc"].setChecked(True)
     chk("gpu_enc" in _w102.settings["float_rows"]
@@ -7735,14 +7741,16 @@ try:
         and "latency" in _g101["net"] and "battery" in _g101["sys"]
         and "procs" in _g101["sys"],
         "磁盘活动/温度、网络延迟、电池、进程 已加入对应单项")
-    chk(len(_FW101.FloatMonitor._ALL_KEYS) == 44
+    chk(len(_FW101.FloatMonitor._ALL_KEYS) == 52 + _FW101.FloatMonitor._N_CORES
         and len(_FW101.FloatMonitor._NEW_V3) == 12
         and len(_FW101.FloatMonitor._NEW_V4) == 12
         and len(_FW101.FloatMonitor._NEW_V5) == 2
         and len(_FW101.FloatMonitor._NEW_V6) == 1
         and len(_FW101.FloatMonitor._NEW_V7) == 1
-        and _FW101.FloatMonitor._ROWS_V == 7,
-        "共 44 个参数（v3 12 + v4 12 + v5 内核/用户 2 + v6 显存空闲 1 + v7 显存占比 1）")
+        and len(_FW101.FloatMonitor._ADDED_V8) == 8 + _FW101.FloatMonitor._N_CORES
+        and _FW101.FloatMonitor._ROWS_V == 8,
+        "共 %d 个参数（v3 12 + v4 12 + v5 内核/用户 2 + v6 显存空闲 1 + v7 显存占比 1 + v8 新增 8 项 + 每核 %d 项）"
+        % (len(_FW101.FloatMonitor._ALL_KEYS), _FW101.FloatMonitor._N_CORES))
     _st101 = {"float_rows": ["cpu", "mem"]}
     _on101 = _FW101.FloatMonitor.normalize_rows(_st101)
     chk({"cpu", "cpu_temp", "mem"} <= _on101
@@ -7751,11 +7759,50 @@ try:
         and all(k in _on101 for k in _FW101.FloatMonitor._NEW_V5)
         and all(k in _on101 for k in _FW101.FloatMonitor._NEW_V6)
         and all(k in _on101 for k in _FW101.FloatMonitor._NEW_V7)
-        and _st101.get("float_rows_v") == 7,
-        "旧 float_rows 自动迁移（v1 补温度 + v3/v4/v5/v6/v7 补勾新参数）")
+        and not any(k in _on101 for k in _FW101.FloatMonitor._ADDED_V8)
+        and _st101.get("float_rows_v") == 8,
+        "旧 float_rows 自动迁移（v1 补温度 + v3~v7 补勾；v8 新选项不强行勾上只升版本号）")
     chk("cpu_kernel" in _g101["cpu"] and "cpu_user" in _g101["cpu"]
         and "gpu_vram_free" in _g101["gpu"] and "gpu_vram_pct" in _g101["gpu"],
         "CPU 单项新增：内核 / 用户（PDH % Privileged Time / % User Time）；显卡单项新增：显存空闲 / 显存占比")
+    chk("cpu_core_1" in _g101["cpu"]
+        and _FW101.FloatMonitor._CORE_KEYS
+        == tuple("cpu_core_%d" % (i + 1) for i in range(_FW101.FloatMonitor._N_CORES))
+        and "核心" in [n for n, _ks in _FW101.FloatMonitor._SUBGROUPS["cpu"]],
+        "CPU 按核心读取：每逻辑核独立参数 核心 1…%d（设置页「核心」子类）"
+        % _FW101.FloatMonitor._N_CORES)
+    chk("gpu_volt" in _g101["gpu"] and "gpu_power_max" in _g101["gpu"]
+        and "gpu_energy" in _g101["gpu"] and "mem_total" in _g101["mem"]
+        and "disk_health" in _g101["disk"] and "disk_hours" in _g101["disk"]
+        and "net_link" in _g101["net"] and "threads" in _g101["sys"],
+        "v8 新增选项：显卡电压/最大功率/能耗、内存总量、磁盘健康/通电、网络链路、系统线程")
+    chk("cpu_core_" in _fw_src101 and "cpu_core_util" in _fw_src101
+        and "cpu_core_mhz" in _fw_src101 and "S.cpu_per_core()" in _fw_src101,
+        "floatwin：每核占用/频率来自 S.cpu_per_core()（cpu_core_util / cpu_core_mhz）")
+    _core_res101 = _FW101.FloatMonitor.__new__(_FW101.FloatMonitor)
+    chk(_core_res101._fmt_param("cpu_core_1", {"cpu_core_util": [33, 44],
+                                                "cpu_core_mhz": [3900, 0]}) == "33% 3.90GHz"
+        and _core_res101._fmt_param("cpu_core_2", {"cpu_core_util": [33, 44],
+                                                   "cpu_core_mhz": [3900, 0]}) == "44%"
+        and _core_res101._fmt_param("cpu_core_2", {"cpu_core_util": [33],
+                                                   "cpu_core_mhz": [3900]}) == "—"
+        and _core_res101._fmt_param("gpu_volt", {"gpu_volt": 0.255}) == "0.26V"
+        and _core_res101._fmt_param("gpu_power_max", {"power_max_w": 95}) == "95W"
+        and _core_res101._fmt_param("mem_total", {"mem_total_gb": 32.0}) == "32.0G"
+        and _core_res101._fmt_param("disk_health", {"disk_health": "良好"}) == "良好"
+        and _core_res101._fmt_param("disk_hours", {"disk_hours": 1234}) == "1234时"
+        and _core_res101._fmt_param("net_link", {"net_link": 1000}) == "1000Mbps"
+        and _core_res101._fmt_param("threads", {"perf": {"threads": 5418}}) == "5418",
+        "v8 格式化：核心 N「%GHz」/ 显卡电压·最大功率 / 内存总量 / 磁盘健康·通电 / 链路 / 线程")
+    chk("def cpu_socket_stats(" in _sv_src and "cores_mhz" in _sv_src
+        and "gpu_volt" in _sv_src and "gpu_energy_j" in _sv_src
+        and "_GPU_ENGINE_QUERY_TYPES" in _sv_src
+        and "engtype_VideoDecode" in _sv_src and "engtype_VideoEncode" in _sv_src,
+        "server：核显电压/能耗、每插槽每核频率、GPU 引擎含视频编解码明细")
+    _gt101 = S.gpu_telemetry_all() or []
+    chk(all("gpu_volt" in r and "gpu_energy_j" in r and "power_max_w" in r
+            for r in _gt101),
+        "gpu_telemetry_all 每行含 gpu_volt / gpu_energy_j / power_max_w")
     chk("memory.free" in _sv_src and "mem_free_mb" in _sv_src
         and "mem_free_mb" in _fw_src101 and "gpu_vram_free" in _fw_src101,
         "gpu_nv_extra 增加 memory.free（17 字段，回退 17→16→9→6→5→4）；悬浮窗渲染 mem_free_mb")
@@ -7789,9 +7836,10 @@ try:
         and "clocks.max.graphics" in _sv_src
         and "pcie.link.gen.current" in _sv_src and "pstate" in _sv_src,
         "gpu_nv_extra 16 字段：显存带宽/默认·最大功耗上限/最大频率/PCIe/P 状态")
-    chk("def _got_dt(" in _fw_src101 and '"disk_temp" in self._on' in _fw_src101
-        and "def _got_cores(" in _fw_src101 and "cpu_cores_percent" in _fw_src101,
-        "磁盘温度/寿命与每核占用走独立任务，不拖慢其它慢指标")
+    chk("def _got_dt(" in _fw_src101 and "disk_health" in _fw_src101
+        and "disk_hours" in _fw_src101
+        and "def _got_cores(" in _fw_src101 and "S.cpu_per_core()" in _fw_src101,
+        "磁盘温度/寿命/健康/通电 与 每核占用·频率 走独立任务，不拖慢其它慢指标")
     _fp_src101 = io.open(os.path.join(_root, "pages", "floatpage.py"),
                          encoding="utf-8").read()
     chk('"float_rows_v"] = 2' not in _fw_src101

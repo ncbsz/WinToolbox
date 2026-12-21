@@ -33,6 +33,14 @@ _TEXT_COLORS = (("#FFFFFF", "白"), ("#111111", "黑"), ("#4ADE80", "绿"),
                 ("#FACC15", "黄"), ("#FB923C", "橙"), ("#F87171", "红"),
                 ("#60A5FA", "蓝"), ("#C084FC", "紫"))
 
+# 每个逻辑核心一个独立参数（CPU 按核心分别读取）：核心 1 … 核心 N
+# 数量取本机逻辑处理器数（os.cpu_count；上限 64 防超大服务器挤爆设置页）
+_N_CORES = max(1, min(64, os.cpu_count() or 1))
+_CORE_KEYS = tuple("cpu_core_%d" % (i + 1) for i in range(_N_CORES))
+_CORE_PARAMS = tuple(("cpu_core_%d" % (i + 1), "核心 %d" % (i + 1),
+                      "逻辑核心 %d 占用 / 频率（PDH 每核）" % (i + 1))
+                     for i in range(_N_CORES))
+
 
 def _rel_luminance(hexv):
     """#RRGGBB → 相对亮度（WCAG）；非法值返回 0（按黑处理）。"""
@@ -79,7 +87,7 @@ class FloatMonitor(QWidget):
             ("mhz", "频率", "当前主频（标称频率 × 性能百分比）"),
             ("volt", "电压", "CPU 电压（WMI CurrentVoltage；不支持显示 —）"),
             ("cpu_cores", "每核", "各逻辑核占用 %（按核心顺序，斜杠分隔）"),
-        )),
+        ) + _CORE_PARAMS),
         ("gpu", "显卡", (
             ("gpu", "占用", "GPU 占用率"),
             ("gpu_temp", "温度", "GPU 温度（NVIDIA；Intel 核显看驱动是否上报 IGCL 温度，不支持显示 —）"),
@@ -90,6 +98,9 @@ class FloatMonitor(QWidget):
             ("gpu_vram_pct", "显存占比", "显存已用占比 %（NVIDIA used÷total；核显=共享内存÷上限）"),
             ("power", "功率", "显卡功耗（NVIDIA power.draw；Intel 核显=IGCL 能耗计数器差值）"),
             ("gpu_limit", "功率上限", "显卡功耗上限（NVIDIA power.limit，读不到用 power.default_limit；核显暂无）"),
+            ("gpu_power_max", "最大功率", "显卡最大功耗上限（NVIDIA power.max_limit；核显暂无）"),
+            ("gpu_volt", "电压", "显卡电压（Intel 核显 IGCL gpuVoltage；NVIDIA 驱动不报显示 —）"),
+            ("gpu_energy", "能耗", "累计能耗计数（Intel 核显 IGCL gpuEnergyCounter；NVIDIA 不提供）"),
             ("fan", "风扇", "显卡风扇转速 %（NVIDIA fan.speed / Intel IGCL；不支持显示 —）"),
             ("gpu_enc", "编码", "GPU 编码器占用 %（NVIDIA utilization.encoder；核显暂不支持）"),
             ("gpu_dec", "解码", "GPU 解码器占用 %（NVIDIA utilization.decoder；核显暂不支持）"),
@@ -100,6 +111,7 @@ class FloatMonitor(QWidget):
         )),
         ("mem", "内存", (
             ("mem", "占用", "内存占用 / 已用·总量"),
+            ("mem_total", "总量", "物理内存总容量（mem_status ullTotalPhys）"),
             ("mem_mhz", "频率", "内存配置频率（WMI ConfiguredClockSpeed）"),
             ("mem_avail", "可用", "可用物理内存（GetPerformanceInfo）"),
             ("commit", "提交", "已提交 / 提交上限（含页面文件）"),
@@ -112,9 +124,12 @@ class FloatMonitor(QWidget):
             ("disk_util", "活动", "磁盘忙碌率 %（PDH % Disk Time）"),
             ("disk_temp", "温度", "磁盘温度（SMART，需管理员；读不到显示 —）"),
             ("disk_wear", "寿命", "磁盘剩余寿命 %（SMART，需管理员；最差一块盘）"),
+            ("disk_health", "健康", "磁盘健康状态（物理磁盘可靠性，多盘取最差）"),
+            ("disk_hours", "通电", "通电时长（SMART，多盘取最长；需管理员）"),
         )),
         ("net", "网络", (
             ("net", "上下行", "下行 / 上行 Mbps"),
+            ("net_link", "链路", "当前主网卡协商链路速率 Mbps（net_info speed/link）"),
             ("latency", "延迟", "最近一次网络质量采样的平均延迟 ms"),
             ("loss", "丢包", "最近一次网络质量采样的丢包 %"),
             ("jitter", "抖动", "最近一次网络质量采样的抖动 ms"),
@@ -124,6 +139,7 @@ class FloatMonitor(QWidget):
             ("diskfree", "系统盘", "系统盘可用 / 总量"),
             ("battery", "电池", "电池电量 / 接电状态（GetSystemPowerStatus；台式机显示 —）"),
             ("procs", "进程", "进程数 / 线程数（GetPerformanceInfo）"),
+            ("threads", "线程", "系统线程总数（GetPerformanceInfo）"),
             ("handles", "句柄", "内核对象句柄数（GetPerformanceInfo）"),
             ("cpu_queue", "队列", "处理器队列长度（等待调度的线程数，PDH）"),
         )),
@@ -137,6 +153,10 @@ class FloatMonitor(QWidget):
         "cpu": ("cpu",), "cpu_kernel": ("cpu_kernel",), "cpu_user": ("cpu_user",),
         "cpu_temp": ("cpu_temp",), "mhz": ("mhz",),
         "volt": ("cpu_volt",), "cpu_cores": ("cpu_cores",),
+        "gpu_volt": ("gpu_volt",), "gpu_power_max": ("power_max_w",),
+        "gpu_energy": ("gpu_energy_j",), "mem_total": ("mem_total_gb",),
+        "disk_health": ("disk_health",), "disk_hours": ("disk_hours",),
+        "net_link": ("net_link",), "threads": ("perf",),
         "gpu": ("gpu",), "gpu_temp": ("gpu_temp",), "gpu_mhz": ("gpu_mhz",),
         "gpu_mem_mhz": ("gpu_mem_mhz",), "vram": ("vram_used_mb", "vram_total_mb"),
         "gpu_vram_free": ("mem_free_mb",),
@@ -156,6 +176,8 @@ class FloatMonitor(QWidget):
         "battery": ("batt",), "procs": ("perf",), "handles": ("perf",),
         "cpu_queue": ("cpu_queue",),
     }
+    # v8：每核各自的参数（核心 1…N）→ 数据来自 cpu_core_util / cpu_core_mhz 列表
+    _PARAM_DATA.update({_k: ("cpu_core_util", "cpu_core_mhz") for _k in _CORE_KEYS})
     # v3 新增的参数：老设置（float_rows 已保存过）迁移时自动补勾，让用户看得到新指标
     _NEW_V3 = ("gpu_mem_mhz", "gpu_limit", "gpu_enc", "gpu_dec",
                "mem_avail", "commit", "cache", "disk_util", "disk_temp",
@@ -172,7 +194,14 @@ class FloatMonitor(QWidget):
     _NEW_V6 = ("gpu_vram_free",)
     # v7：显存已用占比 %（used/total）
     _NEW_V7 = ("gpu_vram_pct",)
-    _ROWS_V = 7
+    # v8：把「能读到的全部」加进选项：CPU 每核、显卡电压/最大功率/能耗、内存总量、
+    # 磁盘健康/通电、网络链路、系统线程。⚠️ 这些**不自动**帮老设置勾上（一次冒出
+    # 十几行会把人吓到），只把版本号升到 8；需要时在设置页勾选或点「全部」。
+    _ADDED_V8 = ("gpu_volt", "gpu_power_max", "gpu_energy", "mem_total",
+                 "disk_health", "disk_hours", "net_link", "threads") + _CORE_KEYS
+    _ROWS_V = 8
+    _N_CORES = _N_CORES
+    _CORE_KEYS = _CORE_KEYS
 
     # ---- 布局框架（AIDA64 OSD 式：组标题 + 每参数一行「标签 | 右对齐数值」）----
     # v = 逐项明细·单列（默认；勾选 > _DETAIL_1COL_MAX 时自动转双列防超高）
@@ -200,6 +229,7 @@ class FloatMonitor(QWidget):
     # 把一窝蜂的复选框按含义分行，看的时候能按需勾
     _SUBGROUPS = {
         "cpu": (("负载", ("cpu", "cpu_kernel", "cpu_user", "cpu_cores")),
+                ("核心", _CORE_KEYS),
                 ("温度", ("cpu_temp",)),
                 ("频率", ("mhz",)),
                 ("电压", ("volt",))),
@@ -208,16 +238,18 @@ class FloatMonitor(QWidget):
                 ("温度", ("gpu_temp",)),
                 ("频率", ("gpu_mhz", "gpu_mem_mhz", "gpu_max_mhz")),
                 ("显存", ("vram", "gpu_vram_free", "gpu_vram_pct")),
-                ("功耗", ("power", "gpu_limit", "fan"))),
-        "mem": (("占用", ("mem", "mem_mhz")),
+                ("功耗", ("power", "gpu_limit", "gpu_power_max", "gpu_volt",
+                         "gpu_energy", "fan"))),
+        "mem": (("占用", ("mem", "mem_total", "mem_mhz")),
                 ("可用", ("mem_avail", "commit", "cache")),
                 ("系统池", ("pool_paged", "pool_nonpaged"))),
         "disk": (("读写", ("disk", "disk_util")),
-                 ("健康", ("disk_temp", "disk_wear"))),
-        "net": (("速率", ("net",)),
+                 ("健康", ("disk_temp", "disk_wear", "disk_health",
+                           "disk_hours"))),
+        "net": (("速率", ("net", "net_link")),
                 ("质量", ("latency", "loss", "jitter"))),
         "sys": (("系统", ("uptime", "diskfree", "battery")),
-                ("进程", ("procs", "handles", "cpu_queue"))),
+                ("进程", ("procs", "threads", "handles", "cpu_queue"))),
     }
 
     @classmethod
@@ -240,6 +272,7 @@ class FloatMonitor(QWidget):
         v5：CPU 内核态 / 用户态占用（cpu_kernel / cpu_user）。
         v6：显存空闲（gpu_vram_free，NVIDIA memory.free）。
         v7：显存已用占比（gpu_vram_pct，used/total）。
+        v8：新增参数只入选项、不自动补勾（只把版本号升到 8）。
         """
         st = st if isinstance(st, dict) else {}
         rows = st.get("float_rows")
@@ -786,6 +819,11 @@ class FloatMonitor(QWidget):
             return "ERR" if t >= 85 else ("WARN" if t >= 70 else "OK")
         if pk == "volt":
             return "TEMP" if self._num(d, "cpu_volt") is not None else ""
+        if pk == "gpu_volt":
+            return "TEMP" if self._num(d, "gpu_volt") is not None else ""
+        if pk == "disk_health":
+            h = d.get("disk_health")
+            return "ERR" if h == "不良" else ("WARN" if h == "注意" else "")
         if pk == "disk_wear":
             w = self._num(d, "disk_wear")
             if w is None:
@@ -992,7 +1030,10 @@ class FloatMonitor(QWidget):
                         {"index": x.get("index", i),
                          "cpu": x.get("load"), "cpu_kernel": x.get("kernel"),
                          "cpu_user": x.get("user"), "mhz": x.get("mhz"),
-                         "cpu_cores": x.get("cores"), "cpu_volt": x.get("volt")}
+                         "cpu_cores": x.get("cores"),
+                         "cpu_core_util": x.get("cores"),
+                         "cpu_core_mhz": x.get("cores_mhz"),
+                         "cpu_volt": x.get("volt")}
                         for i, x in enumerate(st)]
             except Exception:
                 pass
@@ -1005,7 +1046,8 @@ class FloatMonitor(QWidget):
                    "vram_used_mb": None, "vram_total_mb": None,
                    "mem_free_mb": None,
                    "power_w": None, "power_limit_w": None,
-                   "power_default_w": None,
+                   "power_default_w": None, "power_max_w": None,
+                   "gpu_volt": None, "gpu_energy_j": None, "net_link": None,
                    "fan_pct": None, "gpu_mhz": None,
                    "gpu_mem_mhz": None, "enc_pct": None, "dec_pct": None,
                    "mem_util_pct": None, "pstate": None, "max_mhz": None,
@@ -1045,6 +1087,7 @@ class FloatMonitor(QWidget):
                 out["power_w"] = nv.get("power_w")
                 out["power_limit_w"] = nv.get("power_limit_w")
                 out["power_default_w"] = nv.get("power_default_w")
+                out["power_max_w"] = nv.get("power_max_w")
                 out["fan_pct"] = nv.get("fan_pct")
                 out["gpu_mhz"] = nv.get("gpu_mhz")
                 out["gpu_mem_mhz"] = nv.get("mem_mhz")
@@ -1072,6 +1115,9 @@ class FloatMonitor(QWidget):
                         "power_w": r.get("power_w"),
                         "power_limit_w": r.get("power_limit_w"),
                         "power_default_w": r.get("power_default_w"),
+                        "power_max_w": r.get("power_max_w"),
+                        "gpu_volt": r.get("gpu_volt"),
+                        "gpu_energy_j": r.get("gpu_energy_j"),
                         "fan_pct": r.get("fan_pct"),
                         "enc_pct": r.get("enc_pct"),
                         "dec_pct": r.get("dec_pct"),
@@ -1104,6 +1150,9 @@ class FloatMonitor(QWidget):
                         "power_w": r.get("power_w"),
                         "power_limit_w": r.get("power_limit_w"),
                         "power_default_w": r.get("power_default_w"),
+                        "power_max_w": r.get("power_max_w"),
+                        "gpu_volt": r.get("gpu_volt"),
+                        "gpu_energy_j": r.get("gpu_energy_j"),
                         "fan_pct": r.get("fan_pct"),
                         "enc_pct": r.get("enc_pct"),
                         "dec_pct": r.get("dec_pct"),
@@ -1167,6 +1216,10 @@ class FloatMonitor(QWidget):
                     if ni.get("rx_mbps") is not None or ni.get("tx_mbps") is not None:
                         out["net"] = {"rx_mbps": ni.get("rx_mbps"),
                                       "tx_mbps": ni.get("tx_mbps")}
+                    _nl = ni.get("speed_mbps")
+                    if _nl is None:
+                        _nl = (ni.get("primary") or {}).get("link_mbps")
+                    out["net_link"] = _nl
                 except Exception:
                     pass
             return out
@@ -1181,7 +1234,8 @@ class FloatMonitor(QWidget):
                       on_fail=lambda _m: setattr(self, "_busy_slow", False))
         # 磁盘温度/寿命（SMART，3 路 PowerShell 约 5s / 内部 180s 缓存）单独任务：
         # 不塞进 work_slow，免得拖慢 GPU/网络/内存等其它慢指标上屏
-        if ("disk_temp" in self._on or "disk_wear" in self._on) \
+        if any(k in self._on for k in ("disk_temp", "disk_wear",
+                                        "disk_health", "disk_hours")) \
                 and not getattr(self, "_dt_busy", False) \
                 and time.time() - getattr(self, "_dt_t", 0.0) > 60:
             self._dt_busy = True
@@ -1194,20 +1248,46 @@ class FloatMonitor(QWidget):
                            if isinstance(x.get("temp"), (int, float))]
                     _ws = [x.get("wear") for x in _sm
                            if isinstance(x.get("wear"), (int, float))]
+                    _vs = [x.get("verdict") for x in _sm if x.get("verdict")]
+                    _health = None
+                    if _vs:
+                        _ord = {"良好": 0, "注意": 1, "不良": 2}
+                        _health = max(_vs, key=lambda x: _ord.get(x, 0))
+                    _hs = [x.get("hours") for x in _sm
+                           if isinstance(x.get("hours"), (int, float))]
                     return {"temp": max(_ts) if _ts else None,
-                            "wear": int(round(100 - max(_ws))) if _ws else None}
+                            "wear": int(round(100 - max(_ws))) if _ws else None,
+                            "health": _health,
+                            "hours": max(_hs) if _hs else None}
                 except Exception:
-                    return {"temp": None, "wear": None}
+                    return {"temp": None, "wear": None,
+                            "health": None, "hours": None}
 
             Tasks.run(self, _work_dt, self._got_dt,
                       on_fail=lambda _m: setattr(self, "_dt_busy", False))
-        # 每核占用（PDH 首次建连接可能 ~0.5~5s）也独立任务，不拖慢其它指标
-        if "cpu_cores" in self._on and not getattr(self, "_cores_busy", False):
+        # 每核占用/频率（PDH 首次建连接可能 ~0.5~5s）也独立任务，不拖慢其它指标
+        _want_cores = ("cpu_cores" in self._on
+                       or any(k in self._on for k in self._CORE_KEYS))
+        if _want_cores and not getattr(self, "_cores_busy", False):
             self._cores_busy = True
 
             def _work_cores():
                 try:
-                    return S.cpu_cores_percent()
+                    pc = S.cpu_per_core() or {}
+                    cs = pc.get("cores") or []
+                    if not cs:
+                        return None
+                    utils, mhzs = [], []
+                    for c in cs:
+                        u = c.get("util")
+                        utils.append(None if u is None else
+                                     max(0, min(100, int(round(float(u))))))
+                        m = c.get("mhz")
+                        mhzs.append(int(round(float(m))) if m else None)
+                    if all(x is None for x in utils) and all(x is None for x in mhzs):
+                        return None
+                    return {"cpu_cores": utils, "cpu_core_util": utils,
+                            "cpu_core_mhz": mhzs}
                 except Exception:
                     return None
 
@@ -1220,14 +1300,19 @@ class FloatMonitor(QWidget):
             if isinstance(v, dict):
                 self._last["disk_temp"] = v.get("temp")
                 self._last["disk_wear"] = v.get("wear")
+                self._last["disk_health"] = v.get("health")
+                self._last["disk_hours"] = v.get("hours")
                 self._render(self._last)
         except RuntimeError:
             pass
 
-    def _got_cores(self, arr):
+    def _got_cores(self, v):
         self._cores_busy = False
         try:
-            self._last["cpu_cores"] = arr
+            if isinstance(v, dict):
+                self._last.update(v)
+            else:
+                self._last["cpu_cores"] = v
             self._render(self._last)
         except RuntimeError:
             pass
@@ -1285,7 +1370,8 @@ class FloatMonitor(QWidget):
         if kind == "gpu":
             keys = ("gpu", "gpu_temp", "gpu_mhz", "gpu_mem_mhz", "vram_used_mb",
                     "vram_total_mb", "mem_free_mb", "power_w", "power_limit_w",
-                    "power_default_w", "fan_pct", "enc_pct", "dec_pct",
+                    "power_default_w", "power_max_w", "gpu_volt", "gpu_energy_j",
+                    "fan_pct", "enc_pct", "dec_pct",
                     "mem_util_pct", "pstate", "max_mhz", "pcie_gen", "pcie_width")
             arr = d.get("gpu_inst")
             if isinstance(arr, (list, tuple)) and arr:
@@ -1309,7 +1395,8 @@ class FloatMonitor(QWidget):
                 return dd
             return d
         if kind == "cpu":
-            keys = ("cpu", "cpu_kernel", "cpu_user", "mhz", "cpu_cores", "cpu_volt")
+            keys = ("cpu", "cpu_kernel", "cpu_user", "mhz", "cpu_cores",
+                    "cpu_core_util", "cpu_core_mhz", "cpu_volt")
             arr = d.get("cpu_inst")
             if isinstance(arr, (list, tuple)) and arr:
                 pick = None
@@ -1340,6 +1427,26 @@ class FloatMonitor(QWidget):
         if not any(k in d for k in dks):
             return None
         g = d.get
+        if key.startswith("cpu_core_"):
+            us = g("cpu_core_util")
+            ms = g("cpu_core_mhz")
+            try:
+                ci = int(key.rsplit("_", 1)[-1]) - 1
+            except (TypeError, ValueError):
+                return "—"
+            u = us[ci] if isinstance(us, (list, tuple)) and 0 <= ci < len(us) else None
+            m = ms[ci] if isinstance(ms, (list, tuple)) and 0 <= ci < len(ms) else None
+            if u is None and not m:
+                return "—"
+            parts = []
+            if u is not None:
+                parts.append("%d%%" % int(round(float(u))))
+            if m:
+                try:
+                    parts.append("%.2fGHz" % (float(m) / 1000.0))
+                except (TypeError, ValueError):
+                    pass
+            return " ".join(parts) if parts else "—"
         if key == "cpu":
             c = g("cpu")
             return "—" if c is None else "%.0f%%" % c
@@ -1358,6 +1465,21 @@ class FloatMonitor(QWidget):
         if key == "volt":
             v = g("cpu_volt")
             return "—" if v is None else "%.2fV" % v
+        if key == "gpu_volt":
+            v = g("gpu_volt")
+            return "—" if v is None else "%.2fV" % v
+        if key == "gpu_power_max":
+            w = g("power_max_w")
+            return "—" if w is None else "%.0fW" % w
+        if key == "gpu_energy":
+            j = g("gpu_energy_j")
+            if j is None:
+                return "—"
+            try:
+                fj = float(j)
+            except (TypeError, ValueError):
+                return "—"
+            return "%.1fkJ" % (fj / 1000.0) if fj >= 1000.0 else "%.0fJ" % fj
         if key == "gpu":
             u = g("gpu")
             return "—" if u is None else "%.0f%%" % u
@@ -1394,6 +1516,9 @@ class FloatMonitor(QWidget):
             if mu is None or mt is None:
                 return "%.0f%%" % m
             return "%.0f%% %.0f/%.0fG" % (m, mu, mt)
+        if key == "mem_total":
+            t = g("mem_total_gb")
+            return "—" if t is None else "%.1fG" % t
         if key == "mem_mhz":
             f = g("mem_freq")
             return "—" if f is None else "%dMHz" % int(f)
@@ -1410,6 +1535,16 @@ class FloatMonitor(QWidget):
             if rx is None and tx is None:
                 return "—"
             return "↓%.1fMbps ↑%.1fMbps" % (rx or 0.0, tx or 0.0)
+        if key == "net_link":
+            v = g("net_link")
+            if v is None:
+                return "—"
+            try:
+                fv = float(v)
+            except (TypeError, ValueError):
+                return "—"
+            return ("%dMbps" % int(round(fv)) if abs(fv - round(fv)) < 0.05
+                    else "%.1fMbps" % fv)
         if key == "gpu_mem_mhz":
             m = g("gpu_mem_mhz")
             return "—" if m is None else "%.0fMHz" % m
@@ -1450,6 +1585,17 @@ class FloatMonitor(QWidget):
         if key == "disk_temp":
             t = g("disk_temp")
             return "—" if t is None else "%.0f°" % t
+        if key == "disk_health":
+            h = g("disk_health")
+            return h if h else "—"
+        if key == "disk_hours":
+            h = g("disk_hours")
+            if h is None:
+                return "—"
+            try:
+                return "%d时" % int(h)
+            except (TypeError, ValueError):
+                return "—"
         if key == "latency":
             m = g("latency")
             return "—" if m is None else "%.0fms" % m
@@ -1466,6 +1612,12 @@ class FloatMonitor(QWidget):
             if not isinstance(p, dict):
                 return "—"
             return "%d进程 %d线程" % (p.get("procs") or 0, p.get("threads") or 0)
+        if key == "threads":
+            p = g("perf")
+            if not isinstance(p, dict):
+                return "—"
+            t = p.get("threads")
+            return "—" if t is None else "%d" % int(t)
         if key == "cpu_cores":
             arr = g("cpu_cores")
             if not isinstance(arr, (list, tuple)) or not arr:

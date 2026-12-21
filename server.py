@@ -8407,8 +8407,8 @@ def gpu_telemetry_all():
     每项字段与 old gpu_nv_all 对齐并补统一字段：
     index, kind, name, luid, gpu, gpu_temp, gpu_mhz, gpu_mem_mhz,
     vram_used_mb, vram_total_mb, mem_free_mb, power_w, power_limit_w,
-    power_default_w, fan_pct, enc_pct, dec_pct, mem_util_pct, pstate,
-    max_mhz, pcie_gen, pcie_width。
+    power_default_w, power_max_w, fan_pct, enc_pct, dec_pct, mem_util_pct,
+    pstate, max_mhz, pcie_gen, pcie_width, gpu_volt, gpu_energy_j。
 
     Intel 核显：利用率/频率/功耗/温度来自 IGCL；显存=共享内存占用（上限按系统
     物理内存一半，与任务管理器「共享 GPU 内存」口径一致）；编码/解码来自 PDH
@@ -8454,7 +8454,7 @@ def gpu_telemetry_all():
                "power_default_w": None, "power_max_w": None, "fan_pct": None,
                "enc_pct": None, "dec_pct": None, "mem_util_pct": None,
                "pstate": None, "max_mhz": None, "pcie_gen": None,
-               "pcie_width": None}
+               "pcie_width": None, "gpu_volt": None, "gpu_energy_j": None}
         if dv.get("kind") == "nvidia":
             i = nv_i
             nv_i += 1
@@ -8505,6 +8505,9 @@ def gpu_telemetry_all():
                     enc = round(float(dd["videoencode"]), 1)
                 if dd.get("videodecode") is not None:
                     dec = round(float(dd["videodecode"]), 1)
+            if enc is None and dec is None and _gpu_conn.get("last") is not None:
+                # 引擎采样已就绪且该引擎无活跃 → 0%（不是「没采到」）
+                enc = dec = 0.0
             row.update({
                 "gpu": util, "gpu_temp": t.get("temp"),
                 "gpu_mhz": t.get("gpu_mhz"),
@@ -8513,6 +8516,7 @@ def gpu_telemetry_all():
                 "mem_free_mb": free_mb, "power_w": t.get("power_w"),
                 "fan_pct": t.get("fan_pct"), "enc_pct": enc, "dec_pct": dec,
                 "max_mhz": t.get("max_mhz"), "pstate": None,
+                "gpu_volt": t.get("volt"), "gpu_energy_j": t.get("energy_j"),
             })
         out.append(row)
     return out
@@ -8821,7 +8825,8 @@ def _cpu_sock_voltages(n):
 
 
 def cpu_socket_stats():
-    """多路 CPU 每插槽实时数据：[{index, load, kernel, user, mhz, cores, volt}]。
+    """多路 CPU 每插槽实时数据：
+    [{index, load, kernel, user, mhz, cores, cores_mhz, volt}]。
 
     单路 / 读不到 → None（单路走既有全局 cpu_percent 等）。
     每插槽进程组（`Processor Information(N,_Total)`）与插槽数一致时按组读
@@ -8877,7 +8882,8 @@ def cpu_socket_stats():
                                 ok = False
                                 break
                             rows.append({"load": ld, "kernel": kn, "user": us,
-                                         "mhz": None, "cores": None})
+                                         "mhz": None, "cores": None,
+                                         "cores_mhz": None})
                         if ok:
                             per_group = {}
                             try:
@@ -8894,6 +8900,9 @@ def cpu_socket_stats():
                                 if cs:
                                     row["cores"] = [max(0, min(100, int(round(
                                         c.get("util") or 0)))) for c in cs]
+                                    row["cores_mhz"] = [
+                                        int(round(c.get("mhz")))
+                                        if c.get("mhz") else None for c in cs]
                                     ms = [c.get("mhz") for c in cs if c.get("mhz")]
                                     if ms:
                                         row["mhz"] = sum(ms) / float(len(ms))
@@ -9225,6 +9234,9 @@ def _gpu_pid_of(inst):
 
 
 _GPU_ENGINE_DETAIL = {}
+# 遥测明细需要的引擎类型（3D + 视频编解码）；占用/进程聚合仍只按 3D（口径不变）
+_GPU_ENGINE_QUERY_TYPES = tuple(_GPU_ENGINE_TYPES) + (
+    "engtype_VideoDecode", "engtype_VideoEncode")
 
 
 def _gpu_engine_utils():
@@ -9242,7 +9254,7 @@ def _gpu_engine_utils():
                 _gpu_conn["q"].close()
                 _gpu_conn["q"] = None
             insts = [i for i in pdh_instances("GPU Engine")
-                     if any(t in i for t in _GPU_ENGINE_TYPES)][:256]
+                     if any(t in i for t in _GPU_ENGINE_QUERY_TYPES)][:400]
             q = _PdhQuery(["\\GPU Engine(%s)\\Utilization Percentage" % i
                            for i in insts])
             luids = sorted({l for l in (_gpu_luid_of(i) for i in insts)
@@ -9263,16 +9275,21 @@ def _gpu_engine_utils():
         if v:
             fv = float(v)
             lu = _gpu_luid_of(p)
+            is_3d = "engtype_3D" in p       # 占用 / 进程口径只看 3D（同旧行为）
             if lu is not None:
-                agg[lu] = min(100.0, agg.get(lu, 0.0) + fv)
+                if is_3d:
+                    agg[lu] = min(100.0, agg.get(lu, 0.0) + fv)
                 if "engtype_" in p:
-                    typ = p.rsplit("engtype_", 1)[-1].strip().lower()
+                    # 实例名形如 "..._engtype_VideoDecode)\Utilization Percentage"：
+                    # 在 ')' 处截断，否则 key 会是 "3d)\utilization percentage"
+                    typ = p.rsplit("engtype_", 1)[-1].split(")", 1)[0].strip().lower()
                     if typ:
                         d = detail.setdefault(lu, {})
                         d[typ] = min(100.0, d.get(typ, 0.0) + fv)
-            pid = _gpu_pid_of(p)
-            if pid is not None:
-                by_pid[pid] = min(100.0, by_pid.get(pid, 0.0) + fv)
+            if is_3d:
+                pid = _gpu_pid_of(p)
+                if pid is not None:
+                    by_pid[pid] = min(100.0, by_pid.get(pid, 0.0) + fv)
     _gpu_conn["last"] = agg
     _GPU_BY_PID.clear()
     _GPU_BY_PID.update(by_pid)

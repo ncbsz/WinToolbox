@@ -266,7 +266,8 @@ class FloatPage(Page):
         self.preset_btns = {}
         _tips = {"basic": "精简 9 项：占用 / 温度 / 频率 / 显存 / 内存 / 磁盘 / 网络",
                  "common": "常用 19 项：精简 + 内核用户 / 电压 / 显存占比 / 功率 / 内存可用 / 磁盘活动 / 运行时长 / 系统盘",
-                 "all": "全部 44 项（逐项明细会很长，建议只留常用）"}
+                 "all": "全部 %d 项（逐项明细会很长，建议只留常用）"
+                        % len(FloatMonitor._ALL_KEYS)}
         for _nm, _lab in FloatMonitor._PRESETS:
             b = btn(_lab, on_click=lambda *_a, n=_nm: self._apply_preset(n))
             b.setToolTip(_tips.get(_nm, ""))
