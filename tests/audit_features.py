@@ -2814,10 +2814,8 @@ chk(not _svc_rb, "服务级规则全部标了 reboot（缺：%s）" % (_svc_rb o
 _hw_src = io.open(os.path.join(_root, "services", "hw.py"), encoding="utf-8").read()
 chk("GetLogicalDrives" in _hw_src and 'for letter in "CDEF' not in _hw_src,
     "disks() 用 GetLogicalDrives 位掩码（不逐个探测盘符，避免卡网络盘/光驱）")
-_about = _cx_src[_cx_src.find(chr(34) + "功能来源" + chr(34)):
-                 _cx_src.find(chr(34) + "功能来源" + chr(34)) + 260]
-chk("同类工具" in _about and "ZyperWin" not in _about,
-    "「关于」里的功能来源已改成中性表述")
+chk(chr(34) + "功能来源" + chr(34) not in _cx_src,
+    "「关于」里已删掉「功能来源」行")
 chk(not os.path.exists(os.path.join(_root, "docs",
                                     "功能对照与补齐计划.md")),
     "旧的对照文档已改名（不再叫「对照」）")

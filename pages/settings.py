@@ -305,9 +305,7 @@ class SettingsPage(Page):
                 ("作者", "by：%s" % AUTHOR),
                 ("权限", "管理员 ✓" if IS_ADMIN else "普通（功能受限）"),
                 ("数据目录", S.DATA_ROOT),
-                ("目录分类", "config · backup · state · log"),
-                ("功能来源", "参考同类工具的功能思路，全部重新实现，"
-                             "未复用任何第三方代码")]
+                ("目录分类", "config · backup · state · log")]
         g = QGridLayout(); g.setSpacing(8)
         for i, (k, val) in enumerate(rows):
             a = QLabel(k); a.setObjectName("Muted")
