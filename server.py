@@ -8916,6 +8916,65 @@ def cpu_socket_stats():
         return [dict(x) for x in v] if v is not None else None
 
 
+# ---- 物理磁盘快速枚举（悬浮窗「磁盘 1/2」选项用；不跑 PowerShell）----
+_PHYS_DISKS = {"t": 0.0, "v": None}
+_PHYS_DISKS_TTL = 300.0
+
+
+def _disk_model_from_enum(sv):
+    """'SCSI\\Disk&Ven_NVMe&Prod_Fanxiang_S500Pro\\4&...' → 'Fanxiang S500Pro'。"""
+    try:
+        a = str(sv or "").find("Prod_")
+        if a < 0:
+            return ""
+        seg = str(sv)[a + 5:].split("\\", 1)[0].split("&", 1)[0]
+        return seg.replace("_", " ").strip()[:24]
+    except Exception:
+        return ""
+
+
+def physical_disks():
+    """快速列出物理磁盘（注册表 `disk\\Enum`，免 PowerShell，实测 <1ms）：
+
+    [{"index": 0, "label": "磁盘 1", "model": "WD PC SN740 SDDP"}, ...]
+    index = 物理磁盘号（同 disk_smart() 行的 dev / Get-PhysicalDisk DeviceId）。
+    读不到注册表 → 兜底 [{index: 0, label: "磁盘 1", model: ""}]（绝不返回空）。
+    """
+    now = time.time()
+    if _PHYS_DISKS["v"] is not None and now - _PHYS_DISKS["t"] < _PHYS_DISKS_TTL:
+        return [dict(x) for x in _PHYS_DISKS["v"]]
+    out = []
+    try:
+        k = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                           r"SYSTEM\CurrentControlSet\Services\disk\Enum")
+        cnt = 0
+        items = {}
+        try:
+            nvals = winreg.QueryInfoKey(k)[1]
+            for i in range(nvals):
+                nm, val, _t = winreg.EnumValue(k, i)
+                if str(nm).lower() == "count":
+                    try:
+                        cnt = int(val)
+                    except (TypeError, ValueError):
+                        pass
+                elif str(nm).isdigit() and isinstance(val, str):
+                    items[int(nm)] = _disk_model_from_enum(val)
+        finally:
+            winreg.CloseKey(k)
+        if not items and cnt > 0:
+            items = {i: "" for i in range(cnt)}
+        for idx in sorted(items)[:8]:
+            out.append({"index": int(idx), "label": "磁盘 %d" % (int(idx) + 1),
+                        "model": items.get(idx) or ""})
+    except Exception:
+        out = []
+    if not out:
+        out = [{"index": 0, "label": "磁盘 1", "model": ""}]
+    _PHYS_DISKS.update(t=now, v=out)
+    return [dict(x) for x in out]
+
+
 # ---- 内存频率（悬浮窗用；WMI ConfiguredClockSpeed，10 分钟缓存）----
 _MEM_FREQ = {"t": 0.0, "v": None}
 _MEM_FREQ_TTL = 600.0

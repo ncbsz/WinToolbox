@@ -320,6 +320,21 @@ class FloatPage(Page):
                     _n += 1
                     self.row_cbs[pkey] = cb
                 line.addLayout(gg)
+                if tuple(sg_keys) == tuple(FloatMonitor._CORE_KEYS):
+                    # 核心 1…N 一键全选 / 清空（16 个逐格点太累）
+                    self.btn_cores_all = btn(
+                        "全选", on_click=lambda *_a: self._apply_cores(True))
+                    self.btn_cores_none = btn(
+                        "清空", on_click=lambda *_a: self._apply_cores(False))
+                    self.btn_cores_all.setToolTip(
+                        "勾选全部核心 1…%d" % len(FloatMonitor._CORE_KEYS))
+                    self.btn_cores_none.setToolTip(
+                        "清空全部核心（没有别的显示项时保留「占用」）")
+                    for _b in (self.btn_cores_all, self.btn_cores_none):
+                        _b.setFixedHeight(24)
+                    line.addSpacing(4)
+                    line.addWidget(self.btn_cores_all)
+                    line.addWidget(self.btn_cores_none)
                 line.addStretch(1)
                 _blk.addLayout(line)
             v2.addLayout(_blk)
@@ -486,6 +501,26 @@ class FloatPage(Page):
             f._rebuild()
             f.apply_theme()
         self._save()
+        self._sync_ui()
+
+    def _apply_cores(self, on):
+        """CPU「核心」组一键全选 / 清空（清空后不留别的项时保留「占用」）。"""
+        cores = set(FloatMonitor._CORE_KEYS)
+        f = self._fl()
+        if f is not None:
+            f.set_cores_on(bool(on))
+        else:
+            st = self.win.settings
+            cur = set(FloatMonitor.normalize_rows(st))
+            if on:
+                cur |= cores
+            else:
+                cur -= cores
+                if not cur:
+                    cur = {"cpu"}
+            st["float_rows"] = [k for k in FloatMonitor._ALL_KEYS if k in cur]
+            st["float_rows_v"] = FloatMonitor._ROWS_V
+            self._save()
         self._sync_ui()
 
     def _sync_ui(self):
