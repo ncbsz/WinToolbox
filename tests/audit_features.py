@@ -6073,7 +6073,7 @@ try:
                 '("handles"', '("cpu_queue"',
                 '("gpu_volt"', '("gpu_power_max"', '("gpu_energy"',
                 '("mem_total"', '("disk_health"', '("disk_hours"',
-                '("net_link"', '("threads"'):
+                '("net_link"', '("wifi_signal"', '("wifi_rate"', '("threads"'):
         chk(_rk in _fwsrc, "参数含 %s" % _rk.strip('("'))
     # 主窗口集成
     chk("_toggle_float" in _app_src and "_act_float" in _app_src,
@@ -6111,7 +6111,7 @@ try:
         and len(_FW101._PRESETS) == 3,
         "布局 3 模式（逐项单列 / 逐项双列 / 紧凑）+ 字号 5 档 + 预设 3 个")
     chk(len(_FW101._PRESET_BASIC) == 9 and len(_FW101._PRESET_COMMON) == 19
-        and len(_FW101._ALL_KEYS) == 54 + _FW101._N_CORES + len(_FW101._DISK_KEYS)
+        and len(_FW101._ALL_KEYS) == 56 + _FW101._N_CORES + len(_FW101._DISK_KEYS)
         and _FW101._PRESET_BASIC <= _FW101._PRESET_COMMON
         and set(_FW101._PRESET_COMMON) <= set(_FW101._ALL_KEYS),
         "预设：精简 9 ⊂ 常用 19 ⊂ 全部 %d（全是真实参数 key）" % len(_FW101._ALL_KEYS))
@@ -6358,7 +6358,7 @@ try:
     _allsub = [k for gk, _l, _ps in _FM101._GROUPS
                for _n, ks in _FM101._SUBGROUPS[gk] for k in ks]
     chk(len(_allsub) == len(_FM101._ALL_KEYS)
-        == 54 + _FM101._N_CORES + len(_FM101._DISK_KEYS)
+        == 56 + _FM101._N_CORES + len(_FM101._DISK_KEYS)
         and set(_allsub) == set(_FM101._ALL_KEYS),
         "显示项子分类 _SUBGROUPS 覆盖全部 %d 参数且不重不漏" % len(_FM101._ALL_KEYS))
     chk(_FM101._GROUP_COLOR.get("disk") == "ACCENT_DISK",
@@ -6395,10 +6395,11 @@ try:
         and all(isinstance(d.get("luid"), int) for d in _igc_dev101),
         "igcl_devices：ControlLib.dll(IGCL) 识别 Intel 核显（%d 个）" % len(_igc_dev101))
     chk(len(_devs101) == len(_gd101b.get("nvidia") or []) + len(_igc_dev101)
-        and all(d.get("kind") in ("nvidia", "intel") and d.get("monitorable")
-                for d in _devs101)
+        + len(_gd101b.get("amd") or [])
+        and all(d.get("kind") in ("nvidia", "intel", "amd")
+                and d.get("monitorable") for d in _devs101)
         and all(not g.get("monitorable") for g in (_gd101b.get("others") or [])),
-        "gpu_devices['devices'] = NVIDIA + Intel 核显统一设备（%d 个）" % len(_devs101))
+        "gpu_devices['devices'] = NVIDIA + Intel 核显 + AMD 统一设备（%d 个）" % len(_devs101))
     if _igc_dev101:
         _tel1_101 = S.gpu_telemetry_all()
         pump(1.05)
@@ -7799,7 +7800,7 @@ try:
         and "procs" in _g101["sys"],
         "磁盘活动/温度、网络延迟、电池、进程 已加入对应单项")
     chk(len(_FW101.FloatMonitor._ALL_KEYS)
-        == 54 + _FW101.FloatMonitor._N_CORES
+        == 56 + _FW101.FloatMonitor._N_CORES
         + len(_FW101.FloatMonitor._DISK_KEYS)
         and len(_FW101.FloatMonitor._NEW_V3) == 12
         and len(_FW101.FloatMonitor._NEW_V4) == 12
@@ -7811,7 +7812,8 @@ try:
         == 4 * len(_FW101.FloatMonitor._DISK_GROUPS)
         and len(_FW101.FloatMonitor._ADDED_V10)
         == 2 * len(_FW101.FloatMonitor._DISK_GROUPS) + 2
-        and _FW101.FloatMonitor._ROWS_V == 10,
+        and len(_FW101.FloatMonitor._ADDED_V11) == 2
+        and _FW101.FloatMonitor._ROWS_V == 11,
         "共 %d 个参数（v3 12 + v4 12 + v5 2 + v6 1 + v7 1 + v8 8 项 + 每核 %d 项 + 每块磁盘 6 项 × %d）"
         % (len(_FW101.FloatMonitor._ALL_KEYS), _FW101.FloatMonitor._N_CORES,
            len(_FW101.FloatMonitor._DISK_GROUPS)))
@@ -7826,7 +7828,8 @@ try:
         and not any(k in _on101 for k in _FW101.FloatMonitor._ADDED_V8)
         and not any(k in _on101 for k in _FW101.FloatMonitor._ADDED_V9)
         and not any(k in _on101 for k in _FW101.FloatMonitor._ADDED_V10)
-        and _st101.get("float_rows_v") == 10,
+        and not any(k in _on101 for k in _FW101.FloatMonitor._ADDED_V11)
+        and _st101.get("float_rows_v") == 11,
         "旧 float_rows 自动迁移（v1 补温度 + v3~v7 补勾；v8/v9/v10 新选项不强行勾上只升版本号）")
     chk("cpu_kernel" in _g101["cpu"] and "cpu_user" in _g101["cpu"]
         and "gpu_vram_free" in _g101["gpu"] and "gpu_vram_pct" in _g101["gpu"],
@@ -7868,6 +7871,39 @@ try:
         and _core_res101._fmt_param("cpu_cores_mhz", {"cpu_core_mhz": [0, 3520]}) == "—/3.52GHz"
         and _core_res101._fmt_param("cpu_cores_util", {}) is None,
         "v10 每核拆分：cpu_cores_util「仅占用 %」/ cpu_cores_mhz「仅频率 GHz」（None→—）")
+    # v11：Wi-Fi 信号/速率（WLAN API）+ AMD 独显（PDH 通用 + ADL 尝试）
+    chk("wifi_signal" in _g101["net"] and "wifi_rate" in _g101["net"]
+        and "无线" in [n for n, _ks in _FW101.FloatMonitor._SUBGROUPS["net"]],
+        "网络单项新增：Wi-Fi 信号 / 速率（「无线」子类）")
+    chk(callable(getattr(S, "wifi_status", None))
+        and "def wifi_status(" in _sv_src
+        and "WlanQueryInterface" in _sv_src and "wlanSignalQuality" in _sv_src,
+        "server.wifi_status（WLAN API wlanapi.dll，无子进程，2.5s 缓存）")
+    _ws101 = S.wifi_status()
+    chk(_ws101 is None or isinstance(_ws101, dict),
+        "wifi_status 返回 None 或 dict（本机 %s）"
+        % ("None" if _ws101 is None else (_ws101.get("state") or "?")))
+    if isinstance(_ws101, dict):
+        _sig101 = _ws101.get("signal")
+        chk(_sig101 is None or (isinstance(_sig101, (int, float))
+                                and 0 <= _sig101 <= 100),
+            "wifi_status.signal ∈ 0~100 或 None（本机 %r）" % (_sig101,))
+    chk(_core_res101._fmt_param("wifi_signal", {"wifi_signal": 72}) == "72%"
+        and _core_res101._fmt_param("wifi_signal", {"wifi_signal": None}) == "—"
+        and _core_res101._fmt_param("wifi_rate", {"wifi_rate": 866.0}) == "866Mbps"
+        and _core_res101._fmt_param("wifi_rate", {"wifi_rate": 866.5}) == "866.5Mbps"
+        and _core_res101._fmt_param("wifi_signal", {}) is None,
+        "v11 格式化：Wi-Fi 信号「72%」/ 速率「866Mbps」（None→—；未到→None）")
+    chk(_core_res101._value_token("wifi_signal", {"wifi_signal": 72}) == "OK"
+        and _core_res101._value_token("wifi_signal", {"wifi_signal": 30}) == "WARN"
+        and _core_res101._value_token("wifi_signal", {"wifi_signal": 10}) == "ERR",
+        "wifi_signal 语义色：≥40 绿 / 20~40 橙 / ≤20 红")
+    chk(callable(getattr(S, "amd_adl_telemetry", None))
+        and "atiadlxx.dll" in _sv_src
+        and "ADL_Overdrive5_Temperature_Get" in _sv_src
+        and "amd_adl_telemetry()" in _sv_src
+        and isinstance((_gd101b or {}).get("amd"), list),
+        "server：AMD 独显接入（PDH 占用/显存/编解码 + ADL 温度/频率/风扇/电压）")
     chk("def cpu_socket_stats(" in _sv_src and "cores_mhz" in _sv_src
         and "gpu_volt" in _sv_src and "gpu_energy_j" in _sv_src
         and "_GPU_ENGINE_QUERY_TYPES" in _sv_src

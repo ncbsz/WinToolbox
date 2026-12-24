@@ -129,10 +129,10 @@ class FloatMonitor(QWidget):
         ) + _CORE_PARAMS),
         ("gpu", "显卡", (
             ("gpu", "占用", "GPU 占用率"),
-            ("gpu_temp", "温度", "GPU 温度（NVIDIA；Intel 核显看驱动是否上报 IGCL 温度，不支持显示 —）"),
-            ("gpu_mhz", "频率", "显卡核心频率（NVIDIA clocks.current.graphics / Intel 核显 IGCL）"),
+            ("gpu_temp", "温度", "GPU 温度（NVIDIA；Intel 核显看驱动是否上报 IGCL 温度；AMD 经 ADL，不支持显示 —）"),
+            ("gpu_mhz", "频率", "显卡核心频率（NVIDIA clocks.current.graphics / Intel 核显 IGCL / AMD ADL）"),
             ("gpu_mem_mhz", "显存频率", "显存时钟频率（NVIDIA clocks.current.memory）"),
-            ("vram", "显存", "显存已用 / 总量（NVIDIA；Intel 核显为共享内存占用 / 上限≈系统内存一半）"),
+            ("vram", "显存", "显存已用 / 总量（NVIDIA；Intel 核显为共享内存占用 / 上限≈系统内存一半；AMD 为专用显存 / qwMemorySize）"),
             ("gpu_vram_free", "显存空闲", "显存空闲容量（NVIDIA memory.free；核显为共享内存剩余）"),
             ("gpu_vram_pct", "显存占比", "显存已用占比 %（NVIDIA used÷total；核显=共享内存÷上限）"),
             ("power", "功率", "显卡功耗（NVIDIA power.draw；Intel 核显=IGCL 能耗计数器差值）"),
@@ -140,9 +140,9 @@ class FloatMonitor(QWidget):
             ("gpu_power_max", "最大功率", "显卡最大功耗上限（NVIDIA power.max_limit；核显暂无）"),
             ("gpu_volt", "电压", "显卡电压（Intel 核显 IGCL gpuVoltage；NVIDIA 驱动不报显示 —）"),
             ("gpu_energy", "能耗", "累计能耗计数（Intel 核显 IGCL gpuEnergyCounter；NVIDIA 不提供）"),
-            ("fan", "风扇", "显卡风扇转速 %（NVIDIA fan.speed / Intel IGCL；不支持显示 —）"),
-            ("gpu_enc", "编码", "GPU 编码器占用 %（NVIDIA utilization.encoder；核显暂不支持）"),
-            ("gpu_dec", "解码", "GPU 解码器占用 %（NVIDIA utilization.decoder；核显暂不支持）"),
+            ("fan", "风扇", "显卡风扇转速 %（NVIDIA fan.speed / Intel IGCL / AMD ADL；不支持显示 —）"),
+            ("gpu_enc", "编码", "GPU 编码器占用 %（NVIDIA utilization.encoder；AMD/Intel 经 PDH 视频引擎）"),
+            ("gpu_dec", "解码", "GPU 解码器占用 %（NVIDIA utilization.decoder；AMD/Intel 经 PDH 视频引擎）"),
             ("gpu_mem_util", "显存带宽", "显存控制器占用 %（NVIDIA utilization.memory；核显无独立显存控制器）"),
             ("gpu_pstate", "状态", "显卡性能状态（P0 满载性能 ~ P8 省电）"),
             ("gpu_max_mhz", "最大频率", "显卡最高核心频率（NVIDIA clocks.max.graphics；核显暂不支持）"),
@@ -170,6 +170,8 @@ class FloatMonitor(QWidget):
         ("net", "网络", (
             ("net", "上下行", "下行 / 上行 Mbps"),
             ("net_link", "链路", "当前主网卡协商链路速率 Mbps（net_info speed/link）"),
+            ("wifi_signal", "WiFi信号", "当前 Wi-Fi 信号强度 %（WLAN API；未连接显示 —）"),
+            ("wifi_rate", "WiFi速率", "当前 Wi-Fi 协商速率 Mbps（WLAN API ulRxRate）"),
             ("latency", "延迟", "最近一次网络质量采样的平均延迟 ms"),
             ("loss", "丢包", "最近一次网络质量采样的丢包 %"),
             ("jitter", "抖动", "最近一次网络质量采样的抖动 ms"),
@@ -197,7 +199,8 @@ class FloatMonitor(QWidget):
         "gpu_volt": ("gpu_volt",), "gpu_power_max": ("power_max_w",),
         "gpu_energy": ("gpu_energy_j",), "mem_total": ("mem_total_gb",),
         "disk_health": ("disk_health",), "disk_hours": ("disk_hours",),
-        "net_link": ("net_link",), "threads": ("perf",),
+        "net_link": ("net_link",), "wifi_signal": ("wifi_signal",),
+        "wifi_rate": ("wifi_rate",), "threads": ("perf",),
         "gpu": ("gpu",), "gpu_temp": ("gpu_temp",), "gpu_mhz": ("gpu_mhz",),
         "gpu_mem_mhz": ("gpu_mem_mhz",), "vram": ("vram_used_mb", "vram_total_mb"),
         "gpu_vram_free": ("mem_free_mb",),
@@ -250,7 +253,9 @@ class FloatMonitor(QWidget):
     # v10：每盘读写/活动拆分（disk{N}_rw / disk{N}_util）+ CPU 每核「仅占用 / 仅频率」
     # 拆分（cpu_cores_util / cpu_cores_mhz）。同样只入选项、不自动补勾老设置。
     _ADDED_V10 = _DISK_ACT_KEYS + ("cpu_cores_util", "cpu_cores_mhz")
-    _ROWS_V = 10
+    # v11：网络「无线」子类（WiFi 信号强度 / 协商速率，WLAN API）；同样只入选项、不自动勾
+    _ADDED_V11 = ("wifi_signal", "wifi_rate")
+    _ROWS_V = 11
     _N_CORES = _N_CORES
     _CORE_KEYS = _CORE_KEYS
     _DISK_GROUPS = _DISK_GROUPS
@@ -304,6 +309,7 @@ class FloatMonitor(QWidget):
                  ("健康", ("disk_temp", "disk_wear", "disk_health",
                            "disk_hours"))),
         "net": (("速率", ("net", "net_link")),
+                ("无线", ("wifi_signal", "wifi_rate")),
                 ("质量", ("latency", "loss", "jitter"))),
         "sys": (("系统", ("uptime", "diskfree", "battery")),
                 ("进程", ("procs", "threads", "handles", "cpu_queue"))),
@@ -337,6 +343,7 @@ class FloatMonitor(QWidget):
         v8：新增参数只入选项、不自动补勾（只把版本号升到 8）。
         v9：每块物理磁盘一组（温度/寿命/通电/健康），同样只入选项不自动勾。
         v10：每盘读写/活动 + CPU 每核占用/频率拆分，同样只入选项不自动勾。
+        v11：Wi-Fi 信号 / 速率（WLAN API），同样只入选项不自动勾。
         """
         st = st if isinstance(st, dict) else {}
         rows = st.get("float_rows")
@@ -1013,6 +1020,15 @@ class FloatMonitor(QWidget):
                 if not b.get("ac") and pct <= 20:
                     return "ERR"
             return ""
+        if pk == "wifi_signal":
+            w = d.get("wifi_signal")
+            if w is None:
+                return ""
+            try:
+                fv = float(w)
+            except (TypeError, ValueError):
+                return ""
+            return "ERR" if fv <= 20 else ("WARN" if fv < 40 else "OK")
         return ""
 
     def _paint_colors(self, d=None):
@@ -1410,6 +1426,18 @@ class FloatMonitor(QWidget):
                     out["net_link"] = _nl
                 except Exception:
                     pass
+                try:
+                    _ws = S.wifi_status()
+                    if _ws is not None:
+                        out["wifi_signal"] = _ws.get("signal")
+                        out["wifi_rate"] = (_ws.get("rx_mbps")
+                                            if _ws.get("rx_mbps") is not None
+                                            else _ws.get("tx_mbps"))
+                    else:
+                        out["wifi_signal"] = None
+                        out["wifi_rate"] = None
+                except Exception:
+                    pass
             return out
 
         if not getattr(self, "_busy_fast", False):
@@ -1777,6 +1805,24 @@ class FloatMonitor(QWidget):
             return "↓%.1fMbps ↑%.1fMbps" % (rx or 0.0, tx or 0.0)
         if key == "net_link":
             v = g("net_link")
+            if v is None:
+                return "—"
+            try:
+                fv = float(v)
+            except (TypeError, ValueError):
+                return "—"
+            return ("%dMbps" % int(round(fv)) if abs(fv - round(fv)) < 0.05
+                    else "%.1fMbps" % fv)
+        if key == "wifi_signal":
+            v = g("wifi_signal")
+            if v is None:
+                return "—"
+            try:
+                return "%d%%" % int(round(float(v)))
+            except (TypeError, ValueError):
+                return "—"
+        if key == "wifi_rate":
+            v = g("wifi_rate")
             if v is None:
                 return "—"
             try:

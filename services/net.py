@@ -1653,6 +1653,163 @@ def net_info():
             "sample_age": age, "error": err, "warming": warming}
 
 
+# ---------------- Wi-Fi 信号 / 链路速率（WLAN API；无子进程） ----------------
+# 系统自带 wlanapi.dll：WlanOpenHandle → WlanEnumInterfaces → WlanQueryInterface
+# (wlan_intf_opcode_current_connection=4) 读 WLAN_CONNECTION_ATTRIBUTES：
+#   wlanAssociationAttributes.wlanSignalQuality 0~100 / ulRxRate / ulTxRate (kbps)
+# 没有 WLAN 接口 / API 不可用 / 读失败 → None（UI 显示「—」）；2.5s 缓存。
+_WIFI_STATUS = {"t": 0.0, "v": None}
+_WIFI_STATUS_TTL = 2.5
+_WIFI_STATUS_LOCK = threading.Lock()
+_WLAN_API = {"probe": False, "api": None}
+
+
+def _wlan_api():
+    """惰性加载 wlanapi.dll + ctypes 结构（失败缓存 None，不反复重试）。"""
+    if _WLAN_API["probe"]:
+        return _WLAN_API["api"]
+    _WLAN_API["probe"] = True
+    try:
+        wlan = ctypes.WinDLL("wlanapi", use_last_error=True)
+        wtd = ctypes.wintypes
+
+        class _GUID(ctypes.Structure):
+            _fields_ = [("Data1", wtd.DWORD), ("Data2", wtd.WORD),
+                        ("Data3", wtd.WORD), ("Data4", ctypes.c_ubyte * 8)]
+
+        class _IF_INFO(ctypes.Structure):
+            _fields_ = [("InterfaceGuid", _GUID),
+                        ("strInterfaceDescription", ctypes.c_wchar * 256),
+                        ("isState", ctypes.c_int)]
+
+        class _IF_LIST(ctypes.Structure):
+            _fields_ = [("dwNumberOfItems", wtd.DWORD), ("dwIndex", wtd.DWORD),
+                        ("InterfaceInfo", _IF_INFO * 1)]
+
+        class _ASSOC(ctypes.Structure):
+            _fields_ = [
+                ("uSSIDLength", wtd.ULONG), ("ucSSID", ctypes.c_ubyte * 32),
+                ("dot11BssType", ctypes.c_int),
+                ("dot11Bssid", ctypes.c_ubyte * 6),
+                ("dot11PhyType", ctypes.c_int),
+                ("uDot11PhyIndex", wtd.ULONG),
+                ("wlanSignalQuality", wtd.ULONG),
+                ("ulRxRate", wtd.ULONG), ("ulTxRate", wtd.ULONG)]
+
+        class _SEC(ctypes.Structure):
+            _fields_ = [("bSecurityEnabled", ctypes.c_int),
+                        ("bOneXEnabled", ctypes.c_int),
+                        ("dot11AuthAlgorithm", ctypes.c_int),
+                        ("dot11CipherAlgorithm", ctypes.c_int)]
+
+        class _CONN(ctypes.Structure):
+            _fields_ = [("wlanConnectionMode", ctypes.c_int),
+                        ("strProfileName", ctypes.c_wchar * 256),
+                        ("wlanAssociationAttributes", _ASSOC),
+                        ("wlanSecurityAttributes", _SEC)]
+
+        wlan.WlanOpenHandle.argtypes = [wtd.DWORD, ctypes.c_void_p,
+                                        ctypes.POINTER(wtd.DWORD),
+                                        ctypes.POINTER(wtd.HANDLE)]
+        wlan.WlanOpenHandle.restype = wtd.DWORD
+        wlan.WlanEnumInterfaces.argtypes = [
+            wtd.HANDLE, ctypes.c_void_p,
+            ctypes.POINTER(ctypes.POINTER(_IF_LIST))]
+        wlan.WlanEnumInterfaces.restype = wtd.DWORD
+        wlan.WlanQueryInterface.argtypes = [
+            wtd.HANDLE, ctypes.POINTER(_GUID), ctypes.c_int, ctypes.c_void_p,
+            ctypes.POINTER(wtd.DWORD), ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(wtd.DWORD)]
+        wlan.WlanQueryInterface.restype = wtd.DWORD
+        wlan.WlanFreeMemory.argtypes = [ctypes.c_void_p]
+        wlan.WlanCloseHandle.argtypes = [wtd.HANDLE, ctypes.c_void_p]
+        wlan.WlanCloseHandle.restype = wtd.DWORD
+        _WLAN_API["api"] = {"wlan": wlan, "IF_INFO": _IF_INFO,
+                            "IF_LIST": _IF_LIST, "CONN": _CONN}
+    except Exception:
+        _WLAN_API["api"] = None
+    return _WLAN_API["api"]
+
+
+def _wifi_probe(api):
+    """调 WLAN API 读当前连接（调用方负责缓存/异常）。→ dict 或 None。"""
+    wlan = api["wlan"]
+    wtd = ctypes.wintypes
+    ver = wtd.DWORD()
+    h = wtd.HANDLE()
+    if wlan.WlanOpenHandle(2, None, ctypes.byref(ver), ctypes.byref(h)) != 0:
+        return None
+    try:
+        pl = ctypes.POINTER(api["IF_LIST"])()
+        if wlan.WlanEnumInterfaces(h, None, ctypes.byref(pl)) != 0 or not pl:
+            return None
+        try:
+            n = int(pl.contents.dwNumberOfItems)
+            base = ctypes.addressof(pl.contents.InterfaceInfo)
+            sz = ctypes.sizeof(api["IF_INFO"])
+            first_down = None
+            for i in range(n):
+                it = api["IF_INFO"].from_address(base + i * sz)
+                desc = str(it.strInterfaceDescription or "")
+                st = int(it.isState)
+                state = {0: "未就绪", 1: "已连接", 2: "Ad-hoc", 3: "断开中",
+                         4: "未连接", 5: "关联中", 6: "扫描中",
+                         7: "认证中"}.get(st, "未知")
+                if st == 1:
+                    psize, vtype = wtd.DWORD(), wtd.DWORD()
+                    pdata = ctypes.c_void_p()
+                    rc = wlan.WlanQueryInterface(
+                        h, ctypes.byref(it.InterfaceGuid), 4, None,
+                        ctypes.byref(psize), ctypes.byref(pdata),
+                        ctypes.byref(vtype))
+                    if rc == 0 and pdata.value:
+                        try:
+                            ca = ctypes.cast(pdata,
+                                             ctypes.POINTER(api["CONN"])).contents
+                            aa = ca.wlanAssociationAttributes
+                            ssid = bytes(aa.ucSSID[:int(aa.uSSIDLength)]
+                                         ).decode("utf-8", "replace")
+                            return {
+                                "connected": True, "ssid": ssid,
+                                "signal": int(aa.wlanSignalQuality),
+                                "rx_mbps": round(float(aa.ulRxRate) / 1000.0, 1),
+                                "tx_mbps": round(float(aa.ulTxRate) / 1000.0, 1),
+                                "desc": desc, "state": state}
+                        finally:
+                            wlan.WlanFreeMemory(pdata)
+                elif first_down is None:
+                    first_down = {"connected": False, "ssid": "",
+                                  "signal": None, "rx_mbps": None,
+                                  "tx_mbps": None, "desc": desc, "state": state}
+            return first_down
+        finally:
+            wlan.WlanFreeMemory(pl)
+    finally:
+        wlan.WlanCloseHandle(h, None)
+
+
+def wifi_status():
+    """Wi-Fi 当前连接状态（WLAN API，2.5s 缓存）。
+
+    返回 {"connected", "ssid", "signal"(0~100), "rx_mbps", "tx_mbps",
+          "desc", "state"}；无 WLAN 接口 / API 不可用 / 查询失败 → None。
+    """
+    now = time.monotonic()
+    with _WIFI_STATUS_LOCK:
+        if (now - _WIFI_STATUS["t"] < _WIFI_STATUS_TTL
+                and _WIFI_STATUS["v"] is not None):
+            return dict(_WIFI_STATUS["v"])
+        api = _wlan_api()
+        out = None
+        if api is not None:
+            try:
+                out = _wifi_probe(api)
+            except Exception:
+                out = None
+        _WIFI_STATUS.update(t=now, v=out)
+        return dict(out) if out else None
+
+
 # ---------------- Hosts 编辑器（R09） ----------------
 # 按 `# ==== 分组名 ====` 注释块把 hosts 条目聚合成可开关的组。
 # 写回前先备份到 WinToolbox_Data\backup\hosts\（.bak + 时间戳），写后回读比对。

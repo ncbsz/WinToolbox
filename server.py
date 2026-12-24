@@ -329,6 +329,7 @@ from services.net import (
     _net_span_of,
     _match_net_instance,
     net_info,
+    wifi_status,
     hosts_file,
     hosts_read,
     hosts_default_text,
@@ -8165,6 +8166,133 @@ def igcl_telemetry():
         return [dict(r) for r in rows]
 
 
+# ---- AMD 独显 ADL（atiadlxx.dll；无 A 卡/无库 → []，不报错）----
+# ADL 是 AMD 驱动的官方控制库（atiadlxx.dll），能读温度/频率/风扇/电压；
+# 没有 AMD 驱动库时（本机/非 A 卡）惰性初始化失败缓存 None，零开销。
+_AMD_ADL = {"probe": False, "api": None, "cb": None}
+_AMD_ADL_CACHE = {"t": 0.0, "rows": []}
+_AMD_ADL_TTL = 1.0
+_AMD_ADL_LOCK = threading.Lock()
+
+
+def _amd_adl_init():
+    """惰性加载 atiadlxx.dll + ADL_Main_Control_Create（失败缓存 None）。"""
+    if _AMD_ADL["probe"]:
+        return _AMD_ADL["api"]
+    _AMD_ADL["probe"] = True
+    try:
+        import ctypes
+        adl = ctypes.WinDLL("atiadlxx.dll")
+        msvcrt = ctypes.CDLL("msvcrt")
+        msvcrt.malloc.argtypes = [ctypes.c_size_t]
+        msvcrt.malloc.restype = ctypes.c_void_p
+        _CB = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_int)
+        _cb = _CB(lambda n: msvcrt.malloc(n))
+        _AMD_ADL["cb"] = _cb      # 防 GC：ADL 之后可能还会回调 malloc
+        adl.ADL_Main_Control_Create.argtypes = [_CB, ctypes.c_int]
+        adl.ADL_Main_Control_Create.restype = ctypes.c_int
+        if adl.ADL_Main_Control_Create(_cb, 1) != 0:
+            _AMD_ADL["api"] = None
+            return None
+
+        class _ADLTemp(ctypes.Structure):
+            _fields_ = [("iSize", ctypes.c_int), ("iTemperature", ctypes.c_int)]
+
+        class _ADLFan(ctypes.Structure):
+            _fields_ = [("iSize", ctypes.c_int), ("iSpeedType", ctypes.c_int),
+                        ("iFanSpeed", ctypes.c_int), ("iFlags", ctypes.c_int)]
+
+        class _ADLPM(ctypes.Structure):
+            _fields_ = [("iSize", ctypes.c_int), ("iEngineClock", ctypes.c_int),
+                        ("iMemoryClock", ctypes.c_int), ("iVddc", ctypes.c_int),
+                        ("iActivityPercent", ctypes.c_int),
+                        ("iCurrentPerformanceLevel", ctypes.c_int),
+                        ("iCurrentBusSpeed", ctypes.c_int),
+                        ("iCurrentBusLanes", ctypes.c_int),
+                        ("iMaximumBusLanes", ctypes.c_int),
+                        ("iReserved", ctypes.c_int)]
+
+        _fns = (
+            ("ADL_Adapter_NumberOfAdapters_Get",
+             [ctypes.POINTER(ctypes.c_int)], ctypes.c_int),
+            ("ADL_Overdrive5_Temperature_Get",
+             [ctypes.c_int, ctypes.c_int, ctypes.POINTER(_ADLTemp)], ctypes.c_int),
+            ("ADL_Overdrive5_CurrentActivity_Get",
+             [ctypes.c_int, ctypes.POINTER(_ADLPM)], ctypes.c_int),
+            ("ADL_Overdrive5_FanSpeed_Get",
+             [ctypes.c_int, ctypes.c_int, ctypes.POINTER(_ADLFan)], ctypes.c_int),
+        )
+        for _name, _args, _ret in _fns:
+            _f = getattr(adl, _name, None)
+            if _f is not None:
+                _f.argtypes = _args
+                _f.restype = _ret
+        _AMD_ADL["api"] = {"adl": adl, "Temp": _ADLTemp, "Fan": _ADLFan,
+                           "PM": _ADLPM}
+    except Exception:
+        _AMD_ADL["api"] = None
+    return _AMD_ADL["api"]
+
+
+def amd_adl_telemetry():
+    """AMD 独显 ADL 读数（尝试）：[{index(ADL), temp, gpu_mhz, fan_pct, vddc}]。
+
+    没有 atiadlxx.dll（非 A 卡机器）→ []；1s 缓存；单项 rc≠0 该字段 None。
+    """
+    now = time.monotonic()
+    with _AMD_ADL_LOCK:
+        if now - _AMD_ADL_CACHE["t"] < _AMD_ADL_TTL:
+            return [dict(x) for x in _AMD_ADL_CACHE["rows"]]
+        rows = []
+        api = _amd_adl_init()
+        if api is not None:
+            import ctypes
+            try:
+                adl = api["adl"]
+                n = ctypes.c_int(0)
+                fn_n = getattr(adl, "ADL_Adapter_NumberOfAdapters_Get", None)
+                if fn_n is not None and fn_n(ctypes.byref(n)) == 0:
+                    for i in range(max(0, int(n.value))):
+                        r = {"index": i, "temp": None, "gpu_mhz": None,
+                             "fan_pct": None, "vddc": None}
+                        try:
+                            t = api["Temp"]()
+                            t.iSize = ctypes.sizeof(api["Temp"])
+                            fn = getattr(adl, "ADL_Overdrive5_Temperature_Get",
+                                         None)
+                            if fn is not None and fn(i, 0, ctypes.byref(t)) == 0:
+                                r["temp"] = round(t.iTemperature / 1000.0, 1)
+                        except Exception:
+                            pass
+                        try:
+                            a = api["PM"]()
+                            a.iSize = ctypes.sizeof(api["PM"])
+                            fn = getattr(adl, "ADL_Overdrive5_CurrentActivity_Get",
+                                         None)
+                            if fn is not None and fn(i, ctypes.byref(a)) == 0:
+                                if a.iEngineClock > 0:
+                                    r["gpu_mhz"] = int(round(a.iEngineClock / 100.0))
+                                if a.iVddc > 0:
+                                    r["vddc"] = round(a.iVddc / 1000.0, 2)
+                        except Exception:
+                            pass
+                        try:
+                            f = api["Fan"]()
+                            f.iSize = ctypes.sizeof(api["Fan"])
+                            fn = getattr(adl, "ADL_Overdrive5_FanSpeed_Get", None)
+                            if (fn is not None
+                                    and fn(i, 0, ctypes.byref(f)) == 0
+                                    and 0 < f.iFanSpeed <= 100):
+                                r["fan_pct"] = int(f.iFanSpeed)
+                        except Exception:
+                            pass
+                        rows.append(r)
+            except Exception:
+                rows = []
+        _AMD_ADL_CACHE.update(t=now, rows=rows)
+        return [dict(x) for x in rows]
+
+
 # ---- GPU Adapter Memory（PDH；核显共享内存占用 / NVIDIA 也可用）----
 _GPU_MEM = {"t": 0.0, "q": None, "inst": None, "v": {}}
 _GPU_MEM_LOCK = threading.Lock()
@@ -8349,8 +8477,9 @@ def gpu_devices():
     - NVIDIA：nvidia-smi 可读全部指标；
     - Intel 核显：由 IGCL(ControlLib.dll) 识别，可读占用/共享内存/功耗(能耗差值)/
       频率（温度/风扇看驱动是否上报，Iris Xe 笔记本驱动报不支持）；
-    - others：DX 适配器里既非 NVIDIA 又非 Intel 可监测设备的项（一般只剩 AMD 独显 /
-      虚拟显示被过滤）—— 仅识别名称，不支持详细指标。
+    - AMD：DX 适配器注册表（名字含 AMD/Radeon，LUID 与 PDH GPU Engine 同源）→
+      PDH 读 3D 占用 / 显存已用·总量（qwMemorySize）/ 编解码，温度等尝试 ADL；
+    - others：其余无法监测的 DX 适配器名（虚拟显示已过滤）。
     """
     nv = []
     try:
@@ -8377,7 +8506,40 @@ def gpu_devices():
                               "monitorable": True, "luid": d.get("luid")})
     except Exception:
         out_intel = []
-    devs = out_nv + out_intel
+    # AMD 独显：DX 适配器注册表里名字含 AMD/Radeon 的条目（LUID 与 PDH GPU Engine
+    # 的实例同源）；只接受 PDH GPU Engine 里确实活跃的 LUID（避免注册表里的陈旧条目）。
+    out_amd = []
+    try:
+        dx = _dx_adapters() or {}
+        try:
+            active = set(int(x) for x in (_gpu_conn.get("luids") or [])
+                         if x is not None)
+        except Exception:
+            active = set()
+        seen = set()
+        ai = 0
+        for _lu, _nm in dx.items():
+            low = (_nm or "").strip().lower()
+            if not low or "basic render" in low:
+                continue
+            if "amd" not in low and "radeon" not in low:
+                continue
+            try:
+                li = int(_lu)
+            except (TypeError, ValueError):
+                continue
+            if li in seen:
+                continue
+            if active and li not in active:
+                continue
+            seen.add(li)
+            out_amd.append({"kind": "amd", "index": ai,
+                            "name": _nm.strip(), "vendor": "AMD",
+                            "short": "显卡", "monitorable": True, "luid": li})
+            ai += 1
+    except Exception:
+        out_amd = []
+    devs = out_nv + out_intel + out_amd
     for i, d in enumerate(devs):
         d["sidx"] = i
     others = []
@@ -8397,8 +8559,8 @@ def gpu_devices():
                            "monitorable": False, "index": None})
     except Exception:
         others = []
-    return {"nvidia": out_nv, "intel": out_intel, "others": others,
-            "devices": devs}
+    return {"nvidia": out_nv, "intel": out_intel, "amd": out_amd,
+            "others": others, "devices": devs}
 
 
 def gpu_telemetry_all():
@@ -8480,7 +8642,7 @@ def gpu_telemetry_all():
                 "pcie_gen": r.get("pcie_gen"),
                 "pcie_width": r.get("pcie_width"),
             })
-        else:
+        elif dv.get("kind") == "intel":
             lu = dv.get("luid")
             t = intel.get(int(lu)) if lu is not None else {}
             e = eng.get(int(lu)) if lu is not None else None
@@ -8518,6 +8680,59 @@ def gpu_telemetry_all():
                 "max_mhz": t.get("max_mhz"), "pstate": None,
                 "gpu_volt": t.get("volt"), "gpu_energy_j": t.get("energy_j"),
             })
+        else:                      # AMD（PDH 通用：3D 占用 / 显存 / 编解码；温度等尝试 ADL）
+            lu = dv.get("luid")
+            _lu = int(lu) if lu is not None else None
+            e = eng.get(_lu) if _lu is not None else None
+            _m = mem.get(_lu) if _lu is not None else None
+            _dd = detail.get(_lu) if _lu is not None else None
+            util = (max(0.0, min(100.0, float(e))) if e is not None else None)
+            enc = dec = None
+            if isinstance(_dd, dict):
+                if _dd.get("videoencode") is not None:
+                    enc = round(float(_dd["videoencode"]), 1)
+                if _dd.get("videodecode") is not None:
+                    dec = round(float(_dd["videodecode"]), 1)
+            if enc is None and dec is None and _gpu_conn.get("last") is not None:
+                enc = dec = 0.0
+            used_mb = total_mb = free_mb = None
+            if _m is not None:
+                used_mb = round(max(0.0, float(_m.get("dedicated") or 0.0))
+                                / 1048576.0, 1)
+                _tb = None
+                try:
+                    _gv = gpu_vram() or {}
+                    _nm = (dv.get("name") or "").strip().lower()
+                    for _k, _b in _gv.items():
+                        _kl = (_k or "").strip().lower()
+                        if _kl and _nm and (_kl in _nm or _nm in _kl) and _b:
+                            _tb = float(_b)
+                            break
+                except Exception:
+                    _tb = None
+                if _tb:
+                    total_mb = round(_tb / 1048576.0, 1)
+                    free_mb = round(max(0.0, total_mb - used_mb), 1)
+            _ad = None
+            try:
+                _ai = dv.get("index")
+                for _a in (amd_adl_telemetry() or []):
+                    if _a.get("index") == _ai:
+                        _ad = _a
+                        break
+            except Exception:
+                _ad = None
+            row.update({
+                "gpu": util, "vram_used_mb": used_mb, "vram_total_mb": total_mb,
+                "mem_free_mb": free_mb, "enc_pct": enc, "dec_pct": dec,
+            })
+            if isinstance(_ad, dict):
+                row.update({
+                    "gpu_temp": _ad.get("temp"),
+                    "gpu_mhz": _ad.get("gpu_mhz"),
+                    "fan_pct": _ad.get("fan_pct"),
+                    "gpu_volt": _ad.get("vddc"),
+                })
         out.append(row)
     return out
 

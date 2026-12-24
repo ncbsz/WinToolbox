@@ -202,6 +202,9 @@ class FloatPage(Page):
             if g.get("kind") == "intel":
                 cb.setToolTip("Intel 核显（IGCL）：可读占用 / 共享内存 / 功耗 / 频率；"
                               "温度与风扇看驱动是否上报（不支持显示 —）")
+            elif g.get("kind") == "amd":
+                cb.setToolTip("AMD 显卡（PDH + ADL）：可读占用 / 显存 / 编解码；"
+                              "温度/频率/风扇/电压经 ADL 读取（驱动不支持显示 —）")
             else:
                 cb.setToolTip("自动识别到的可监测显卡（NVIDIA）；多张卡/核显可都勾选，"
                               "悬浮窗会按设备各占一组（显卡 1 / 核显 2 …）")
@@ -209,7 +212,7 @@ class FloatPage(Page):
             col_g.addWidget(cb)
             self.gpu_dev_cbs[_idx] = cb
         if not self.gpu_devs:
-            _lb_none = QLabel("未检测到可监测的 NVIDIA 显卡（仅 NVIDIA 支持功耗/频率/显存等详细指标）")
+            _lb_none = QLabel("未检测到可监测的显卡（NVIDIA / Intel 核显 / AMD 均支持）")
             _lb_none.setObjectName("Muted")
             col_g.addWidget(_lb_none)
         if self.gpu_others:
