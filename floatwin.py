@@ -289,9 +289,10 @@ class FloatMonitor(QWidget):
     # 设置页「显示的信息参数」的子分类（组 key → ((子类名, 参数 key 元组), ...)）
     # 把一窝蜂的复选框按含义分行，看的时候能按需勾
     _SUBGROUPS = {
-        "cpu": (("负载", ("cpu", "cpu_kernel", "cpu_user", "cpu_cores",
-                         "cpu_cores_util", "cpu_cores_mhz")),
-                ("核心", _CORE_KEYS),
+        # 每核相关参数统一归在「核心」子类：每核(汇总) / 每核占用 / 每核频率 / 核心 1…N
+        "cpu": (("负载", ("cpu", "cpu_kernel", "cpu_user")),
+                ("核心", ("cpu_cores", "cpu_cores_util", "cpu_cores_mhz")
+                 + _CORE_KEYS),
                 ("温度", ("cpu_temp",)),
                 ("频率", ("mhz",)),
                 ("电压", ("volt",))),

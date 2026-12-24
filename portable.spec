@@ -11,11 +11,16 @@ a = Analysis(
     hooksconfig={},
     runtime_hooks=[],
     excludes=['unittest', 'pydoc_data', 'test', 'xmlrpc', 'sqlite3', '_sqlite3',
-              'py_compile', 'compileall', 'configparser', 'asyncio'],
+              'py_compile', 'compileall', 'configparser', 'asyncio',
+              # 运行时用不到的标准库（2026-12-24 R22 二轮瘦身；ThreadPoolExecutor 不依赖
+              # multiprocessing——concurrent.futures.ProcessPoolExecutor 在 3.13 是惰性导入）
+              'multiprocessing', 'concurrent.futures.process',
+              'decimal', '_decimal', '_pydecimal', 'statistics',
+              'tarfile', 'bz2', '_bz2', 'lzma', '_lzma'],
     # 注意：email 绝不能排除 —— http.server 依赖它，缺了打包版启动即崩
     # （ModuleNotFoundError: No module named 'email'）。
     noarchive=False,
-    optimize=0,
+    optimize=2,
 )
 
 # ---- 二进制瘦身过滤（按目标路径匹配，全部为运行时确认用不到的组件） ----
@@ -40,6 +45,7 @@ EXCLUDE_WORDS = [
     'qjpeg',             # 应用不加载 JPEG
     'qoffscreen', 'qminimal',             # 后备平台插件（桌面会话用不到）
     'qtuiotouch',        # 触摸输入插件
+    'qgif', 'qtga',      # 应用只加载 ico / png（对话框文件图标、界面自绘 PNG）
 ]
 
 def _keep(entry):

@@ -323,7 +323,7 @@ class FloatPage(Page):
                     _n += 1
                     self.row_cbs[pkey] = cb
                 line.addLayout(gg)
-                if tuple(sg_keys) == tuple(FloatMonitor._CORE_KEYS):
+                if all(_k in sg_keys for _k in FloatMonitor._CORE_KEYS):
                     # 核心 1…N 一键全选 / 清空 / 物理核心（16 个逐格点太累）
                     self.btn_cores_all = btn(
                         "全选", on_click=lambda *_a: self._apply_cores(True))

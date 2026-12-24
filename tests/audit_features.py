@@ -7842,6 +7842,14 @@ try:
         and "cpu_cores_mhz" in _g101["cpu"],
         "CPU 按核心读取：每逻辑核独立参数 核心 1…%d（设置页「核心」子类）+ 每核占用/频率拆分"
         % _FW101.FloatMonitor._N_CORES)
+    _cpu_subs101 = dict(_FW101.FloatMonitor._SUBGROUPS["cpu"])
+    chk(all(k in _cpu_subs101.get("核心", ())
+            for k in ("cpu_cores", "cpu_cores_util", "cpu_cores_mhz"))
+        and not any(k in _cpu_subs101.get("负载", ())
+                    for k in ("cpu_cores", "cpu_cores_util", "cpu_cores_mhz"))
+        and all(k in _cpu_subs101.get("负载", ())
+                for k in ("cpu", "cpu_kernel", "cpu_user")),
+        "每核参数归置：「每核 / 每核占用 / 每核频率」与 核心 1…N 同在「核心」子类（负载只留整体占用）")
     chk("gpu_volt" in _g101["gpu"] and "gpu_power_max" in _g101["gpu"]
         and "gpu_energy" in _g101["gpu"] and "mem_total" in _g101["mem"]
         and "disk_health" in _g101["disk"] and "disk_hours" in _g101["disk"]
