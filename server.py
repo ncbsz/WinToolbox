@@ -9625,7 +9625,12 @@ def cpu_proc_states(guid=None):
 
 
 def cpu_per_core():
-    """1s：每逻辑处理器占用(%) 与 实时频率(MHz)（PDH，任务管理器同源）。"""
+    """1s：每逻辑处理器占用(%) 与 实时频率(MHz)（PDH，任务管理器同源）。
+
+    刚建/重建 PDH 查询后的第一次调用**不返回数**（`% Processor Utility` 这类
+    百分比计数器要两个采样点才有真实差值，open 里的基线 collect 与紧随其后的
+    collect 间隔太短，会得到假 0.0）→ 返回 None（UI 保持「…」），下一拍才有值。
+    """
     conn = _cpu_conn_get()
     q = conn.get("q")
     if not q:
@@ -9634,6 +9639,10 @@ def cpu_per_core():
     # 另一线程在 TTL 过期 close 了 PDH 句柄，这里正 PdhCollectQueryData 已 close
     # 的句柄 → 偶发 segfault（cputune 页踩过）。加锁把两者串行化。
     with _cpu_lock:
+        if not conn.get("warm", False):
+            # 首拍只标记：open() 里已丢一次基线，够 1s 后再 collect 差值才真
+            conn["warm"] = True
+            return None
         vals = q.collect_and_read()
     base = conn.get("base_mhz") or 0
     cores = []
@@ -9654,7 +9663,7 @@ def cpu_per_core():
     return {"cores": cores, "base_mhz": base}
 
 
-_cpu_conn = {"t": 0.0, "q": None, "insts": [], "base_mhz": 0}
+_cpu_conn = {"t": 0.0, "q": None, "insts": [], "base_mhz": 0, "warm": False}
 _CPU_CONN_TTL = 120.0
 _cpu_lock = threading.Lock()
 # CPU 逻辑核实例名（"0,0" / "0,1" ...）只枚举一次：核心数在进程运行期不变，
@@ -9691,9 +9700,9 @@ def _cpu_conn_get():
         except OSError:
             pass
         if q.open():
-            _cpu_conn.update(t=now, q=q, insts=insts, base_mhz=base)
+            _cpu_conn.update(t=now, q=q, insts=insts, base_mhz=base, warm=False)
         else:
-            _cpu_conn.update(t=now, q=None, insts=[], base_mhz=base)
+            _cpu_conn.update(t=now, q=None, insts=[], base_mhz=base, warm=False)
         return _cpu_conn
 
 

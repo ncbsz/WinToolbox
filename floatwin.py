@@ -41,11 +41,13 @@ _CORE_PARAMS = tuple(("cpu_core_%d" % (i + 1), "核心 %d" % (i + 1),
                       "逻辑核心 %d 占用 / 频率（PDH 每核）" % (i + 1))
                      for i in range(_N_CORES))
 
-# 每块物理磁盘一组（磁盘 1 / 磁盘 2 …）：温度 / 寿命 / 通电 / 健康独立显示
+# 每块物理磁盘一组（磁盘 1 / 磁盘 2 …）：温度 / 寿命 / 通电 / 健康 / 读写 / 活动独立显示
 # 列表来自注册表 disk\Enum（免 PowerShell，<1ms）；index = 物理磁盘号（同 disk_smart().dev）
 _DISKS = S.physical_disks() or [{"index": 0, "label": "磁盘 1", "model": ""}]
 _DISK_GROUPS = []
 _DISK_KEYS = []
+_DISK_SMART_KEYS = []
+_DISK_ACT_KEYS = []
 for _dd in _DISKS:
     _di = int(_dd.get("index", 0))
     _gl = _dd.get("label") or ("磁盘 %d" % (_di + 1))
@@ -59,11 +61,22 @@ for _dd in _DISKS:
            ("disk%d_hours" % (_di + 1), "通电",
             "物理磁盘 %d 通电时长（SMART，需管理员）" % (_di + 1)),
            ("disk%d_health" % (_di + 1), "健康",
-            "物理磁盘 %d 健康状态（物理磁盘可靠性）" % (_di + 1)))
+            "物理磁盘 %d 健康状态（物理磁盘可靠性）" % (_di + 1)),
+           ("disk%d_rw" % (_di + 1), "读写",
+            "物理磁盘 %d 读写速率（读 x.xMB/s 写 x.xMB/s，按盘独立）" % (_di + 1)),
+           ("disk%d_util" % (_di + 1), "活动",
+            "物理磁盘 %d 活动 %%（PDH %% Disk Time，按盘独立）" % (_di + 1)))
     _DISK_GROUPS.append(("disk%d" % (_di + 1), _gl, _ps))
-    _DISK_KEYS.extend(pp[0] for pp in _ps)
+    for _pp in _ps:
+        _DISK_KEYS.append(_pp[0])
+        if _pp[0].endswith(("_rw", "_util")):
+            _DISK_ACT_KEYS.append(_pp[0])
+        else:
+            _DISK_SMART_KEYS.append(_pp[0])
 _DISK_GROUPS = tuple(_DISK_GROUPS)
 _DISK_KEYS = tuple(_DISK_KEYS)
+_DISK_SMART_KEYS = tuple(_DISK_SMART_KEYS)
+_DISK_ACT_KEYS = tuple(_DISK_ACT_KEYS)
 
 
 def _rel_luminance(hexv):
@@ -111,6 +124,8 @@ class FloatMonitor(QWidget):
             ("mhz", "频率", "当前主频（标称频率 × 性能百分比）"),
             ("volt", "电压", "CPU 电压（WMI CurrentVoltage；不支持显示 —）"),
             ("cpu_cores", "每核", "各逻辑核占用 %（按核心顺序，斜杠分隔）"),
+            ("cpu_cores_util", "每核占用", "各逻辑核占用 %（仅占用，斜杠分隔）"),
+            ("cpu_cores_mhz", "每核频率", "各逻辑核实时频率 GHz（仅频率，斜杠分隔）"),
         ) + _CORE_PARAMS),
         ("gpu", "显卡", (
             ("gpu", "占用", "GPU 占用率"),
@@ -178,6 +193,7 @@ class FloatMonitor(QWidget):
         "cpu": ("cpu",), "cpu_kernel": ("cpu_kernel",), "cpu_user": ("cpu_user",),
         "cpu_temp": ("cpu_temp",), "mhz": ("mhz",),
         "volt": ("cpu_volt",), "cpu_cores": ("cpu_cores",),
+        "cpu_cores_util": ("cpu_core_util",), "cpu_cores_mhz": ("cpu_core_mhz",),
         "gpu_volt": ("gpu_volt",), "gpu_power_max": ("power_max_w",),
         "gpu_energy": ("gpu_energy_j",), "mem_total": ("mem_total_gb",),
         "disk_health": ("disk_health",), "disk_hours": ("disk_hours",),
@@ -204,7 +220,9 @@ class FloatMonitor(QWidget):
     # v8：每核各自的参数（核心 1…N）→ 数据来自 cpu_core_util / cpu_core_mhz 列表
     _PARAM_DATA.update({_k: ("cpu_core_util", "cpu_core_mhz") for _k in _CORE_KEYS})
     # v9：每块物理磁盘（磁盘 1/2…）的 温度/寿命/通电/健康 → disk_rows
-    _PARAM_DATA.update({_k: ("disk_rows",) for _k in _DISK_KEYS})
+    _PARAM_DATA.update({_k: ("disk_rows",) for _k in _DISK_SMART_KEYS})
+    # v10：每盘读写/活动（disk{N}_rw / disk{N}_util）→ disk_act（perf_stats.disks）
+    _PARAM_DATA.update({_k: ("disk_act",) for _k in _DISK_ACT_KEYS})
     # v3 新增的参数：老设置（float_rows 已保存过）迁移时自动补勾，让用户看得到新指标
     _NEW_V3 = ("gpu_mem_mhz", "gpu_limit", "gpu_enc", "gpu_dec",
                "mem_avail", "commit", "cache", "disk_util", "disk_temp",
@@ -228,12 +246,17 @@ class FloatMonitor(QWidget):
                  "disk_health", "disk_hours", "net_link", "threads") + _CORE_KEYS
     # v9：每块物理磁盘单独一组（磁盘 1 / 磁盘 2 …：温度/寿命/通电/健康）。
     # ⚠️ 同样不自动补勾老设置（只把 float_rows_v 升到 9），需要时在设置页勾选。
-    _ADDED_V9 = _DISK_KEYS
-    _ROWS_V = 9
+    _ADDED_V9 = _DISK_SMART_KEYS
+    # v10：每盘读写/活动拆分（disk{N}_rw / disk{N}_util）+ CPU 每核「仅占用 / 仅频率」
+    # 拆分（cpu_cores_util / cpu_cores_mhz）。同样只入选项、不自动补勾老设置。
+    _ADDED_V10 = _DISK_ACT_KEYS + ("cpu_cores_util", "cpu_cores_mhz")
+    _ROWS_V = 10
     _N_CORES = _N_CORES
     _CORE_KEYS = _CORE_KEYS
     _DISK_GROUPS = _DISK_GROUPS
     _DISK_KEYS = _DISK_KEYS
+    _DISK_SMART_KEYS = _DISK_SMART_KEYS
+    _DISK_ACT_KEYS = _DISK_ACT_KEYS
 
     # ---- 布局框架（AIDA64 OSD 式：组标题 + 每参数一行「标签 | 右对齐数值」）----
     # v = 逐项明细·单列（默认；勾选 > _DETAIL_1COL_MAX 时自动转双列防超高）
@@ -261,7 +284,8 @@ class FloatMonitor(QWidget):
     # 设置页「显示的信息参数」的子分类（组 key → ((子类名, 参数 key 元组), ...)）
     # 把一窝蜂的复选框按含义分行，看的时候能按需勾
     _SUBGROUPS = {
-        "cpu": (("负载", ("cpu", "cpu_kernel", "cpu_user", "cpu_cores")),
+        "cpu": (("负载", ("cpu", "cpu_kernel", "cpu_user", "cpu_cores",
+                         "cpu_cores_util", "cpu_cores_mhz")),
                 ("核心", _CORE_KEYS),
                 ("温度", ("cpu_temp",)),
                 ("频率", ("mhz",)),
@@ -284,7 +308,10 @@ class FloatMonitor(QWidget):
         "sys": (("系统", ("uptime", "diskfree", "battery")),
                 ("进程", ("procs", "threads", "handles", "cpu_queue"))),
     }
-    _SUBGROUPS.update({g[0]: (("健康", tuple(p[0] for p in g[2])),)
+    _SUBGROUPS.update({g[0]: (("健康", tuple(p[0] for p in g[2]
+                                             if not p[0].endswith(("_rw", "_util")))),
+                              ("读写", tuple(p[0] for p in g[2]
+                                             if p[0].endswith(("_rw", "_util")))))
                        for g in _DISK_GROUPS})
 
     @classmethod
@@ -309,6 +336,7 @@ class FloatMonitor(QWidget):
         v7：显存已用占比（gpu_vram_pct，used/total）。
         v8：新增参数只入选项、不自动补勾（只把版本号升到 8）。
         v9：每块物理磁盘一组（温度/寿命/通电/健康），同样只入选项不自动勾。
+        v10：每盘读写/活动 + CPU 每核占用/频率拆分，同样只入选项不自动勾。
         """
         st = st if isinstance(st, dict) else {}
         rows = st.get("float_rows")
@@ -726,6 +754,44 @@ class FloatMonitor(QWidget):
         self._rebuild()
         self.apply_theme()
 
+    @classmethod
+    def physical_core_indices(cls):
+        """物理核心对应的逻辑核序号（0-based，即 cpu_core_N 的 N-1）。
+
+        优先用 cpu_topology()（GetLogicalProcessorInformationEx：每个物理核的
+        逻辑核掩码取第一个）；读不到回退「每对超线程取第一个」（偶数序号）。
+        结果夹在 [0, _N_CORES) 内并去重排序。
+        """
+        n = cls._N_CORES
+        idxs = []
+        try:
+            topo = S.cpu_topology() or {}
+            for c in (topo.get("cores") or []):
+                ls = c.get("logicals") or []
+                if ls:
+                    try:
+                        idxs.append(int(ls[0]))
+                    except (TypeError, ValueError):
+                        pass
+            if idxs:
+                return sorted(i for i in set(idxs) if 0 <= i < n)
+        except Exception:
+            pass
+        return list(range(0, n, 2))
+
+    def set_cores_physical(self):
+        """CPU「核心」组只勾物理核心（超线程机器每对逻辑核取第一个）。"""
+        sel = set("cpu_core_%d" % (i + 1) for i in self.physical_core_indices())
+        self._on = (set(self._on) - set(self._CORE_KEYS)) | sel
+        if not self._on:
+            self._on = {"cpu"}
+        self._on = set(self._on) & set(self._ALL_KEYS)
+        self.win.settings["float_rows"] = [k for k in self._ALL_KEYS if k in self._on]
+        self.win.settings["float_rows_v"] = self._ROWS_V
+        self._save_settings()
+        self._rebuild()
+        self.apply_theme()
+
     def set_opacity(self, v):
         v = max(0.4, min(1.0, float(v)))
         self.setWindowOpacity(v)
@@ -873,6 +939,22 @@ class FloatMonitor(QWidget):
                 continue
         return None
 
+    @staticmethod
+    def _disk_act_row(d, dev):
+        """取某物理磁盘（dev 号）在每盘读写/活动数据里的那一行；没采到 → None。"""
+        rows = d.get("disk_act") if isinstance(d, dict) else None
+        if not isinstance(rows, (list, tuple)):
+            return None
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            try:
+                if int(r.get("dev")) == int(dev):
+                    return r
+            except (TypeError, ValueError):
+                continue
+        return None
+
     def _value_token(self, pk, d):
         """数值语义色（主题调色板 token）："" = 默认正文色。
 
@@ -900,9 +982,11 @@ class FloatMonitor(QWidget):
         if pk.startswith("disk") and pk[4:5].isdigit():
             try:
                 _dn, _fl = pk[4:].split("_", 1)
-                _row = self._disk_row(d, int(_dn) - 1)
             except ValueError:
                 return ""
+            if _fl in ("rw", "util"):
+                return ""
+            _row = self._disk_row(d, int(_dn) - 1)
             if not _row:
                 return ""
             if _fl == "temp":
@@ -1132,7 +1216,7 @@ class FloatMonitor(QWidget):
         def work_slow():
             out = {"cpu_temp": None, "gpu": None, "gpu_temp": None,
                    "disk_r": None, "disk_w": None,
-                   "disk_util": None,
+                   "disk_util": None, "disk_act": None,
                    "vram_used_mb": None, "vram_total_mb": None,
                    "mem_free_mb": None,
                    "power_w": None, "power_limit_w": None,
@@ -1157,6 +1241,20 @@ class FloatMonitor(QWidget):
                 if disks:
                     out["disk_r"] = sum((x.get("read_mbps") or 0.0) for x in disks)
                     out["disk_w"] = sum((x.get("write_mbps") or 0.0) for x in disks)
+                    # 每盘读写/活动：PhysicalDisk 实例名形如 "0 C: D:"，首段数字 =
+                    # 物理磁盘号（同 physical_disks().index / disk_smart().dev），
+                    # 用它对到 disk{N} 组，避免多盘串盘。
+                    _act = []
+                    for x in disks:
+                        try:
+                            _dev = int(str(x.get("name") or "").split(" ", 1)[0])
+                        except (TypeError, ValueError):
+                            _dev = None
+                        _act.append({"dev": _dev,
+                                     "read_mbps": x.get("read_mbps"),
+                                     "write_mbps": x.get("write_mbps"),
+                                     "util": x.get("util")})
+                    out["disk_act"] = _act
             except Exception:
                 pass
             try:
@@ -1326,7 +1424,7 @@ class FloatMonitor(QWidget):
         # 不塞进 work_slow，免得拖慢 GPU/网络/内存等其它慢指标上屏
         if (any(k in self._on for k in ("disk_temp", "disk_wear",
                                         "disk_health", "disk_hours"))
-                or any(k in self._on for k in self._DISK_KEYS)) \
+                or any(k in self._on for k in self._DISK_SMART_KEYS)) \
                 and not getattr(self, "_dt_busy", False) \
                 and time.time() - getattr(self, "_dt_t", 0.0) > 60:
             self._dt_busy = True
@@ -1374,6 +1472,8 @@ class FloatMonitor(QWidget):
                       on_fail=lambda _m: setattr(self, "_dt_busy", False))
         # 每核占用/频率（PDH 首次建连接可能 ~0.5~5s）也独立任务，不拖慢其它指标
         _want_cores = ("cpu_cores" in self._on
+                       or "cpu_cores_util" in self._on
+                       or "cpu_cores_mhz" in self._on
                        or any(k in self._on for k in self._CORE_KEYS))
         if _want_cores and not getattr(self, "_cores_busy", False):
             self._cores_busy = True
@@ -1561,6 +1661,17 @@ class FloatMonitor(QWidget):
                 _di = int(_dn) - 1
             except ValueError:
                 return "—"
+            if _fld in ("rw", "util"):
+                row = self._disk_act_row(d, _di)
+                if row is None:
+                    return "—"
+                if _fld == "rw":
+                    dr, dw = row.get("read_mbps"), row.get("write_mbps")
+                    if dr is None and dw is None:
+                        return "—"
+                    return "读%s 写%s" % (self._rate(dr), self._rate(dw))
+                u = row.get("util")
+                return "—" if u is None else "%.0f%%" % u
             row = self._disk_row(d, _di)
             if row is None:
                 return "—"
@@ -1752,6 +1863,26 @@ class FloatMonitor(QWidget):
             if not isinstance(arr, (list, tuple)) or not arr:
                 return "—"
             return "/".join("%d" % int(x) for x in arr)
+        if key == "cpu_cores_util":
+            arr = g("cpu_core_util")
+            if not isinstance(arr, (list, tuple)) or not arr:
+                return "—"
+            return "/".join(("—" if x is None else "%d%%" % int(round(float(x))))
+                            for x in arr)
+        if key == "cpu_cores_mhz":
+            arr = g("cpu_core_mhz")
+            if not isinstance(arr, (list, tuple)) or not arr:
+                return "—"
+            out = []
+            for x in arr:
+                if not x:
+                    out.append("—")
+                else:
+                    try:
+                        out.append("%.2fGHz" % (float(x) / 1000.0))
+                    except (TypeError, ValueError):
+                        out.append("—")
+            return "/".join(out)
         if key == "gpu_mem_util":
             v = g("mem_util_pct")
             return "—" if v is None else "%.0f%%" % v
@@ -2033,6 +2164,9 @@ class FloatMonitor(QWidget):
                 a_ca.triggered.connect(lambda _c=False: self.set_cores_on(True))
                 a_cn = gm.addAction("核心清空")
                 a_cn.triggered.connect(lambda _c=False: self.set_cores_on(False))
+                a_cp = gm.addAction("物理核心")
+                a_cp.setToolTip("超线程机器每对逻辑核取第一个，只勾物理核")
+                a_cp.triggered.connect(lambda _c=False: self.set_cores_physical())
 
         sub_op = m.addMenu("整体透明度")
         for pct in (100, 90, 80, 70, 55):

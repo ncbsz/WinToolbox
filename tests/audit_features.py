@@ -6060,7 +6060,7 @@ try:
     chk(callable(getattr(S, "gpu_nv_extra", None)),
         "server.gpu_nv_extra 存在（显存/功耗，5s 缓存）")
     for _rk in ('("cpu"', '("cpu_kernel"', '("cpu_user"', '("cpu_temp"', '("mhz"',
-                '("volt"', '("cpu_cores"',
+                '("volt"', '("cpu_cores"', '("cpu_cores_util"', '("cpu_cores_mhz"',
                 '("gpu"', '("gpu_temp"', '("gpu_mhz"', '("gpu_mem_mhz"',
                 '("vram"', '("gpu_vram_free"', '("gpu_vram_pct"', '("power"', '("gpu_limit"', '("fan"', '("gpu_enc"',
                 '("gpu_dec"', '("gpu_mem_util"', '("gpu_pstate"',
@@ -6111,7 +6111,7 @@ try:
         and len(_FW101._PRESETS) == 3,
         "布局 3 模式（逐项单列 / 逐项双列 / 紧凑）+ 字号 5 档 + 预设 3 个")
     chk(len(_FW101._PRESET_BASIC) == 9 and len(_FW101._PRESET_COMMON) == 19
-        and len(_FW101._ALL_KEYS) == 52 + _FW101._N_CORES + len(_FW101._DISK_KEYS)
+        and len(_FW101._ALL_KEYS) == 54 + _FW101._N_CORES + len(_FW101._DISK_KEYS)
         and _FW101._PRESET_BASIC <= _FW101._PRESET_COMMON
         and set(_FW101._PRESET_COMMON) <= set(_FW101._ALL_KEYS),
         "预设：精简 9 ⊂ 常用 19 ⊂ 全部 %d（全是真实参数 key）" % len(_FW101._ALL_KEYS))
@@ -6358,7 +6358,7 @@ try:
     _allsub = [k for gk, _l, _ps in _FM101._GROUPS
                for _n, ks in _FM101._SUBGROUPS[gk] for k in ks]
     chk(len(_allsub) == len(_FM101._ALL_KEYS)
-        == 52 + _FM101._N_CORES + len(_FM101._DISK_KEYS)
+        == 54 + _FM101._N_CORES + len(_FM101._DISK_KEYS)
         and set(_allsub) == set(_FM101._ALL_KEYS),
         "显示项子分类 _SUBGROUPS 覆盖全部 %d 参数且不重不漏" % len(_FM101._ALL_KEYS))
     chk(_FM101._GROUP_COLOR.get("disk") == "ACCENT_DISK",
@@ -7567,6 +7567,7 @@ try:
         def set_gpus(self, sel): self.calls.append(("gpus", tuple(sel)))
         def set_cpus(self, sel): self.calls.append(("cpus", tuple(sel)))
         def set_cores_on(self, on): self.calls.append(("cores", bool(on)))
+        def set_cores_physical(self): self.calls.append(("cores_physical", 1))
 
     class _W102(QWidget):
         dark = False
@@ -7589,8 +7590,9 @@ try:
     chk(all(hasattr(_fp, n) for n in ("cb_on", "cb_top", "sl_op", "sl_bg",
                                       "corner_btns", "row_cbs", "cb_mode",
                                       "cb_fs", "preset_btns",
-                                      "btn_cores_all", "btn_cores_none")),
-        "「桌面悬浮窗」独立页：开关/四角+自由拖动/置顶/透明度/背景/显示项/布局/字号/预设/核心全选清空 都在")
+                                      "btn_cores_all", "btn_cores_none",
+                                      "btn_cores_phys")),
+        "「桌面悬浮窗」独立页：开关/四角+自由拖动/置顶/透明度/背景/显示项/布局/字号/预设/核心全选清空物理核心 都在")
     chk(_fp.cb_mode.count() == 3 and _fp.cb_fs.count() == 5
         and len(_fp.preset_btns) == 3,
         "页面布局下拉 3 档 / 字号下拉 5 档 / 快速选择 3 个预设按钮")
@@ -7620,8 +7622,10 @@ try:
         "「默认」文字颜色 → set_text_color(\"\")（恢复主题/透明自动白字）")
     _fp.btn_cores_all.click()
     _fp.btn_cores_none.click()
-    chk(("cores", True) in _w102._float.calls and ("cores", False) in _w102._float.calls,
-        "页面「核心 全选 / 清空」→ 调 set_cores_on(True/False)")
+    _fp.btn_cores_phys.click()
+    chk(("cores", True) in _w102._float.calls and ("cores", False) in _w102._float.calls
+        and ("cores_physical", 1) in _w102._float.calls,
+        "页面「核心 全选 / 清空 / 物理核心」→ 调 set_cores_on(True/False) / set_cores_physical()")
     _w102._float = None
     _w102.settings = {"float_rows": ["cpu"],
                       "float_rows_v": _FP101.FloatMonitor._ROWS_V}
@@ -7633,6 +7637,12 @@ try:
     chk(_w102.settings["float_rows"] == ["cpu"]
         and not _fp.row_cbs["cpu_core_1"].isChecked(),
         "「核心 清空」写回 settings（只剩占用）并取消勾选")
+    _fp._apply_cores_physical()
+    _phys101 = set("cpu_core_%d" % (i + 1)
+                   for i in _FP101.FloatMonitor.physical_core_indices())
+    chk(set(_w102.settings["float_rows"]) == ({"cpu"} | _phys101)
+        and _fp.row_cbs["cpu_core_1"].isChecked(),
+        "无悬浮窗实例时「物理核心」写入 settings（占用 + 物理核 %d 个）" % len(_phys101))
     _w102._float = _FakeFloat101()
     _w102.settings["float_rows_v"] = _FP101.FloatMonitor._ROWS_V
     _w102.settings["float_rows"] = ["cpu"]
@@ -7789,7 +7799,7 @@ try:
         and "procs" in _g101["sys"],
         "磁盘活动/温度、网络延迟、电池、进程 已加入对应单项")
     chk(len(_FW101.FloatMonitor._ALL_KEYS)
-        == 52 + _FW101.FloatMonitor._N_CORES
+        == 54 + _FW101.FloatMonitor._N_CORES
         + len(_FW101.FloatMonitor._DISK_KEYS)
         and len(_FW101.FloatMonitor._NEW_V3) == 12
         and len(_FW101.FloatMonitor._NEW_V4) == 12
@@ -7799,8 +7809,10 @@ try:
         and len(_FW101.FloatMonitor._ADDED_V8) == 8 + _FW101.FloatMonitor._N_CORES
         and len(_FW101.FloatMonitor._ADDED_V9)
         == 4 * len(_FW101.FloatMonitor._DISK_GROUPS)
-        and _FW101.FloatMonitor._ROWS_V == 9,
-        "共 %d 个参数（v3 12 + v4 12 + v5 2 + v6 1 + v7 1 + v8 8 项 + 每核 %d 项 + 每块磁盘 4 项 × %d）"
+        and len(_FW101.FloatMonitor._ADDED_V10)
+        == 2 * len(_FW101.FloatMonitor._DISK_GROUPS) + 2
+        and _FW101.FloatMonitor._ROWS_V == 10,
+        "共 %d 个参数（v3 12 + v4 12 + v5 2 + v6 1 + v7 1 + v8 8 项 + 每核 %d 项 + 每块磁盘 6 项 × %d）"
         % (len(_FW101.FloatMonitor._ALL_KEYS), _FW101.FloatMonitor._N_CORES,
            len(_FW101.FloatMonitor._DISK_GROUPS)))
     _st101 = {"float_rows": ["cpu", "mem"]}
@@ -7813,16 +7825,19 @@ try:
         and all(k in _on101 for k in _FW101.FloatMonitor._NEW_V7)
         and not any(k in _on101 for k in _FW101.FloatMonitor._ADDED_V8)
         and not any(k in _on101 for k in _FW101.FloatMonitor._ADDED_V9)
-        and _st101.get("float_rows_v") == 9,
-        "旧 float_rows 自动迁移（v1 补温度 + v3~v7 补勾；v8/v9 新选项不强行勾上只升版本号）")
+        and not any(k in _on101 for k in _FW101.FloatMonitor._ADDED_V10)
+        and _st101.get("float_rows_v") == 10,
+        "旧 float_rows 自动迁移（v1 补温度 + v3~v7 补勾；v8/v9/v10 新选项不强行勾上只升版本号）")
     chk("cpu_kernel" in _g101["cpu"] and "cpu_user" in _g101["cpu"]
         and "gpu_vram_free" in _g101["gpu"] and "gpu_vram_pct" in _g101["gpu"],
         "CPU 单项新增：内核 / 用户（PDH % Privileged Time / % User Time）；显卡单项新增：显存空闲 / 显存占比")
     chk("cpu_core_1" in _g101["cpu"]
         and _FW101.FloatMonitor._CORE_KEYS
         == tuple("cpu_core_%d" % (i + 1) for i in range(_FW101.FloatMonitor._N_CORES))
-        and "核心" in [n for n, _ks in _FW101.FloatMonitor._SUBGROUPS["cpu"]],
-        "CPU 按核心读取：每逻辑核独立参数 核心 1…%d（设置页「核心」子类）"
+        and "核心" in [n for n, _ks in _FW101.FloatMonitor._SUBGROUPS["cpu"]]
+        and "cpu_cores_util" in _g101["cpu"]
+        and "cpu_cores_mhz" in _g101["cpu"],
+        "CPU 按核心读取：每逻辑核独立参数 核心 1…%d（设置页「核心」子类）+ 每核占用/频率拆分"
         % _FW101.FloatMonitor._N_CORES)
     chk("gpu_volt" in _g101["gpu"] and "gpu_power_max" in _g101["gpu"]
         and "gpu_energy" in _g101["gpu"] and "mem_total" in _g101["mem"]
@@ -7847,6 +7862,12 @@ try:
         and _core_res101._fmt_param("net_link", {"net_link": 1000}) == "1000Mbps"
         and _core_res101._fmt_param("threads", {"perf": {"threads": 5418}}) == "5418",
         "v8 格式化：核心 N「%GHz」/ 显卡电压·最大功率 / 内存总量 / 磁盘健康·通电 / 链路 / 线程")
+    chk(_core_res101._fmt_param("cpu_cores_util", {"cpu_core_util": [36, 44]}) == "36%/44%"
+        and _core_res101._fmt_param("cpu_cores_util", {"cpu_core_util": [None, 44]}) == "—/44%"
+        and _core_res101._fmt_param("cpu_cores_mhz", {"cpu_core_mhz": [3520, 3900]}) == "3.52GHz/3.90GHz"
+        and _core_res101._fmt_param("cpu_cores_mhz", {"cpu_core_mhz": [0, 3520]}) == "—/3.52GHz"
+        and _core_res101._fmt_param("cpu_cores_util", {}) is None,
+        "v10 每核拆分：cpu_cores_util「仅占用 %」/ cpu_cores_mhz「仅频率 GHz」（None→—）")
     chk("def cpu_socket_stats(" in _sv_src and "cores_mhz" in _sv_src
         and "gpu_volt" in _sv_src and "gpu_energy_j" in _sv_src
         and "_GPU_ENGINE_QUERY_TYPES" in _sv_src
@@ -7900,14 +7921,14 @@ try:
     chk(len(_dg101) == len(S.physical_disks()) >= 1
         and all(g[0] == "disk%d" % (i + 1) for i, g in enumerate(_dg101))
         and all(p[0].startswith(g[0] + "_") for g in _dg101 for p in g[2])
-        and len(_dks101) == 4 * len(_dg101)
+        and len(_dks101) == 6 * len(_dg101)
         and all(_g101.get(g[0]) == [p[0] for p in g[2]] for g in _dg101),
-        "每块物理磁盘独立一组（%s），各 4 项 温度/寿命/通电/健康"
+        "每块物理磁盘独立一组（%s），各 6 项 温度/寿命/通电/健康/读写/活动"
         % "、".join(g[1] for g in _dg101))
     chk(all(_FW101.FloatMonitor._GROUP_COLOR.get(g[0]) == "ACCENT_DISK"
             for g in _dg101)
         and all(g[0] in _FW101.FloatMonitor._SUBGROUPS for g in _dg101),
-        "磁盘子组有标题色（ACCENT_DISK）与设置页子分类（健康 子类）")
+        "磁盘子组有标题色（ACCENT_DISK）与设置页子分类（健康 / 读写 子类）")
     _diskr101 = _FW101.FloatMonitor.__new__(_FW101.FloatMonitor)
     _dd101 = {"disk_rows": [
         {"dev": 0, "temp": 42.9, "wear": 95, "hours": 2098, "health": "良好"},
@@ -7925,11 +7946,24 @@ try:
         and _diskr101._fmt_param("disk1_temp", {"disk_rows": []}) == "—"
         and _diskr101._fmt_param("disk1_temp", {}) is None,
         "磁盘按盘分开显示：盘1 43°/95%/2098时/良好；盘2 45°/92%/4502时/注意（按 dev 号对应不串）")
+    _da101 = {"disk_act": [
+        {"dev": 0, "read_mbps": 123.4, "write_mbps": 45.6, "util": 12.3},
+        {"dev": 1, "read_mbps": 0.0, "write_mbps": 0.0, "util": 0.0}]}
+    chk(_diskr101._fmt_param("disk1_rw", _da101) == "读123.4MB/s 写45.6MB/s"
+        and _diskr101._fmt_param("disk1_util", _da101) == "12%"
+        and _diskr101._fmt_param("disk2_rw", _da101) == "读0.0MB/s 写0.0MB/s"
+        and _diskr101._fmt_param("disk2_util", _da101) == "0%"
+        and _diskr101._fmt_param("disk2_rw", {"disk_act": []}) == "—"
+        and _diskr101._fmt_param("disk1_rw", {}) is None,
+        "磁盘按盘读写/活动：盘1 读123.4MB/s 写45.6MB/s / 12%；盘2 读0.0MB/s 写0.0MB/s / 0%（按 dev 号对应不串）")
     chk('"disk_rows"' in _fw_src101 and "_disk_row(" in _fw_src101
+        and "disk_act" in _fw_src101 and "_disk_act_row(" in _fw_src101
         and "_DISK_GROUPS" in _fw_src101 and "def physical_disks(" in _sv_src
         and "disk\\Enum" in _sv_src and "def set_cores_on(" in _fw_src101
-        and "核心全选" in _fw_src101 and "btn_cores_all" in _fp_src101,
-        "实现：disk_smart rows → disk_rows（每盘）/ server.physical_disks 枚举 / 核心全选·清空（页+右键）")
+        and "def set_cores_physical(" in _fw_src101
+        and "核心全选" in _fw_src101 and "btn_cores_all" in _fp_src101
+        and "btn_cores_phys" in _fp_src101 and "物理核心" in _fw_src101,
+        "实现：disk_smart rows → disk_rows（每盘）/ disk_act 每盘读写活动 / 核心全选·清空·物理核心（页+右键）")
     chk('"float_rows_v"] = 2' not in _fw_src101
         and '"float_rows_v"] = 2' not in _fp_src101
         and "_ROWS_V" in _fw_src101 and "FloatMonitor._ROWS_V" in _fp_src101,

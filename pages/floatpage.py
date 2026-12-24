@@ -321,20 +321,26 @@ class FloatPage(Page):
                     self.row_cbs[pkey] = cb
                 line.addLayout(gg)
                 if tuple(sg_keys) == tuple(FloatMonitor._CORE_KEYS):
-                    # 核心 1…N 一键全选 / 清空（16 个逐格点太累）
+                    # 核心 1…N 一键全选 / 清空 / 物理核心（16 个逐格点太累）
                     self.btn_cores_all = btn(
                         "全选", on_click=lambda *_a: self._apply_cores(True))
                     self.btn_cores_none = btn(
                         "清空", on_click=lambda *_a: self._apply_cores(False))
+                    self.btn_cores_phys = btn(
+                        "物理核心", on_click=lambda *_a: self._apply_cores_physical())
                     self.btn_cores_all.setToolTip(
                         "勾选全部核心 1…%d" % len(FloatMonitor._CORE_KEYS))
                     self.btn_cores_none.setToolTip(
                         "清空全部核心（没有别的显示项时保留「占用」）")
-                    for _b in (self.btn_cores_all, self.btn_cores_none):
+                    self.btn_cores_phys.setToolTip(
+                        "超线程机器每对逻辑核取第一个，只勾物理核")
+                    for _b in (self.btn_cores_all, self.btn_cores_none,
+                               self.btn_cores_phys):
                         _b.setFixedHeight(24)
                     line.addSpacing(4)
                     line.addWidget(self.btn_cores_all)
                     line.addWidget(self.btn_cores_none)
+                    line.addWidget(self.btn_cores_phys)
                 line.addStretch(1)
                 _blk.addLayout(line)
             v2.addLayout(_blk)
@@ -518,6 +524,24 @@ class FloatPage(Page):
                 cur -= cores
                 if not cur:
                     cur = {"cpu"}
+            st["float_rows"] = [k for k in FloatMonitor._ALL_KEYS if k in cur]
+            st["float_rows_v"] = FloatMonitor._ROWS_V
+            self._save()
+        self._sync_ui()
+
+    def _apply_cores_physical(self):
+        """CPU「核心」组只勾物理核心（超线程机器每对逻辑核取第一个）。"""
+        sel = set("cpu_core_%d" % (i + 1)
+                  for i in FloatMonitor.physical_core_indices())
+        f = self._fl()
+        if f is not None:
+            f.set_cores_physical()
+        else:
+            st = self.win.settings
+            cur = set(FloatMonitor.normalize_rows(st))
+            cur = (cur - set(FloatMonitor._CORE_KEYS)) | sel
+            if not cur:
+                cur = {"cpu"}
             st["float_rows"] = [k for k in FloatMonitor._ALL_KEYS if k in cur]
             st["float_rows_v"] = FloatMonitor._ROWS_V
             self._save()
