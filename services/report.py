@@ -11,6 +11,7 @@
 import html
 import re
 import time
+import i18n
 
 # 显存/内存容量的「整 GB」口径（与 services/inspect.py 的 _bytes_gb 同源，
 # 避免报告写 4096 MB、验机页写 4 GB 这种互相打架的显示）。
@@ -188,7 +189,11 @@ def report_html(d=None):
             continue
         parts.append("<h2>%s</h2>%s" % (_e(k), _render(v)))
     parts.append("</div></body></html>")
-    return "".join(parts)
+    out = "".join(parts)
+    if i18n.is_en():
+        out = out.replace('lang="zh-CN"', 'lang="en"')
+        out = i18n.localize_text(out)
+    return out
 
 
 def report_md(d=None):
@@ -239,4 +244,7 @@ def report_md(d=None):
         if k == "生成时间":
             continue
         lines += ["## %s" % k, ""] + md(v) + [""]
-    return "\n".join(lines)
+    out = "\n".join(lines)
+    if i18n.is_en():
+        out = i18n.localize_text(out)
+    return out

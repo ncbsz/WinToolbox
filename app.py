@@ -47,6 +47,7 @@ from PySide6.QtWidgets import (
 SP.mark("qt_imported")          # 埋点：PySide6 全部解析完（本进程最贵的一笔）
 
 import ecoqos
+import i18n
 import server as S
 import theme as T
 from ui_widgets import (NumberTween, BarTween, Sparkline, HueBar, page_active,
@@ -1264,6 +1265,43 @@ class MainWindow(FramelessWindow):
             except Exception:
                 pass
 
+    def retranslate_ui(self):
+        """语言切换后：现有控件已由 i18n 重翻，这里补布局宽度、托盘菜单与悬浮窗。"""
+        for _key, _p in list(getattr(self, "pages", {}).items()):
+            try:
+                fit_labels(_p)
+            except Exception:
+                pass
+        try:
+            self._fit_foot()
+        except Exception:
+            pass
+        try:
+            i18n.refresh_widget(self.btn_theme)
+        except Exception:
+            pass
+        try:
+            self._sync_theme_controls()
+        except Exception:
+            pass
+        try:
+            _tr = getattr(self, "tray", None)
+            if _tr is not None:
+                i18n.refresh_menu(_tr.contextMenu())
+                if hasattr(_tr, "setToolTip"):
+                    _tr.setToolTip("%s v%s" % (APP_NAME, APP_VER))
+        except Exception:
+            pass
+        _fw = getattr(self, "_float", None)
+        if _fw is not None:
+            try:
+                _fw._render(_fw._last)
+            except Exception:
+                try:
+                    _fw._fit_width()
+                except Exception:
+                    pass
+
     def _sync_theme_controls(self):
         """标题栏按钮与设置页下拉同步到当前模式。"""
         bt = getattr(self, "btn_theme", None)
@@ -2374,6 +2412,7 @@ def main():
 
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
+    i18n.install()
     # 字体平滑：高 DPI 下关闭 hinting + 灰度抗锯齿（默认 hinting 会让缩放后的
     # 字形笔画粗细不匀，在 125%/150% 屏上看着像「锯齿」）。
     _app_font = QFont("Segoe UI Variable Text", 9)
@@ -2406,6 +2445,8 @@ def main():
     admin_mode = S.is_admin()
 
     settings = settings_load()
+    # 界面语言（zh / en）：必须在任何窗口/悬浮窗创建前生效
+    i18n.switch_language("en" if str(settings.get("lang", "zh")).lower() == "en" else "zh")
     dark = bool(settings.get("dark", False))
 
     # ---- 阶段1：把旧版散落在程序根目录的数据搬进 WinToolbox_Data ----

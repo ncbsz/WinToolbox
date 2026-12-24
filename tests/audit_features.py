@@ -8029,6 +8029,60 @@ try:
 except Exception as _e:
     chk(False, "101 悬浮窗入口断言异常：%r" % _e)
 
+# ---- 界面语言：简体中文 / English（i18n）：设置页可选、即时翻译、数据文本不被改写 ----
+_i18n_installed_here = False
+try:
+    import i18n as _I18N
+    from PySide6.QtWidgets import QComboBox as _QCB, QTableWidget as _QTW, QTableWidgetItem as _QTWI
+    from PySide6.QtWidgets import QStyleOptionViewItem as _QSOVI
+    _set_src = io.open(os.path.join(_root, "pages", "settings.py"), encoding="utf-8").read()
+    _app_src_i = io.open(os.path.join(_root, "app.py"), encoding="utf-8").read()
+    _spec_src_i = io.open(os.path.join(_root, "portable.spec"), encoding="utf-8").read()
+    chk("combo_lang" in _set_src and "def on_lang(" in _set_src
+        and "界面语言" in _set_src and "i18n.switch_language" in _set_src,
+        "设置页有语言下拉（简体中文 / English）与 on_lang 即时切换")
+    chk("i18n.install()" in _app_src_i and "i18n.switch_language" in _app_src_i
+        and "locale_en.json" in _spec_src_i,
+        "app 启动安装 i18n 钩子并按 settings.lang 还原；portable.spec 打包 locale_en.json")
+    _I18N.install()
+    _i18n_installed_here = True
+    _en_dict = _I18N._EXACT if _I18N._EXACT else {}
+    _I18N.switch_language("en")
+    _en_dict = _I18N._EXACT
+    _lang_han = sum(1 for _v in _en_dict.values() if re.search(r"[\u4e00-\u9fff]", _v))
+    chk(_en_dict.get("设置") == "Settings"
+        and _en_dict.get("桌面悬浮窗") == "Desktop Floating Window"
+        and _en_dict.get("开始扫描") == "Start Scan"
+        and len(_en_dict) > 4000 and _lang_han <= 1,
+        "英文词库就绪：%d 条精确词条 / %d 条模板（未译中文残留 %d 条）"
+        % (len(_en_dict), len(_I18N._TEMPLATES), _lang_han))
+    _lb_i = QLabel("设置")
+    chk(_lb_i.text() == "Settings", "i18n 即时翻译 QLabel（设置→Settings）")
+    _cb_i = _QCB(); _cb_i.addItem("开始扫描", "go")
+    chk(_cb_i.currentText() == "开始扫描"
+        and _I18N._RAW[(_QCB, "itemText")](_cb_i, 0) == "Start Scan"
+        and _cb_i.currentData() == "go",
+        "QComboBox：显示英文、currentText()/itemText() 仍返回中文原值（逻辑不坏）")
+    _tw_i = _QTW(1, 1)
+    _tw_i.setHorizontalHeaderLabels(["设置"])
+    _ti_i = _QTWI("桌面悬浮窗")
+    _tw_i.setItem(0, 0, _ti_i)
+    _opt_i = _QSOVI()
+    _tw_i.itemDelegate().initStyleOption(_opt_i, _tw_i.model().index(0, 0))
+    chk(_ti_i.text() == "桌面悬浮窗" and _opt_i.text == "Desktop Floating Window",
+        "QTableWidget：item.text() 保中文原值（路径/进程名逻辑不受影响），代理绘制英文")
+    _I18N.switch_language("zh")
+    chk(_lb_i.text() == "设置" and _cb_i.currentText() == "开始扫描",
+        "切回中文：控件文案恢复原状（无需重启）")
+except Exception as _e:
+    chk(False, "语言切换（i18n）断言异常：%r" % _e)
+finally:
+    try:
+        if _i18n_installed_here:
+            _I18N.switch_language("zh")
+    except Exception:
+        pass
+
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
     for f in FAIL:

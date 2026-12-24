@@ -35,7 +35,7 @@ FILES = [
     # ---- 1.6 新增（重构拆分出来的模块，缺一个都跑不起来）----
     "ui_base.py", "ui_icons.py", "search.py", "startup_probe.py", "version.py",
     # ---- 1.7 新增 ----
-    "floatwin.py",
+    "floatwin.py", "i18n.py", "locale_en.json",
 ]
 
 # 整目录同步

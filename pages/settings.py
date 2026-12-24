@@ -22,6 +22,7 @@ from ui_base import (DETAIL_ROWS, notice_html, CAT_ICON, CAT_NAME,
                      _profile_reg_count)
 from ui_base import native_file_menu, open_power_control, set_startup, show_file_properties
 import theme as T
+import i18n
 import ui_icons as _UI
 import server as S
 from ui_base import (Page, Tasks, ScanCtl, warn, info, confirm, confirm_ex,
@@ -195,6 +196,23 @@ class SettingsPage(Page):
         trow.addWidget(self.combo_theme)
         trow.addStretch(1)
         av.addLayout(trow)
+
+        # 界面语言：简体中文 / English（切换后立即生效，无需重启）
+        lrow = QHBoxLayout(); lrow.setSpacing(8)
+        lrow.addWidget(QLabel("界面语言："))
+        self.combo_lang = QComboBox()
+        for _lab, _code in (("简体中文", "zh"), ("English", "en")):
+            self.combo_lang.addItem(_lab, _code)
+        self.combo_lang.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        self.combo_lang.setMaximumWidth(160)
+        self.combo_lang.setToolTip("切换界面语言（简体中文 / English）；选择后立即生效，无需重启。")
+        _lix = self.combo_lang.findData("en" if i18n.is_en() else "zh")
+        self.combo_lang.setCurrentIndex(_lix if _lix >= 0 else 0)
+        self.combo_lang.currentIndexChanged.connect(
+            lambda _i: self.on_lang(self.combo_lang.currentData()))
+        lrow.addWidget(self.combo_lang)
+        lrow.addStretch(1)
+        av.addLayout(lrow)
 
         root.addWidget(f_ac)
 
@@ -432,6 +450,14 @@ class SettingsPage(Page):
             self.combo_close.setCurrentIndex(ix)
             self.combo_close.blockSignals(False)
         self.win._sync_theme_controls()               # 主题下拉
+        cl = getattr(self, "combo_lang", None)
+        if cl is not None:
+            _want = "en" if str(st.get("lang", "zh")).lower() == "en" else "zh"
+            _lix = cl.findData(_want)
+            if _lix >= 0 and _lix != cl.currentIndex():
+                cl.blockSignals(True)
+                cl.setCurrentIndex(_lix)
+                cl.blockSignals(False)
         self.refresh()                                # 色块选中态 / 备份列表
         # 其它页里由 settings 驱动的控件：不同步的话，用户导入后切过去还是旧值，
         # 会以为「导入没生效」（那正是本次要修的现象）。
@@ -1059,6 +1085,18 @@ class SettingsPage(Page):
         except AttributeError:
             pass        # 刻意静默：老窗口对象没有该方法时不影响保存设置
         self._paint_perf_hint()
+
+    def on_lang(self, code):
+        """切换界面语言：写 settings 并立即重翻现有界面（无需重启）。"""
+        code = "en" if code == "en" else "zh"
+        self.win.settings["lang"] = code
+        i18n.switch_language(code)
+        try:
+            self.win.retranslate_ui()
+        except Exception:
+            pass
+        settings_save(self.win.settings)
+        self._sync_from_settings()
 
     def _paint_perf_hint(self):
         """一行小字：预热当前状态 + 最近一次启动耗时（没有记录就如实说没有）。"""

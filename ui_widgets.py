@@ -2,6 +2,7 @@
 """从 app.py 拆出的「自绘 UI 小件 + 样式助手」。
 """
 import os
+import i18n
 import theme as T
 from PySide6.QtCore import (QEasingCurve, QObject, QPointF, QPropertyAnimation, QVariantAnimation, Qt, Signal, QSize, Property, QRect, QRectF)
 from PySide6.QtGui import (QBrush, QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF, QRadialGradient, QPixmap, QFont, QIcon, QFontMetrics, QRegion, QTextDocument)
@@ -812,7 +813,7 @@ class RadarChart(QWidget):
         p.setPen(QColor(T.get_color("TEXT3", self._dark)))
         f = QFont(); f.setPointSizeF(8.0); p.setFont(f)
         for i in range(5):
-            label = self._labels[i]
+            label = i18n.translate(self._labels[i], loose=True)
             anchor = pt(i, R * 1.22)
             fm = p.fontMetrics()
             tw = fm.horizontalAdvance(label)
@@ -911,7 +912,7 @@ class TreemapView(QWidget):
         if not self._nodes:
             p.setPen(QColor(T.get_color("TEXT3", self._dark)))
             f = QFont(); f.setPointSizeF(9.5); p.setFont(f)
-            p.drawText(self.rect(), Qt.AlignCenter, "点「扫描」生成空间树图")
+            p.drawText(self.rect(), Qt.AlignCenter, i18n.translate("点「扫描」生成空间树图"))
             return
         key = (w, h, len(self._nodes))
         if self._calc_key != key or not self._rects:
@@ -954,8 +955,9 @@ class TreemapView(QWidget):
             return
         name = node.get("name") or os.path.basename(node.get("path") or "")
         pct = (int(node.get("bytes") or 0) * 100.0 / self._total) if self._total else 0.0
-        tip = "%s\n%s（%.1f%%）· %d 个文件" % (
-            name, _treemap_fmt(node.get("bytes")), pct, int(node.get("files") or 0))
+        tip = i18n.translate("%s\n%s（%.1f%%）· %d 个文件" % (
+            name, _treemap_fmt(node.get("bytes")), pct, int(node.get("files") or 0)),
+            loose=True)
         QToolTip.showText(e.globalPosition().toPoint(), tip, self)
 
     def mousePressEvent(self, e):
@@ -1051,7 +1053,7 @@ class TrendChart(QWidget):
                 p.setPen(QColor(T.get_color("TEXT3", self._dark)))
                 f = QFont(); f.setPointSizeF(8.5); p.setFont(f)
                 p.drawText(area.adjusted(6, 18, -6, -6), Qt.AlignCenter,
-                           "%s\n读不到（系统进程 / 无权限）" % label)
+                           i18n.translate("%s\n读不到（系统进程 / 无权限）" % label, loose=True))
                 continue
             f = QFont(); f.setPointSizeF(8.5); f.setBold(True); p.setFont(f)
             p.setPen(QColor(T.get_color("TEXT3", self._dark)))
@@ -1062,7 +1064,7 @@ class TrendChart(QWidget):
                 title += ("  %s" % _treemap_fmt(vals0[-1])) if key == "mem" \
                     else ("  %d" % vals0[-1])
             elif self._groups:
-                title += "  %d 条" % len([1 for _c, v in lines if v])
+                title += i18n.translate("  %d 条" % len([1 for _c, v in lines if v]), loose=True)
             p.drawText(QRectF(x0 + 6, 4, bw - 12, 16),
                        Qt.AlignLeft | Qt.AlignVCenter, title)
             all_vals = [v for _c, vals in lines for v in vals]

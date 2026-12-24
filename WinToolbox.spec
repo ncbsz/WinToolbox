@@ -5,7 +5,7 @@ a = Analysis(
     ['app.py'],
     pathex=[],
     binaries=[],
-    datas=[('rules.json', '.'), ('tools', 'tools')],
+    datas=[('rules.json', '.'), ('locale_en.json', '.'), ('tools', 'tools')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
