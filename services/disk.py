@@ -1212,6 +1212,8 @@ def dir_size(path, cap=200000, min_age_hours=0):
                 for e in it:
                     if cnt > cap:
                         break
+                    if e.name.startswith(".wtb-trash-"):
+                        continue          # 清理 staging 目录（后台删除中）不计入垃圾体积
                     try:
                         if e.is_dir(follow_symlinks=False):
                             subs.append(e.path)

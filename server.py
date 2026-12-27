@@ -5893,9 +5893,190 @@ def _file_old_enough(path, cutoff):
         return False
 
 
-def _prune_dir(path, cutoff, collect=None):
+_TRASH_PREFIX = ".wtb-trash-"
+_TRASH_Q = []
+_TRASH_ACTIVE = set()
+_TRASH_LOCK = threading.Lock()
+_TRASH_THREAD = None
+
+
+def _trash_worker():
+    """后台删 staging 目录：清理只需 rename 到 staging，真正 unlink 在这里慢慢做。"""
+    global _TRASH_THREAD
+    while True:
+        with _TRASH_LOCK:
+            if not _TRASH_Q:
+                _TRASH_THREAD = None
+                return
+            p = _TRASH_Q.pop(0)
+            _TRASH_ACTIVE.add(p)
+        try:
+            shutil.rmtree(p, ignore_errors=True)
+        except Exception:
+            pass
+        finally:
+            with _TRASH_LOCK:
+                _TRASH_ACTIVE.discard(p)
+
+
+def _schedule_trash_delete(path):
+    """把 staging 目录交给后台删除线程（不阻塞界面）。"""
+    global _TRASH_THREAD
+    if not path:
+        return
+    with _TRASH_LOCK:
+        if path in _TRASH_ACTIVE or path in _TRASH_Q:
+            return
+        _TRASH_Q.append(path)
+        if _TRASH_THREAD is None or not _TRASH_THREAD.is_alive():
+            _TRASH_THREAD = threading.Thread(target=_trash_worker,
+                                             name="wtb-trash-del", daemon=True)
+            _TRASH_THREAD.start()
+
+
+def _make_staging(base):
+    """在 target 根下创建同卷 staging 目录（rename 不跨卷）。"""
+    p = os.path.join(base, "%s%d-%s" % (_TRASH_PREFIX, os.getpid(), uuid.uuid4().hex[:8]))
+    try:
+        os.makedirs(p, exist_ok=False)
+        return p
+    except OSError:
+        return None
+
+
+def _staging_path(staging):
+    return os.path.join(staging, "x" + uuid.uuid4().hex[:12])
+
+
+def _move_to_staging(src, staging):
+    if not staging:
+        return False
+    try:
+        os.rename(src, _staging_path(staging))
+        return True
+    except OSError:
+        return False
+
+
+def _fast_remove_file(fp, staging=None):
+    """旧文件优先 rename 进 staging（后台删），失败再直接 unlink。返回是否成功。"""
+    if staging and _move_to_staging(fp, staging):
+        return True
+    try:
+        os.remove(fp)
+        return True
+    except OSError:
+        return False
+
+
+def _rmtree_count(path):
+    """兜底递归删（rename 失败时）；返回 (释放字节, 错误数)。"""
+    freed = errors = 0
+    try:
+        for dp, _dn, fn in os.walk(path, topdown=False):
+            for f in fn:
+                fp = os.path.join(dp, f)
+                try:
+                    freed += os.path.getsize(fp)
+                except OSError:
+                    pass
+                if not _fast_remove_file(fp):
+                    errors += 1
+            try:
+                os.rmdir(dp)
+            except OSError:
+                pass
+    except OSError:
+        errors += 1
+    return freed, errors
+
+
+def _prune_tree(path, cutoff, staging):
+    """扫描并清理一个目录树；**全是旧文件/空目录时只返回 all_old，不删** 交给上层整目录 rename。
+    返回 (all_old, total_size, freed_if_mixed, errors)。"""
+    try:
+        with os.scandir(path) as it:
+            ents = list(it)
+    except OSError:
+        return False, 0, 0, 1
+    if not ents:
+        return True, 0, 0, 0
+    all_old = True
+    total = freed = errors = 0
+    old_dirs, old_files = [], []
+    for e in ents:
+        try:
+            st = e.stat(follow_symlinks=False)
+        except OSError:
+            all_old = False
+            errors += 1
+            continue
+        # 重解析点（junction / symlink）保守跳过，绝不跨出去删
+        if (getattr(st, "st_file_attributes", 0) or 0) & 0x400:
+            all_old = False
+            continue
+        if e.is_dir(follow_symlinks=False):
+            sub_all, sub_sz, sub_fr, sub_err = _prune_tree(e.path, cutoff, staging)
+            if sub_all:
+                total += sub_sz
+                old_dirs.append((e.path, sub_sz))
+            else:
+                all_old = False
+                freed += sub_fr
+                errors += sub_err
+            continue
+        if cutoff is not None and st.st_mtime > cutoff:
+            all_old = False
+            continue
+        total += st.st_size
+        old_files.append((e.path, st.st_size))
+    if all_old:
+        return True, total, 0, 0
+    for p, sz in old_dirs:
+        if _move_to_staging(p, staging):
+            freed += sz
+        else:
+            f2, e2 = _rmtree_count(p)
+            freed += f2
+            errors += e2
+    for p, sz in old_files:
+        if _fast_remove_file(p, staging):
+            freed += sz
+        else:
+            errors += 1
+    return False, total, freed, errors
+
+
+def _prune_dir(path, cutoff, collect=None, staging=None):
     """递归删掉目录里「够旧」的文件，空目录一并删掉。返回 (释放字节, 错误数)。
+
+    collect 非空：只收集待删文件（回收站模式，文件还没真删）。
+    staging 非空（清理页 fast 路径）：整棵目录都是旧文件时直接 rename 到同卷 staging，
+    单文件/子目录同理；真正 unlink 交给后台线程，避免成千上万次同步删除卡住界面。
     """
+    if collect is not None:
+        freed = errors = 0
+        for dp, _dn, fn in os.walk(path, topdown=False):
+            for f in fn:
+                fp = os.path.join(dp, f)
+                if not _file_old_enough(fp, cutoff):
+                    continue
+                try:
+                    freed += os.path.getsize(fp)
+                except OSError:
+                    pass
+                collect.append(fp)
+        return freed, errors
+
+    if staging is not None and os.path.isdir(path):
+        all_old, size, freed, errors = _prune_tree(path, cutoff, staging)
+        if all_old:
+            if _move_to_staging(path, staging):
+                return size, 0
+            return _rmtree_count(path)
+        return freed, errors
+
+    # 老路径（无 staging：直接同步删；兜底保持行为/测试兼容）
     freed = 0
     errors = 0
     for dp, _dn, fn in os.walk(path, topdown=False):
@@ -5907,15 +6088,10 @@ def _prune_dir(path, cutoff, collect=None):
                 freed += os.path.getsize(fp)
             except OSError:
                 pass
-            if collect is not None:
-                collect.append(fp)
-                continue
             try:
                 os.remove(fp)
             except OSError:
                 errors += 1
-        if collect is not None:
-            continue                       # 收集模式不删目录（文件还没真删）
         try:
             if not os.listdir(dp):
                 os.rmdir(dp)
@@ -5985,12 +6161,15 @@ def _junk_dir_size_cached(tid, path, age):
         top_m = os.stat(path).st_mtime_ns
     except OSError:
         return dir_size(path, min_age_hours=age)
-    key = "%s|%s" % (tid, path)
+    # 年龄过滤也要缓存：24h 档的热门目录（%TEMP% 上万文件）每次扫描都重走一遍太慢；
+    # 时间阈值 3 分钟内几乎不变，TTL 缩短到 180s，顶层 mtime 变了仍立即失效。
+    key = "%s|%s|%s" % (tid, int(age or 0), path)
+    ttl = _JUNK_SIZE_TTL if not age else min(_JUNK_SIZE_TTL, 180.0)
     now = time.time()
     with _JUNK_SIZE_LOCK:
         _junk_cache_load_locked()
         e = _JUNK_SIZE_CACHE.get(key)
-        if e and e[0] == top_m and now - e[1] < _JUNK_SIZE_TTL:
+        if e and e[0] == top_m and now - e[1] < ttl:
             return int(e[2]), int(e[3])
         ev = _JUNK_INFLIGHT.get(key)
         if ev is None:
@@ -6041,14 +6220,11 @@ def junk_item_size(tid, age_scale=1.0):
         if t["kind"] == "glob":
             size, n = 0, 0
             for d in _glob_dirs(t["path"]):
-                s, m = dir_size(d, min_age_hours=age)
+                s, m = _junk_dir_size_cached(tid, d, age)
                 size += s
                 n += m
             return dict(t, size=size, files=n)
-        if age <= 0:
-            size, n = _junk_dir_size_cached(tid, t["path"], age)
-        else:
-            size, n = dir_size(t["path"], min_age_hours=age)
+        size, n = _junk_dir_size_cached(tid, t["path"], age)
         return dict(t, size=size, files=n)
     return None
 

@@ -513,6 +513,9 @@ class CleanupPage(Page):
             if kept:
                 # 如实报出保留数量：这正是"时间阈值"在起作用，别让用户以为漏清了
                 msg += "\n\n另有 %d 个较新的文件按年龄阈值保留了下来。" % kept
+            if any(x.get("deferred") for x in r):
+                msg += ("\n\n大目录/文件已先移出原位置（无需等待逐个删除），"
+                        "剩余空间由后台继续释放。")
             info(self, msg)
         def _on_fail(m):
             wd.stop()

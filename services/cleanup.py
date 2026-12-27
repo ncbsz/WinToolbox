@@ -100,6 +100,7 @@ def clean_junk(ids, age_scale=1.0, recycle=False):
         errors = 0
         skipped = 0          # 因"太新"而跳过的文件数 —— 要如实报给用户
         recycled_n = 0
+        deferred = False     # 是否用了「rename 进 staging + 后台删」快路径
         if t["kind"] == "recycle":
             rc, _ = ps("Clear-RecycleBin -Force -ErrorAction SilentlyContinue")
             results.append({"id": t["id"], "name": t["name"], "freed": 0,
@@ -147,6 +148,8 @@ def clean_junk(ids, age_scale=1.0, recycle=False):
                     errors += 1        # 目录读不了（权限/占用）→ 记错误跳过，不中断整项
                     continue
                 for entry in _entries:
+                    if entry.startswith(_srv()._TRASH_PREFIX):
+                        continue
                     full = os.path.join(base, entry)
                     if t["kind"] == "files" and entry.lower() not in (
                             "thumbcache_256.db", "thumbcache_1024.db",
@@ -168,10 +171,14 @@ def clean_junk(ids, age_scale=1.0, recycle=False):
                 ok_n, bad_n = _srv()._recycle_many(pend)
                 recycled_n = ok_n
                 errors += bad_n
-                # 文件搬走了，回头把空出来的目录删掉
+                # 文件搬走了，回头把空出来的目录删掉（同样走 staging 快路径）
                 for d in pend_dirs:
                     if os.path.isdir(d):
-                        _srv()._prune_dir(d, cutoff)
+                        stg = _srv()._make_staging(os.path.dirname(d))
+                        _srv()._prune_dir(d, cutoff, staging=stg)
+                        if stg:
+                            _srv()._schedule_trash_delete(stg)
+                            deferred = True
         else:
             for base in bases:
                 if not os.path.isdir(base):
@@ -181,7 +188,12 @@ def clean_junk(ids, age_scale=1.0, recycle=False):
                 except OSError:
                     errors += 1        # 目录读不了 → 记错误跳过，不中断整项
                     continue
+                staging = None
                 for entry in _entries:
+                    if entry.startswith(_srv()._TRASH_PREFIX):
+                        # 上次异常退出/仍待删的 staging：重新排队后台删（跳过不计数）
+                        _srv()._schedule_trash_delete(os.path.join(base, entry))
+                        continue
                     full = os.path.join(base, entry)
                     if t["kind"] == "files" and entry.lower() not in (
                             "thumbcache_256.db", "thumbcache_1024.db",
@@ -189,17 +201,30 @@ def clean_junk(ids, age_scale=1.0, recycle=False):
                         continue
                     try:
                         if os.path.isdir(full):
-                            s, err = _srv()._prune_dir(full, cutoff)
+                            if staging is None:
+                                staging = _srv()._make_staging(base)
+                            s, err = _srv()._prune_dir(full, cutoff, staging=staging)
                             freed += s
                             errors += err
                         else:
                             if not _srv()._file_old_enough(full, cutoff):
                                 skipped += 1
                                 continue
-                            freed += os.path.getsize(full)
-                            os.remove(full)
+                            sz = os.path.getsize(full)
+                            if staging is None:
+                                staging = _srv()._make_staging(base)
+                            if _srv()._fast_remove_file(full, staging):
+                                freed += sz
+                                if staging:
+                                    deferred = True
+                            else:
+                                errors += 1
                     except Exception:
                         errors += 1
+                if staging is not None:
+                    # rename 已经完成：staging 留给后台线程慢慢 unlink，界面立刻返回
+                    _srv()._schedule_trash_delete(staging)
+                    deferred = True
         note = "" if bases else "目录不存在"
         _tips = []
         if skipped:
@@ -215,7 +240,7 @@ def clean_junk(ids, age_scale=1.0, recycle=False):
         results.append({"id": t["id"], "name": t["name"], "freed": freed,
                         "ok": errors == 0, "errors": errors,
                         "skipped": skipped, "recycled": recycled_n,
-                        "note": note})
+                        "deferred": deferred, "note": note})
     if "recyclebin" in ids and not any(r["id"] == "recyclebin" for r in results):
         ps("Clear-RecycleBin -Force -ErrorAction SilentlyContinue")
     # 目录内容变了 → 垃圾体积缓存作废（下次扫描重新量）
