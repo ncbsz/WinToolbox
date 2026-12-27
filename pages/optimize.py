@@ -1277,7 +1277,24 @@ class OptimizePage(Page):
         self.win.settings.pop("optimize_sel", None)
 
     # ---------- 大类列表 ----------
+    def _reset_scroll(self):
+        """回到页面/大类视图时把整页滚动条拉回顶部（否则上次停在下面的滚动位置
+        会让「① 按大类挑优化项」整块跑到视口上方，用户看到的只有 ②/③）。"""
+        try:
+            sb = self.page_scroll.verticalScrollBar()
+            sb.setValue(0)
+            self.page_scroll.horizontalScrollBar().setValue(0)
+        except Exception:
+            pass
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self._reset_scroll()
+        QTimer.singleShot(0, self._reset_scroll)
+        QTimer.singleShot(120, self._reset_scroll)
+
     def build_root(self):
+        self._reset_scroll()
         self.current_cat = None
         self.lb_crumb.setText("")
         self.crumb_w.setVisible(False)
@@ -1366,9 +1383,12 @@ class OptimizePage(Page):
         # QSS 改字号后不会刷新字体度量缓存，布局需两轮才稳定 → 双次校正
         QTimer.singleShot(0, lambda: fit_labels(self.cat_holder))
         QTimer.singleShot(120, lambda: fit_labels(self.cat_holder))
+        QTimer.singleShot(0, self._reset_scroll)
+        QTimer.singleShot(150, self._reset_scroll)
 
     def open_category(self, cat):
         self.current_cat = cat
+        self._reset_scroll()
         self.lb_crumb.setText("%s%s  /  %s" % (CAT_ICON.get(cat, ""), CAT_NAME.get(cat, cat),
                                                "具体设置"))
         self.crumb_w.setVisible(True)
