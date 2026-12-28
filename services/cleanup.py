@@ -81,6 +81,62 @@ JUNK_RECYCLE = {
 }
 
 
+# ---- 休眠文件 hiberfil.sys（powercfg /h off|on）--------------------------
+# 它不是普通文件：没有删除权限也删不掉（系统占用），释放空间必须走
+# `powercfg /h off`（系统会关闭休眠并自己删掉 hiberfil.sys）。垃圾清理把它
+# 列成「谨慎项」，勾选清理时执行该命令；之后可用 hiber_set(True) 恢复。
+_HIBER_KEY = r"SYSTEM\CurrentControlSet\Control\Power"
+
+
+def _hiber_path():
+    win = os.environ.get("SystemRoot", r"C:\Windows")
+    return os.path.join(os.path.splitdrive(win)[0] + os.sep, "hiberfil.sys")
+
+
+def hiber_state():
+    """休眠开关 + hiberfil.sys 现状：{enabled, size, path}。只读。"""
+    enabled = None
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _HIBER_KEY) as k:
+            v, _t = winreg.QueryValueEx(k, "HibernateEnabled")
+        enabled = bool(int(v))
+    except Exception:
+        pass                       # 读不到注册表就以「文件是否存在」判断
+    path = _hiber_path()
+    size = 0
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        pass
+    if enabled is None:
+        enabled = size > 0
+    return {"enabled": bool(enabled), "size": int(size), "path": path}
+
+
+def hiber_set(want_on):
+    """开 / 关系统休眠（powercfg /h on|off）。返回 {ok, msg, state}。
+
+    关闭会同时删除 hiberfil.sys（约内存 40% 的空间）并关闭「快速启动」；
+    笔记本会失去休眠（合盖睡眠不受影响）。需要管理员权限；执行后回读确认。
+    """
+    if not is_admin():
+        return {"ok": False, "msg": "需要管理员权限（powercfg /h）", "state": hiber_state()}
+    before = hiber_state()
+    rc, out = run(["powercfg", "/h", "on" if want_on else "off"], timeout=90)
+    st = hiber_state()
+    if rc != 0:
+        return {"ok": False,
+                "msg": (out or "").strip()[:160] or "powercfg 退出码 %d" % rc,
+                "state": st}
+    if bool(st.get("enabled")) != bool(want_on):
+        # 命令返回 0 但状态没变（可能被系统策略 / 厂商设置接管）—— 如实报错，别谎报成功
+        return {"ok": False,
+                "msg": "命令已执行，但休眠状态未改变（可能被系统策略或厂商设置锁定）",
+                "state": st}
+    return {"ok": True, "msg": "", "state": st}
+
+
 def clean_junk(ids, age_scale=1.0, recycle=False):
     """清理选中的项。按 `age_scale` 对应的阈值只删「够旧」的文件。
     ⚠️ 原实现遍历目录下**所有**条目直接删（目录走 shutil.rmtree），完全不看文件
@@ -107,6 +163,25 @@ def clean_junk(ids, age_scale=1.0, recycle=False):
                             "ok": rc == 0, "skipped": 0,
                             "note": "已清空回收站（系统不返回释放量，未计入合计；"
                                     "回收站不支持按时间过滤，会清掉其中全部内容）"})
+            continue
+        # 仅报告项：只统计体积、给说明，不删（回收站/浏览器/休眠之外还有 eSupport、
+        # WPS 云盘、.workbuddy 这类「占地方但不是垃圾」的东西）
+        if t["kind"] == "info":
+            continue
+        # 休眠文件：不是普通文件，走 powercfg /h off（系统关闭休眠并删掉 hiberfil.sys）
+        if t["kind"] == "hiber":
+            _b = hiber_state()
+            _sz0 = int(_b.get("size") or 0)
+            _r = hiber_set(False)
+            _st = _r.get("state") or {}
+            _freed = max(0, _sz0 - int(_st.get("size") or 0)) if _r.get("ok") else 0
+            _note = ("已关闭休眠并删除休眠文件（同时关闭快速启动）；"
+                     "需要恢复可点清理页右上角「恢复休眠」"
+                     if _r.get("ok") else (_r.get("msg") or "关闭休眠失败"))
+            results.append({"id": t["id"], "name": t["name"], "freed": _freed,
+                            "ok": bool(_r.get("ok")),
+                            "errors": 0 if _r.get("ok") else 1,
+                            "skipped": 0, "recycled": 0, "note": _note})
             continue
         cutoff = _age_cutoff(t.get("min_age_hours") or 0)
         # 单文件目标（如 MEMORY.DMP）：按年龄判断后直接删，不走目录遍历

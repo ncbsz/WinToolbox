@@ -2758,7 +2758,9 @@ for _rec in (False, True):
 print()
 print("㉓ 软件内不得引用其它软件（去掉一切来源标签）")
 import re as _re3
-_BADRE = _re3.compile(r"HiBit|Geek|BCUninstaller|PrivateZilla|wpfui|CCleaner"
+# HiBit 加词边界：否则 prohibited / inhibiting 这类普通英文单词里的 "hibit"
+# 也会被当成竞品名（i18n 的英文词库里有 "prohibited" 就被误报）
+_BADRE = _re3.compile(r"HiBit\b|Geek|BCUninstaller|PrivateZilla|wpfui|CCleaner"
                       r"|ZyperWin|Sunlight|360 " + chr(26029) + chr(32593)
                       + "|VirusTotal", _re3.I)
 _EXT = (".py", ".md", ".json", ".bat", ".spec", ".js", ".html", ".css")
@@ -8082,6 +8084,59 @@ finally:
             _I18N.switch_language("zh")
     except Exception:
         pass
+
+# ---- 102 垃圾清理新增项：浏览器代码缓存 / 休眠文件 / 仅报告 ----
+try:
+    _jt102 = {t["id"]: t for t in S.junk_targets(1.0)}
+    chk(all(k in _jt102 for k in ("chrome_code", "edge_code"))
+        and _jt102["chrome_code"].get("kind") == "glob"
+        and _jt102["edge_code"].get("kind") == "glob",
+        "Chrome / Edge 代码缓存 (Code Cache) 纳入清理清单（glob 覆盖各配置文件）")
+    chk(_jt102.get("hiberfil", {}).get("kind") == "hiber"
+        and _jt102["hiberfil"].get("level") == "caution",
+        "休眠文件 hiberfil.sys 为谨慎项（kind=hiber，走 powercfg /h off，默认不勾）")
+    _info102 = [k for k in ("esupport", "wps_cloud", "workbuddy")
+                if _jt102.get(k, {}).get("kind") == "info"
+                and _jt102[k].get("level") == "info"
+                and _jt102[k].get("group") == "仅报告"]
+    chk(len(_info102) == 3,
+        "eSupport / WPS 云盘 / .workbuddy 为「仅报告」项（group=仅报告，只统计不删）")
+    _cc102 = io.open(os.path.join(_root, "services", "cleanup.py"), encoding="utf-8").read()
+    chk("def hiber_state(" in _cc102 and "def hiber_set(" in _cc102
+        and 't["kind"] == "hiber"' in _cc102 and '"powercfg", "/h"' in _cc102
+        and 't["kind"] == "info"' in _cc102,
+        "hiber_state / hiber_set 走 powercfg /h on|off 并回读确认；info 项清理时跳过")
+    _sv102 = io.open(os.path.join(_root, "server.py"), encoding="utf-8").read()
+    chk('if kind == "hiber":' in _sv102 and 'if t["kind"] == "hiber":' in _sv102
+        and 'if t["kind"] == "info":' in _sv102,
+        "server：junk_item_size 支持 hiber/info，apply_op 支持 hiber 算子")
+    _ui102 = io.open(os.path.join(_root, "pages", "cleanup.py"), encoding="utf-8").read()
+    chk("恢复休眠" in _ui102 and "btn_hiber" in _ui102 and '"info": ("仅报告"' in _ui102
+        and 'x.get("level") != "info"' in _ui102,
+        "清理页：仅报告项不可勾选且不计入可清理合计；休眠可「恢复休眠」")
+    _app102 = io.open(os.path.join(_root, "app.py"), encoding="utf-8").read()
+    chk('x.get("level") != "info"' in _app102,
+        "启动后台垃圾统计同样排除仅报告项（角标不把用户文档算成可清理）")
+    _ru102 = json.load(io.open(os.path.join(_root, "rules.json"), encoding="utf-8"))
+    _r102 = next((r for r in _ru102["rules"] if r.get("id") == "perf_hibernate"), {})
+    chk(any(o.get("op") == "hiber" for o in (_r102.get("optimize") or []))
+        and any(o.get("op") == "hiber" for o in (_r102.get("restore") or [])),
+        "系统优化「关闭休眠」规则改用 hiber 算子（真正执行 powercfg /h off，不再只写注册表）")
+    chk(S.clean_junk(["esupport"], 1.0) == [],
+        "仅报告项即使传入 clean_junk 也直接跳过（不会删用户文档/备份）")
+    _hs102 = S.hiber_state()
+    chk(isinstance(_hs102.get("enabled"), bool) and isinstance(_hs102.get("size"), int)
+        and str(_hs102.get("path", "")).lower().endswith("hiberfil.sys"),
+        "hiber_state 返回 {enabled, size, path}（本机 enabled=%s size=%d）"
+        % (_hs102.get("enabled"), _hs102.get("size", 0)))
+    _h102 = S.junk_item_size("hiberfil", 1.0)
+    chk(_h102 and isinstance(_h102.get("enabled"), bool) and "size" in _h102,
+        "junk_item_size(hiberfil) 带休眠开关状态（UI 据此显示恢复休眠）")
+    _cb102 = io.open(os.path.join(_root, "ui_kit.py"), encoding="utf-8").read()
+    chk("只数**可勾选**的行" in _cb102 and "range(table.rowCount())" in _cb102,
+        "全选按钮只统计可勾选行（仅报告行不参与全选/计数）")
+except Exception as _e102:
+    chk(False, "102 垃圾清理新增项断言异常：%r" % _e102)
 
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:

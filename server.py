@@ -646,6 +646,8 @@ from services.uninstall import (
 from services.cleanup import (
     JUNK_RECYCLE,
     clean_junk,
+    hiber_state,
+    hiber_set,
     shred_files,
     delete_paths,
     reg_delete_tree,
@@ -1175,6 +1177,14 @@ def apply_op(op, reverse=False):
             if int(start) == 4 and not reverse:
                 run(["sc", "stop", name], timeout=15)
             return True, ""
+        if kind == "hiber":
+            # 休眠开关必须走 powercfg（直接改注册表不会删 hiberfil.sys，旧规则
+            # 只写 HibernateEnabled=0 却宣称「释放 C 盘 hiberfil.sys」，名不副实）
+            on = bool(op.get("on"))
+            if reverse:
+                on = not on
+            r = hiber_set(on)
+            return bool(r.get("ok")), r.get("msg") or ""
         return False, "unknown op"
     except PermissionError:
         return False, "权限不足（请以管理员身份运行）: %s" % op.get("key", op.get("name", ""))
@@ -4580,11 +4590,23 @@ def junk_targets(age_scale=1.0):
          "kind": "clear", "group": "浏览器缓存", "level": "ok",
          "what": "Chrome 缓存的网页图片/脚本等。清理后网页首次打开会重新下载变慢；"
                  "不含书签、密码、登录状态。"},
+        # Code Cache：Chrome / Edge 的 JS / WASM 编译产物（体积常比 Cache 本身还大）。
+        # 老版本只看 Default\Cache 会显示 0 字节，用户以为「浏览器缓存扫不到」。
+        {"id": "chrome_code", "name": "Chrome 代码缓存 (Code Cache)",
+         "path": os.path.join(lad, "Google", "Chrome", "User Data", "*", "Code Cache"),
+         "kind": "glob", "group": "浏览器缓存", "level": "ok",
+         "what": "Chrome 缓存的 JavaScript / WebAssembly 编译结果（各配置文件）。"
+                 "删除后重开网站会重新编译（首次略慢）；不含书签、密码、登录状态。"},
         {"id": "edge", "name": "Edge 缓存",
          "path": os.path.join(lad, "Microsoft", "Edge", "User Data", "Default", "Cache"),
          "kind": "clear", "group": "浏览器缓存", "level": "ok",
          "what": "Edge 缓存的网页资源。清理后首次打开网页会重新加载；"
                  "不影响收藏夹与登录状态。"},
+        {"id": "edge_code", "name": "Edge 代码缓存 (Code Cache)",
+         "path": os.path.join(lad, "Microsoft", "Edge", "User Data", "*", "Code Cache"),
+         "kind": "glob", "group": "浏览器缓存", "level": "ok",
+         "what": "Edge 缓存的 JavaScript / WebAssembly 编译结果（各配置文件）。"
+                 "删除后重开网站会重新编译（首次略慢）；不影响收藏夹与登录状态。"},
         {"id": "firefox", "name": "Firefox 缓存",
          "path": os.path.join(lad, "Mozilla", "Firefox", "Profiles", "*", "cache2"),
          "kind": "glob", "group": "浏览器缓存", "level": "ok",
@@ -4606,13 +4628,24 @@ def junk_targets(age_scale=1.0):
         {"id": "nv_shader", "name": "NVIDIA 着色器缓存 (DXCache/GLCache)",
          "path": os.path.join(lad, "NVIDIA", "*Cache"),
          "kind": "glob", "group": "系统缓存", "level": "ok",
-         "what": "N 卡驱动为 DirectX/OpenGL 游戏编译的着色器缓存。删除后驱动自动重建，"
-                 "只是游戏首次加载会重新编译着色器（略慢一次）；不影响驱动与游戏本体。"},
+         "what": "N 卡驱动为 DirectX/OpenGL 游戏编译的着色器缓存（DXCache / GLCache）。"
+                 "删除后驱动自动重建，只是游戏首次加载会重新编译（略慢一次）；"
+                 "不影响驱动与游戏本体，也不会动 AppData\\Roaming 下游戏/"
+                 "客户端自己的管线缓存（如 vodka 的 cache）。"},
         {"id": "nv_nvcache", "name": "NVIDIA 驱动缓存 (NV_Cache)",
          "path": os.path.join(pb, "NVIDIA Corporation", "NV_Cache"),
          "kind": "clear", "group": "系统缓存", "level": "ok",
          "what": "NVIDIA 驱动层的着色器/驱动缓存（旧版驱动位置）。删除后自动重建，安全。"},
         # ---- 系统级大块头（空间收益最大的一批）----
+        # 休眠文件：不能直接删（系统占用），清理动作是 powercfg /h off —— 由系统
+        # 关闭休眠并删掉 hiberfil.sys。需要管理员；清理后可用「恢复休眠」还原。
+        {"id": "hiberfil", "name": "休眠文件 (hiberfil.sys)",
+         "path": os.path.join(os.path.splitdrive(win)[0] + os.sep, "hiberfil.sys"),
+         "kind": "hiber", "group": "系统残留", "level": "caution", "age": 0,
+         "what": "系统休眠时用来保存内存内容的文件（大小约内存的 40%）。勾选清理会执行 "
+                 "powercfg /h off：关闭休眠并删除该文件（同时关闭「快速启动」）；"
+                 "笔记本会失去休眠，合盖睡眠不受影响。清理后可点右上角"
+                 "「恢复休眠」重新开启（powercfg /h on）。"},
         {"id": "windows_old", "name": "旧版 Windows 备份 (Windows.old)",
          "path": os.path.join(os.path.splitdrive(win)[0] + os.sep, "Windows.old"),
          "kind": "clear", "group": "系统残留", "level": "caution", "age": 24,
@@ -4715,6 +4748,24 @@ def junk_targets(age_scale=1.0):
          "path": os.path.join(lad, "Netease", "CloudMusic", "Cache"), "kind": "clear",
          "group": "应用缓存", "level": "ok",
          "what": "试听与封面缓存（已下载的歌曲不在这里）。"},
+        # ---- 仅报告：占空间但**不是垃圾**的东西。只统计体积 + 给处理建议，不删除。
+        {"id": "esupport", "name": "华硕出厂备份 (C:\\eSupport)",
+         "path": os.path.join(os.path.splitdrive(win)[0] + os.sep, "eSupport"),
+         "kind": "info", "group": "仅报告", "level": "info",
+         "what": "华硕（ASUS）预装的出厂驱动 / 软件 / 镜像备份，通常几 GB。"
+                 "不是垃圾，删了无法自动还原；确认不再需要后可自行删除或移走，"
+                 "本工具不代删。"},
+        {"id": "wps_cloud", "name": "WPS 云盘同步目录 (WPS Cloud Files)",
+         "path": os.path.join(home, "WPS Cloud Files"),
+         "kind": "info", "group": "仅报告", "level": "info",
+         "what": "WPS 云文档的本地同步文件夹 —— 属于你的文档，不是垃圾。"
+                 "要腾空间请在 WPS 云盘里取消同步 / 清理云端文件，本工具不代删。"},
+        {"id": "workbuddy", "name": "WorkBuddy 本地数据 (.workbuddy)",
+         "path": os.path.join(home, ".workbuddy"),
+         "kind": "info", "group": "仅报告", "level": "info",
+         "what": "WorkBuddy（AI 工作区）的本地数据：运行环境、技能、会话与模型缓存。"
+                 "不是垃圾，删除会丢失配置；如需清理请在 WorkBuddy 内处理，"
+                 "本工具不代删。"},
     ]
     # 按档位缩放每项的基准阈值，下游（扫描 / 清理）统一读 min_age_hours，
     # 保证「预览的体积」与「实际删掉的东西」是同一套判定。
@@ -6217,6 +6268,22 @@ def junk_item_size(tid, age_scale=1.0):
                 return dict(t, size=os.path.getsize(_p), files=1)
             except OSError:
                 return dict(t, size=0, files=0)
+        if t["kind"] == "hiber":
+            # 休眠文件：报 hiberfil.sys 实际体积 + 休眠开关（UI 据此显示「恢复休眠」）
+            _st = hiber_state()
+            _sz = int(_st.get("size") or 0)
+            return dict(t, size=_sz, files=1 if _sz else 0,
+                        enabled=bool(_st.get("enabled")))
+        if t["kind"] == "info":
+            # 仅报告项：只统计体积（不进可清理合计、不可勾选）
+            _p = t["path"]
+            if os.path.isfile(_p):
+                try:
+                    return dict(t, size=os.path.getsize(_p), files=1)
+                except OSError:
+                    return dict(t, size=0, files=0)
+            _s, _n = _junk_dir_size_cached(tid, _p, 0)
+            return dict(t, size=_s, files=_n)
         if t["kind"] == "glob":
             size, n = 0, 0
             for d in _glob_dirs(t["path"]):

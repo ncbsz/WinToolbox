@@ -2142,26 +2142,20 @@
    "category": "performance",
    "risk": "safe",
    "name": "关闭休眠（释放 C 盘 hiberfil.sys）",
-   "desc": "休眠文件通常占用内存大小的 40%，关闭可释放几个 GB",
+   "desc": "休眠文件通常占用内存大小的 40%，关闭可释放几个 GB；同时会关闭快速启动（笔记本合盖睡眠不受影响）",
    "checkKey": "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Power",
    "checkValue": "HibernateEnabled",
    "optimizedValue": 0,
    "optimize": [
     {
-     "op": "reg_set",
-     "key": "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Power",
-     "value": "HibernateEnabled",
-     "type": "REG_DWORD",
-     "data": 0
+     "op": "hiber",
+     "on": false
     }
    ],
    "restore": [
     {
-     "op": "reg_set",
-     "key": "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Power",
-     "value": "HibernateEnabled",
-     "type": "REG_DWORD",
-     "data": 1
+     "op": "hiber",
+     "on": true
     }
    ]
   },

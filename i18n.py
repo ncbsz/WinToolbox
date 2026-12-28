@@ -890,6 +890,10 @@ def refresh_widget_pub(w):
 
 def _refresh_combo_pub(combo):
     try:
+        # ⚠️ 必须函数内导入：QComboBox 只在 install() 的局部作用域里 import 过，
+        # 这里不导入会 NameError → 被外层 except 吞掉 → 切回中文时下拉框文案
+        # 停在英文（显示层没刷新），而控件 text/currentText 映射还正常，很难发现。
+        from PySide6.QtWidgets import QComboBox
         lst = getattr(combo, "_i18n_cb_src", None)
         if lst is None:
             n = combo.count()

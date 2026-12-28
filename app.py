@@ -1176,13 +1176,16 @@ class MainWindow(FramelessWindow):
                 # 角标保持上一次的值（哪怕是空），比清空诚实。
                 return
             self._junk_boot = rows
-            tot = sum(int(x.get("size") or 0) for x in self._junk_boot)
+            # 「仅报告」项（level=info：eSupport / WPS 云盘 / .workbuddy 等）不是垃圾，
+            # 不进可清理合计 —— 否则侧栏角标会把 20 多 GB 用户文档算成「可清理」。
+            _cl = [x for x in self._junk_boot if x.get("level") != "info"]
+            tot = sum(int(x.get("size") or 0) for x in _cl)
             # 本次运行的实时统计（`_junk_live`）。cats 按 group（常规清理 / 浏览器缓存 /
             # 系统缓存）去重，与清理页分列显示的分类是同一口径。
             self._junk_live = {
                 "total": tot,
-                "n": len(self._junk_boot),
-                "cats": len({x.get("group") for x in self._junk_boot
+                "n": len(_cl),
+                "cats": len({x.get("group") for x in _cl
                              if x.get("group")}),
                 "ts": time.strftime("%H:%M"),
             }

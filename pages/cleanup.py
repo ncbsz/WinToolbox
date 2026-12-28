@@ -83,8 +83,8 @@ class CleanupPage(Page):
         bar.addWidget(self.sum)
         root.addLayout(bar)
         root.addWidget(notice(
-            "扫描只统计、不删除；占用的文件会自动跳过。建议（绿）= 无影响，"
-            "可以（蓝）= 会重新生成，谨慎（橙）= 涉及回收站 / 系统缓存，默认不勾。", "info"))
+            "扫描只统计不删除；占用文件自动跳过。建议/可以=可放心清，"
+            "谨慎=回收站/休眠默认不勾；「仅报告」不是垃圾，只展示不删。", "info"))
 
         # 扫描进度（带百分比）：扫描期间不列数据，扫完一次性列出
         self.prog_row = QWidget()
@@ -103,7 +103,7 @@ class CleanupPage(Page):
         self.prog_row.setVisible(False)
         root.addWidget(self.prog_row)
 
-        f, v = card("可清理项目")
+        f, v = card("可清理项目", right=self._hiber_btn())
         # 分类：常规清理 / 浏览器缓存 / 系统缓存
         self.table = make_table(["", "分类", "项目", "建议", "路径", "体积", "文件数", "说明"],
                                 sortable=True)
@@ -318,6 +318,10 @@ class CleanupPage(Page):
         order = [t["id"] for t in S.junk_targets(self._age_scale())] + ["recyclebin"]
         items = [self._res[i] for i in order if i in self._res]
         self.items = items
+        # 休眠已关闭 → 显示「恢复休眠」按钮（休眠开着时不需要）
+        _hib = next((x for x in items if x.get("id") == "hiberfil"), None)
+        if _hib is not None and getattr(self, "btn_hiber", None) is not None:
+            self.btn_hiber.setVisible(_hib.get("enabled") is False)
         # 扫完一次性填表（填表期间关排序，避免行错位）
         self.table.setSortingEnabled(False)
         self.table.setRowCount(0)
@@ -327,31 +331,41 @@ class CleanupPage(Page):
             lv = x.get("level") or "ok"
             grp = x.get("group") or "常规清理"
             cb = QTableWidgetItem()
-            cb.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
-            # 默认只勾「建议清理 / 可以清理」，谨慎项留空由用户自己决定
-            cb.setCheckState(Qt.Unchecked if lv == "caution" else Qt.Checked)
+            if lv == "info":
+                # 仅报告项：不可勾选、不参与清理；只展示体积与说明
+                cb.setFlags(Qt.ItemIsEnabled)
+            else:
+                cb.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
+                # 默认只勾「建议清理 / 可以清理」，谨慎项留空由用户自己决定
+                cb.setCheckState(Qt.Unchecked if lv == "caution" else Qt.Checked)
             cb.setData(Qt.UserRole, x["id"])     # 排序后仍能对上数据
             self.table.setItem(i, 0, cb)
 
             it_grp = SortItem(grp)
             it_grp.setFlags(it_grp.flags() & ~Qt.ItemIsEditable)
             it_grp.setData(Qt.UserRole + 1,
-                           {"常规清理": 0, "浏览器缓存": 1, "系统缓存": 2}.get(grp, 3))
+                           {"常规清理": 0, "浏览器缓存": 1, "系统缓存": 2,
+                            "仅报告": 9}.get(grp, 3))
             self.table.setItem(i, 1, it_grp)
 
             lv_txt, lv_color = {
                 "recommend": ("建议清理", T.get_color("OK", self.win.dark)),
                 "ok": ("可以清理", T.get_color("BLUE", self.win.dark)),
                 "caution": ("谨慎清理", T.get_color("WARN", self.win.dark)),
+                "info": ("仅报告", T.get_color("TEXT3", self.win.dark)),
             }.get(lv, ("可以清理", T.get_color("BLUE", self.win.dark)))
             it_lv = SortItem(lv_txt)
             it_lv.setFlags(it_lv.flags() & ~Qt.ItemIsEditable)
             it_lv.setForeground(QBrush(QColor(lv_color)))
-            it_lv.setData(Qt.UserRole + 1, {"recommend": 0, "ok": 1, "caution": 2}[lv])
+            it_lv.setData(Qt.UserRole + 1,
+                          {"recommend": 0, "ok": 1, "caution": 2, "info": 3}.get(lv, 1))
             it_lv.setToolTip(x.get("what") or "")
             self.table.setItem(i, 3, it_lv)
 
             what = x.get("what") or ""
+            if x.get("id") == "hiberfil" and x.get("enabled") is False:
+                what = ("休眠当前已关闭（hiberfil.sys 已删除）。要恢复请点右上角"
+                        "「恢复休眠」（powercfg /h on）。")
             # 把该项目的实际年龄阈值写进说明列 —— 用户能直接看到"多新的会被保留"
             if x.get("min_age_hours"):
                 what += "（只清理 %g 小时前的文件）" % x["min_age_hours"]
@@ -376,12 +390,14 @@ class CleanupPage(Page):
         self.prog_lb.setText("扫描完成（%d 项）" % len(items))
         # 侧栏角标 + 持久化（效果图的 .cnt）：待清理总量上脸，重启后仍在
         try:
-            _tot = sum(int(x.get("size") or 0) for x in items)
+            # 「仅报告」项（level=info）不是垃圾：不进可清理合计 / 角标 / 概览统计
+            _cleanable = [x for x in items if x.get("level") != "info"]
+            _tot = sum(int(x.get("size") or 0) for x in _cleanable)
             # `cat` 是历史字段：junk_targets() 里根本没有这个键（只有 group），
             # 所以 last_clean["cats"] 恒为 0 —— 已失效，仅作为存档字段保留，
             # 没有任何读取方（概览页读的是 _junk_live 的 group 口径）。
             _cats = len({x.get("cat") for x in items if x.get("cat")})
-            self.win.settings["last_clean"] = {"total": _tot, "n": len(items),
+            self.win.settings["last_clean"] = {"total": _tot, "n": len(_cleanable),
                                                "cats": _cats,
                                                "ts": time.strftime("%m-%d %H:%M")}
             # 同时写「本次运行」的实时统计（`_junk_live`）。两项语义不同、都保留：
@@ -393,8 +409,8 @@ class CleanupPage(Page):
                 self.win._junk_live = {"failed": True, "ts": time.strftime("%H:%M")}
             else:
                 self.win._junk_live = {
-                    "total": _tot, "n": len(items),
-                    "cats": len({x.get("group") for x in items if x.get("group")}),
+                    "total": _tot, "n": len(_cleanable),
+                    "cats": len({x.get("group") for x in _cleanable if x.get("group")}),
                     "ts": time.strftime("%H:%M"),
                 }
             settings_save(self.win.settings)
@@ -426,8 +442,9 @@ class CleanupPage(Page):
         # 扫描透明度：告诉用户本次检查了多少位置、多少个没读到内容
         # （空目录 / 无权限 / 被占用而跳过）—— 否则会觉得「怎么比别的软件扫得少」
         try:
-            _n = len(self.items)
-            _empty = [x for x in self.items if not x.get("size") and not x.get("files")]
+            _cl = [x for x in self.items if x.get("level") != "info"]
+            _n = len(_cl)
+            _empty = [x for x in _cl if not x.get("size") and not x.get("files")]
             if _n:
                 _names = chr(10).join("· " + (x.get("name") or "") for x in _empty[:14])
                 self.sum.setToolTip(
@@ -460,6 +477,10 @@ class CleanupPage(Page):
         if caution:
             tip = ("\n\n⚠️ 其中包含谨慎项：\n  · " + "\n  · ".join(caution) +
                    "\n（回收站清空后不可恢复；Prefetch 删除后短期内程序启动会变慢）")
+            if "hiberfil" in ids:
+                tip += ("\n（休眠文件不是直接删除：会执行 powercfg /h off 关闭休眠——"
+                        "同时关闭快速启动、笔记本失去休眠但合盖睡眠不受影响；"
+                        "清理后可点右上角「恢复休眠」重新开启）")
         # 「是否备份」摆到确认框里让用户当场选 —— 以前是静默决定处置方式，
         # 用户既看不到也选不了。回收站每个文件都要建记录，实测约 45 毫秒/个，
         # 所以把预计耗时也写出来，由用户自己权衡。
@@ -523,6 +544,37 @@ class CleanupPage(Page):
             warn(self, m)
         Tasks.run(self, lambda: S.clean_junk(ids, scale, _bak), _on_cleaned,
                   on_fail=_on_fail)
+
+    # ---------- 休眠文件（hiberfil.sys）恢复 ----------
+    def _hiber_btn(self):
+        """卡片标题右侧的「恢复休眠」：仅当休眠已关闭时显示（powercfg /h on）。"""
+        self.btn_hiber = btn(
+            "恢复休眠", on_click=self._hiber_restore,
+            tip="休眠当前是关闭的；点这里执行 powercfg /h on 重新开启（休眠文件会重建）")
+        self.btn_hiber.setVisible(False)
+        return self.btn_hiber
+
+    def _hiber_restore(self):
+        if not self.win.admin_mode:
+            return self._need_admin()
+        if not confirm(self, "恢复休眠",
+                       "将执行 powercfg /h on 重新开启系统休眠。\n\n"
+                       "系统会按内存大小重新生成休眠文件 hiberfil.sys（通常占几 GB 磁盘空间），"
+                       "并恢复休眠 / 快速启动功能。继续？"):
+            return
+        self.win.busy("正在恢复休眠…")
+
+        def _done(r):
+            self.win.idle()
+            r = r or {}
+            if r.get("ok"):
+                info(self, "已恢复休眠（powercfg /h on）。休眠文件会按内存大小重新生成。")
+            else:
+                warn(self, "恢复休眠失败：%s" % (r.get("msg") or "未知原因"))
+            self.scan()          # 重扫，刷新休眠项体积与「恢复休眠」按钮
+
+        Tasks.run(self, lambda: S.hiber_set(True), _done,
+                  on_fail=lambda m: (self.win.idle(), warn(self, m))[1])
 
     def _shader_scan(self):
         """扫描着色器缓存目录体积（只读，逐目录 + 合计）。"""

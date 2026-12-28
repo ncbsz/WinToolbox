@@ -639,13 +639,15 @@ def select_all_button(table, on_changed=None, text="全选"):
     b = btn(text)
 
     def _scan():
-        n = table.rowCount()
-        k = 0
-        for r in range(n):
+        # 只数**可勾选**的行：仅报告 / 不可选的行不该算进「已选 k / n」，否则
+        # 明明全勾了还一直显示「全选」且永远切不到「全不选」
+        k = n = 0
+        for r in range(table.rowCount()):
             it = table.item(r, 0)
-            if it is not None and (it.flags() & Qt.ItemIsUserCheckable) \
-                    and it.checkState() == Qt.Checked:
-                k += 1
+            if it is not None and (it.flags() & Qt.ItemIsUserCheckable):
+                n += 1
+                if it.checkState() == Qt.Checked:
+                    k += 1
         return k, n
 
     def _refresh():
@@ -658,7 +660,7 @@ def select_all_button(table, on_changed=None, text="全选"):
         k, n = _scan()
         target = Qt.Unchecked if (n and k == n) else Qt.Checked
         was = table.blockSignals(True)
-        for r in range(n):
+        for r in range(table.rowCount()):
             it = table.item(r, 0)
             if it is not None and (it.flags() & Qt.ItemIsUserCheckable):
                 it.setCheckState(target)
