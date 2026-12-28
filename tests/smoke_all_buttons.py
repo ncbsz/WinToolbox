@@ -132,6 +132,8 @@ S = A.S
 STUBS = {
     "trim_process": True, "trim_all": (0, 0),
     "set_service": (True, ""), "set_task": (True, ""),
+    "anticheat_disable": {"ok": True, "msg": "stub"},
+    "anticheat_restore": {"ok": True, "msg": "stub"},
     "reg_delete": (True, ""), "clean_junk": [],
     "residual_clean": {"ok": True, "msg": ["stub"]},
     "policies_fix": {"results": [], "backups": [], "backup_dir": ""},

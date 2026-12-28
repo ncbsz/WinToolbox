@@ -4368,7 +4368,7 @@ chk("def batch_run(" in _app_src,
 _n_pk = _app_src.count("picked_keys(self.t")
 chk(_n_pk == 4, "启动项×2 / 服务 / 任务 共 4 处改成多选（实际 %d）" % _n_pk)
 _n_br = _app_src.count("batch_run(self")
-chk(_n_br == 5, "4 处批量启停 + 预装应用逐个卸载都走 batch_run（实际 %d）" % _n_br)
+chk(_n_br == 7, "批量启停（启动项/服务/任务/反作弊停用+恢复）+ 预装应用逐个卸载都走 batch_run（实际 %d）" % _n_br)
 chk("def running(" in _app_src,
     "有 running()：单任务「已 N 秒」进度（全机残留 / 重复文件查找）")
 chk(_app_src.count("= running(self") >= 3,
@@ -8137,6 +8137,127 @@ try:
         "全选按钮只统计可勾选行（仅报告行不参与全选/计数）")
 except Exception as _e102:
     chk(False, "102 垃圾清理新增项断言异常：%r" % _e102)
+
+# ---- 103 反作弊服务：只读扫描 + 可逆停用 / 恢复（思路参考 anticheat-switchboard） ----
+try:
+    from services import anticheat as _acmod
+    chk(callable(getattr(S, "anticheat_scan", None))
+        and callable(getattr(S, "anticheat_disable", None))
+        and callable(getattr(S, "anticheat_restore", None)),
+        "server 导出 anticheat_scan / anticheat_disable / anticheat_restore")
+    _cat = {c["name"].lower() for c in getattr(S, "ACC_CATALOG", ())}
+    _need = ("easyanticheat", "easyanticheat_eos", "beservice", "bedaisy",
+             "vgc", "vgk", "anticheatexpert service", "ace-base", "ace-game",
+             "ace-boot", "messagetransfer", "mhyprot2", "npggsvc", "xhunter1")
+    chk(all(x in _cat for x in _need) and len(_cat) >= 20,
+        "反作弊名单 %d 项（EAC / BattlEye / Vanguard / ACE / 完美 / mhyprot / GameGuard / XignCode 等）"
+        % len(_cat))
+    chk(_acmod.SNAP_FILE.startswith(_acmod.DATA) and _acmod.SNAP_FILE.endswith(".json"),
+        "原始状态记录落在 WinToolbox_Data 下（anticheat_snapshot.json）")
+    _acsrc = io.open(os.path.join(_root, "services", "anticheat.py"), encoding="utf-8").read()
+    chk('"sc", "config"' in _acsrc and '"sc", "stop"' in _acsrc
+        and "start=" in _acsrc and '4: "disabled"' in _acsrc,
+        "只用 sc config / sc stop 标准 SCM 控制（不删服务、不改驱动文件）")
+    chk("镜像路径已变化" in _acsrc and "不套用旧记录" in _acsrc
+        and "boot and not rec" in _acsrc,
+        "引导/系统启动组件只读；服务镜像路径变化时拒绝套用旧记录")
+    chk("disabled_record_add" in _acsrc and "disabled_record_del" in _acsrc,
+        "停用 / 恢复同步维护通用禁用记录（概览「本工具禁用了什么」可见）")
+    _ac_ui = io.open(os.path.join(_root, "pages", "startup.py"), encoding="utf-8").read()
+    chk("反作弊服务" in _ac_ui and "def paint_ac(" in _ac_ui
+        and "S.anticheat_disable(" in _ac_ui and "S.anticheat_restore(" in _ac_ui
+        and "ac_hint" in _ac_ui,
+        "启动与服务页新增「反作弊服务」页签（扫描 / 停用所选 / 恢复所选）")
+    _ac_search = io.open(os.path.join(_root, "search.py"), encoding="utf-8").read()
+    _ac_pv = io.open(os.path.join(_root, "tools", "make_previews.py"), encoding="utf-8").read()
+    chk("反作弊服务" in _ac_search and "反作弊服务" in _ac_pv,
+        "搜索索引与预览图脚本都收录「反作弊服务」")
+    _rows103 = S.anticheat_scan()
+    chk(isinstance(_rows103, list), "anticheat_scan 返回列表（本机识别 %d 项）" % len(_rows103 or []))
+    if _rows103:
+        _r0 = _rows103[0]
+        chk(all(k in _r0 for k in ("name", "vendor", "kind", "state_text",
+                                   "start_text", "readonly", "can_disable", "can_restore")),
+            "扫描行字段齐全（供界面直接绘制）")
+    # 行为（全 mock，不碰真实服务 / 注册表 / 用户记录）
+    _ac_bak = {k: getattr(_acmod, k) for k in (
+        "SNAP_FILE", "run", "is_admin", "_read_service", "service_state",
+        "disabled_record_add", "disabled_record_del")}
+    _ac_td = tempfile.mkdtemp(prefix="wtb_ac_")
+    try:
+        _acs = {
+            "EasyAntiCheat": {"name": "EasyAntiCheat", "start": 3, "type": 0x10,
+                              "display": "Easy Anti-Cheat", "img": r"C:\x\eac.exe", "delayed": False},
+            "MessageTransfer": {"name": "MessageTransfer", "start": 2, "type": 0x2,
+                                "display": "MessageTransfer", "img": r"C:\x\mt.sys", "delayed": False},
+            "vgk": {"name": "vgk", "start": 0, "type": 0x1, "display": "vgk",
+                    "img": r"\SystemRoot\System32\drivers\vgk.sys", "delayed": False},
+        }
+        _acrun = {"EasyAntiCheat": False, "MessageTransfer": True, "vgk": False}
+
+        def _ac_fake_run(cmd, timeout=25, shell=False):
+            if cmd[:2] == ["sc", "config"]:
+                _nm, _val = cmd[2], cmd[-1]
+                _m = {"boot": 0, "system": 1, "auto": 2, "delayed-auto": 2,
+                      "demand": 3, "disabled": 4}
+                if _nm in _acs and _val in _m:
+                    _acs[_nm]["start"] = _m[_val]
+                    return 0, "SUCCESS"
+                return 5, "error"
+            if cmd[:2] == ["sc", "stop"]:
+                _acrun[cmd[2]] = False
+                return 0, "SUCCESS"
+            if cmd[:2] == ["sc", "start"]:
+                _acrun[cmd[2]] = True
+                return 0, "SUCCESS"
+            return 1, "unexpected"
+
+        _acmod.SNAP_FILE = os.path.join(_ac_td, "ac.json")
+        _acmod.run = _ac_fake_run
+        _acmod.is_admin = lambda: True
+        _acmod._read_service = lambda n: dict(_acs[n]) if n in _acs else None
+        _acmod.service_state = lambda n: 4 if _acrun.get(n) else 1
+        _acmod.disabled_record_add = lambda *a, **k: True
+        _acmod.disabled_record_del = lambda *a, **k: True
+        _r103 = {x["name"]: x for x in _acmod.anticheat_scan()}
+        chk(_r103.get("vgk", {}).get("readonly") is True
+            and _r103["vgk"].get("can_disable") is False
+            and not _acmod.anticheat_disable("vgk")["ok"],
+            "引导启动驱动（vgk）仅查看、拒绝停用")
+        _d1 = _acmod.anticheat_disable("MessageTransfer")
+        chk(_d1.get("ok") and _acs["MessageTransfer"]["start"] == 4
+            and _acrun["MessageTransfer"] is False,
+            "停用：sc config disabled + sc stop 并回读（原 自动→已禁用）")
+        _r103 = {x["name"]: x for x in _acmod.anticheat_scan()}
+        chk(_r103["MessageTransfer"].get("recorded") is True
+            and _r103["MessageTransfer"].get("can_restore") is True,
+            "停用后扫描带「已记录可恢复」标记")
+        _u1 = _acmod.anticheat_restore("MessageTransfer")
+        chk(_u1.get("ok") and _acs["MessageTransfer"]["start"] == 2
+            and _acrun["MessageTransfer"] is True,
+            "恢复：按记录还原为自动并重新启动")
+        _d2 = _acmod.anticheat_disable("EasyAntiCheat")
+        _acs["EasyAntiCheat"]["img"] = r"C:\x\eac_new.exe"
+        _u2 = _acmod.anticheat_restore("EasyAntiCheat")
+        chk(_d2.get("ok") and not _u2.get("ok") and "镜像路径已变化" in _u2.get("msg", ""),
+            "组件被更新（镜像路径变化）→ 拒绝套用旧记录")
+        _acmod.is_admin = lambda: False
+        _u3 = _acmod.anticheat_disable("MessageTransfer")
+        chk(not _u3.get("ok") and "管理员" in _u3.get("msg", ""),
+            "非管理员拒绝操作并如实报原因")
+    finally:
+        for _k, _v in _ac_bak.items():
+            setattr(_acmod, _k, _v)
+        import shutil as _sh103
+        _sh103.rmtree(_ac_td, ignore_errors=True)
+    try:
+        import i18n as _I103
+        chk(_I103._EXACT.get("反作弊服务") == "Anti-cheat Services",
+            "英文词库含反作弊页译文（反作弊服务 → Anti-cheat Services）")
+    except Exception:
+        pass
+except Exception as _e103:
+    chk(False, "103 反作弊服务断言异常：%r" % _e103)
 
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:

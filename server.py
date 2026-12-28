@@ -657,6 +657,14 @@ from services.cleanup import (
     SHADER_CACHE_DIRS,
 )
 
+# 反作弊组件（服务 / 内核驱动）停用与还原（参考 anticheat-switchboard 的保守做法）
+from services.anticheat import (
+    anticheat_scan,
+    anticheat_disable,
+    anticheat_restore,
+    ANTICHEAT_CATALOG as ACC_CATALOG,
+)
+
 
 from services.contextmenu import (
     CM_SCOPES,
