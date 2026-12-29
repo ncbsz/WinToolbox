@@ -1773,11 +1773,11 @@ chk(not hasattr(ct, "gpu_combo") and not hasattr(ct, "gpu_name"),
     "CPU 调试页不再承载显卡控件（已拆为独立大类）")
 _gp = win.pages.get("gpu")
 chk(_gp is not None and _gp.title == "显卡伪装", "存在「显卡伪装」独立大类页面")
-chk(len(win.NAV) == 32 and [k for k, _, _ in win.NAV][4] == "gpu",
-    "NAV 共 32 项（26 + 1.6「撤销中心」「一键验机」+ 1.7「剪贴板历史」「系统快照」「系统修复」「桌面悬浮窗」；"
+chk(len(win.NAV) == 33 and [k for k, _, _ in win.NAV][4] == "gpu",
+    "NAV 共 33 项（26 + 1.6「撤销中心」「一键验机」+ 1.7「剪贴板历史」「系统快照」「系统修复」「病毒排查」「桌面悬浮窗」；"
     "[4] 仍是 gpu —— 新页都插在 oem 与 settings 之间，前面 25 项下标一个没动）")
-chk([k for k, _, _ in win.NAV][24:32] == ["oem", "inspect", "undocenter", "clipboard", "snapshot", "sysrepair", "float", "settings"],
-    "NAV 尾部顺序 oem → inspect → undocenter → clipboard → snapshot → sysrepair → float → settings（下标 24~31）")
+chk([k for k, _, _ in win.NAV][24:33] == ["oem", "inspect", "undocenter", "clipboard", "snapshot", "sysrepair", "virus", "float", "settings"],
+    "NAV 尾部顺序 oem → inspect → undocenter → clipboard → snapshot → sysrepair → virus → float → settings（下标 24~32）")
 # 「清理与诊断」：5 个页收进大类，不再单独占侧栏
 _keys = [k for k, _, _ in win.NAV]
 chk("hub" in _keys, "NAV 里有 hub")
@@ -8258,6 +8258,178 @@ try:
         pass
 except Exception as _e103:
     chk(False, "103 反作弊服务断言异常：%r" % _e103)
+
+# ---- 104 病毒排查：只读取证（持久化点 + 文件取证 + 多指标交叉 + 事件日志） ----
+try:
+    for _fn104 in ("virus_collect", "virus_analyze", "virus_events", "virus_report"):
+        chk(callable(getattr(S, _fn104, None)), "server 导出 %s" % _fn104)
+    _vs_src = io.open(os.path.join(_root, "services", "virusscan.py"),
+                      encoding="utf-8").read()
+    chk("Get-AuthenticodeSignature" in _vs_src and '"scmeventlog"' in _vs_src
+        and "IFEO" in _vs_src and "AppInit_DLLs" in _vs_src
+        and "Winlogon" in _vs_src and "__EventFilter" in _vs_src,
+        "病毒排查覆盖：目录签名验签 / 事件日志 / IFEO / AppInit / Winlogon / WMI 订阅")
+    chk("同哈希多副本" in _vs_src and "同批落盘" in _vs_src
+        and "同一文件被 %d 个持久化入口引用" in _vs_src,
+        "多指标交叉：同哈希多副本 / 同批落盘 / 多渠道自启")
+    chk("7000,7023,7026" in _vs_src and "7045" in _vs_src
+        and "ERROR_GEN_FAILURE" in _vs_src,
+        "事件日志线索：7045 安装 + 7000/7023/7026 启动失败聚合 + 错误码释义（如 31）")
+    # 关键：病毒排查代码里不能有删除/结束进程/改注册表写操作（只读取证）
+    _vs_ast = ast.parse(_vs_src)
+    _vs_calls = []
+    for _n in ast.walk(_vs_ast):
+        if isinstance(_n, ast.Call) and isinstance(_n.func, ast.Attribute):
+            _vs_calls.append(_n.func.attr)
+        if isinstance(_n, ast.Call) and isinstance(_n.func, ast.Name):
+            _vs_calls.append(_n.func.id)
+    chk(not any(x in _vs_calls for x in ("rmtree", "kill",
+                                         "TerminateProcess", "DeleteKey",
+                                         "DeleteValue", "SetValueEx")),
+        "virusscan.py 无删除文件 / 杀进程 / 写注册表调用（只读取证）")
+    _rm104 = [x.strip() for x in _vs_src.splitlines()
+              if ("os.remove(" in x or "os.unlink(" in x or "shutil.rmtree" in x)]
+    chk(all(x == "os.remove(tmp)" for x in _rm104),
+        "只删除自己的临时验签清单（os.remove(tmp)），不删其他文件：%s" % _rm104)
+    _vp_src = io.open(os.path.join(_root, "pages", "virus.py"), encoding="utf-8").read()
+    chk('title = "病毒排查"' in _vp_src and "病毒排查" in _vs_src,
+        "病毒排查页 title=病毒排查")
+    _win_v = win.pages.get("virus") if hasattr(win, "pages") else None
+    if _win_v is None and hasattr(win, "pages"):
+        chk("virus" in [k for k, _, _ in win.NAV],
+            "NAV 含 virus（页面类懒加载，首次进入时构建）")
+    _srch_v = io.open(os.path.join(_root, "search.py"), encoding="utf-8").read()
+    _pv_v = io.open(os.path.join(_root, "tools", "make_previews.py"),
+                    encoding="utf-8").read()
+    _doc_v = io.open(os.path.join(_root, "docs", "功能覆盖清单.md"),
+                     encoding="utf-8").read()
+    chk("病毒排查" in _srch_v and "病毒排查" in _pv_v and "病毒排查" in _doc_v,
+        "搜索索引 / 预览图 / 功能覆盖清单均收录「病毒排查」")
+    _smoke_v = io.open(os.path.join(_root, "tests", "smoke_all_buttons.py"),
+                       encoding="utf-8").read()
+    chk('"virus_collect"' in _smoke_v and '"virus_events"' in _smoke_v,
+        "冒烟脚本为病毒排查只读阶段打桩（不拖慢按钮穷举）")
+    try:
+        import i18n as _I104
+        chk(_I104._EXACT.get("病毒排查") == "Virus Scan",
+            "英文词库含病毒排查页译文")
+    except Exception:
+        pass
+    # 行为：合成 3 个同哈希未签名文件（隐藏） + 多渠道 + WMI 强制项 → 分档正确
+    from services import virusscan as _VS
+    _v_td = tempfile.mkdtemp(prefix="wtb_virus_")
+    _bak_vs = {k: getattr(_VS, k) for k in (
+        "_sig_batch", "_file_meta", "_zone", "_proc_map")}
+    try:
+        _p3 = []
+        for _i in range(3):
+            _d = os.path.join(_v_td, "d%d" % _i)
+            os.makedirs(_d)
+            _fp = os.path.join(_d, "fake%d.exe" % _i)
+            with open(_fp, "wb") as _f:
+                _f.write(b"MZ" + b"V" * 4096)
+            _p3.append(_fp)
+        _hidden_p = os.path.join(_v_td, "hid.exe")
+        with open(_hidden_p, "wb") as _f:
+            _f.write(b"MZ" + b"H" * 1024)
+        try:
+            import ctypes as _ct
+            _ct.windll.kernel32.SetFileAttributesW(_hidden_p, 0x2 | 0x4)
+        except Exception:
+            pass
+        _signed_p = os.path.join(_v_td, "signed.exe")
+        with open(_signed_p, "wb") as _f:
+            _f.write(b"MZ" + b"S" * 1024)
+        _real_zone = _VS._zone
+        _VS._zone = (lambda p: "system" if os.path.normcase(str(p)) ==
+                     os.path.normcase(_signed_p) else "other")
+        _VS._proc_map = lambda: {"fake0.exe": [4321]}
+        _VS._file_meta = lambda p: ({"company": "FakeCorp", "product": "Fake",
+                                     "desc": "Fake Driver", "version": "1.0",
+                                     "original": "", "internal": ""})
+        _VS._sig_batch = lambda paths: {
+            os.path.normcase(p): (("已签名", "Microsoft", True)
+                                  if os.path.normcase(p) == os.path.normcase(_signed_p)
+                                  else ("未签名", "", False))
+            for p in paths if os.path.isfile(p)}
+        _fake_col = {"items": [
+            {"channel": "Run 键（HKCU）", "kind": "run", "name": "FakeA",
+             "label": "FakeA", "detail": "HKCU Run", "cmd": _p3[0],
+             "exe": _p3[0], "loc": "HKCU\\...\\FakeA", "forced": 0,
+             "tier": "persistence"},
+            {"channel": "计划任务", "kind": "task", "name": "FakeTask",
+             "label": "FakeTask", "detail": "计划任务 FakeTask", "cmd": _p3[0],
+             "exe": _p3[0], "loc": "计划任务：\\FakeTask", "forced": 0,
+             "tier": "persistence"},
+            {"channel": "服务", "kind": "service", "name": "FakeSvc",
+             "label": "FakeSvc", "detail": "启动类型：自动", "cmd": _p3[1],
+             "exe": _p3[1], "loc": "服务：FakeSvc", "forced": 0,
+             "tier": "persistence"},
+            {"channel": "启动文件夹", "kind": "startup", "name": "fake2.lnk",
+             "label": "fake2.lnk", "detail": "启动文件夹快捷方式", "cmd": _p3[2],
+             "exe": _p3[2], "loc": "启动文件夹：fake2.lnk", "forced": 0,
+             "tier": "persistence"},
+            {"channel": "Run 键（HKLM）", "kind": "run", "name": "Hid",
+             "label": "Hid", "detail": "HKLM Run", "cmd": _hidden_p,
+             "exe": _hidden_p, "loc": "HKLM\\...\\Hid", "forced": 0,
+             "tier": "persistence"},
+            {"channel": "Run 键（HKLM）", "kind": "run", "name": "SignedApp",
+             "label": "SignedApp", "detail": "HKLM Run", "cmd": _signed_p,
+             "exe": _signed_p, "loc": "HKLM\\...\\SignedApp", "forced": 0,
+             "tier": "persistence"},
+            {"channel": "WMI 订阅", "kind": "wmi", "name": "WMI 消费者：evil",
+             "label": "evil", "detail": "WMI 命令消费者：powershell -enc xxx",
+             "cmd": "powershell -enc xxx", "exe": "", "loc": "root\\subscription",
+             "forced": 4, "tier": "persistence"},
+        ], "counts": {"service": 1, "driver": 0, "task": 1, "run": 4,
+                      "startup": 1, "wmi": 1, "reg": 0}, "errors": [],
+            "ts": "2026-01-01 00:00:00"}
+        _va = _VS.analyze(_fake_col)
+        _names104 = [x["name"] for x in _va["findings"]]
+        _by104 = {x["name"]: x for x in _va["findings"]}
+        chk(len(_va["findings"]) == 5 and "signed.exe" not in _names104,
+            "已签名正常文件不列入可疑项；未签名/隐藏/WMI 项共 5 条（实际 %s）" % _names104)
+        chk(_by104.get("fake0.exe", {}).get("level_key") == "high"
+            and "同哈希多副本" in _by104["fake0.exe"]["evidence_text"]
+            and any("持久化入口引用" in s for s in _by104["fake0.exe"]["evidence"]),
+            "同哈希 3 副本 + 多渠道自启 → 高危（fake0.exe 分数 %s）"
+            % _by104.get("fake0.exe", {}).get("score"))
+        chk(_by104.get("hid.exe", {}).get("level_key") == "high"
+            and any("隐藏" in s for s in _by104["hid.exe"]["evidence"]),
+            "隐藏+系统属性 + 未签名 + 用户可写目录 → 高危")
+        chk(len([x for x in _va["findings"] if x["level_key"] == "high"]) == 5
+            and all(x["score"] >= 4 for x in _va["findings"]
+                    if x["level_key"] == "high"),
+            "分档阈值正确（高危 >=4 分）")
+        _rep104 = _VS.format_report(_fake_col, _va,
+                                    {"installed": [], "failures": [], "error": ""})
+        chk("WinToolbox 病毒排查报告" in _rep104 and "SHA-256" in _rep104
+            and "同哈希多副本" in _rep104 and "处置建议" in _rep104,
+            "报告含可疑项证据 / SHA-256 / 处置建议")
+    finally:
+        for _k, _v in _bak_vs.items():
+            setattr(_VS, _k, _v)
+        try:
+            import ctypes as _ct104
+            if "_hidden_p" in locals():
+                _ct104.windll.kernel32.SetFileAttributesW(_hidden_p, 0x80)
+        except Exception:
+            pass
+        import shutil as _sh104
+        _sh104.rmtree(_v_td, ignore_errors=True)
+    # 真实只读扫描：只收集与交叉（不触发 PowerShell 批量验签的耗时？也顺便测）
+    _vc104 = S.virus_collect()
+    chk(isinstance(_vc104, dict) and isinstance(_vc104.get("items"), list)
+        and all(k in (_vc104.get("counts") or {})
+                for k in ("service", "driver", "task", "run", "startup", "wmi", "reg")),
+        "virus_collect 返回 items + 7 类计数（本机 %d 个自启入口）"
+        % len(_vc104.get("items") or []))
+    _ve104 = S.virus_events()
+    chk(isinstance(_ve104, dict) and "installed" in _ve104 and "failures" in _ve104,
+        "virus_events 返回 installed/failures 两个列表（本机安装 %d / 失败组 %d）"
+        % (len(_ve104.get("installed") or []), len(_ve104.get("failures") or [])))
+except Exception as _e104:
+    chk(False, "104 病毒排查断言异常：%r" % _e104)
 
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:

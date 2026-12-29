@@ -665,6 +665,14 @@ from services.anticheat import (
     ANTICHEAT_CATALOG as ACC_CATALOG,
 )
 
+# Windows 普通病毒排查（只读取证：持久化点 + 文件取证 + 多指标交叉 + 事件日志）
+from services.virusscan import (
+    collect_persistence as virus_collect,
+    analyze as virus_analyze,
+    scan_events as virus_events,
+    format_report as virus_report,
+)
+
 
 from services.contextmenu import (
     CM_SCOPES,
