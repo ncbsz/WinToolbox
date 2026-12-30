@@ -138,13 +138,6 @@ S = A.S
 STUBS = {
     "trim_process": True, "trim_all": (0, 0),
     "set_service": (True, ""), "set_task": (True, ""),
-    "virus_collect": {"items": [], "counts": {"service": 0, "driver": 0, "task": 0, "run": 0, "startup": 0, "wmi": 0, "reg": 0}, "errors": [], "ts": "stub"},
-    "virus_analyze": {"findings": [], "stats": {"items_total": 0, "checked_files": 0, "high": 0, "warn": 0, "info": 0, "findings": 0}, "counts": {}},
-    "virus_events": {"installed": [], "failures": [], "error": ""},
-    "virus_contain_list": {"active": 0, "entries": []},
-    "virus_contain_plan": [],
-    "virus_contain_apply": {"ok": True, "msg": "stub", "results": []},
-    "virus_contain_restore": {"ok": True, "msg": "stub", "results": []},
     "anticheat_disable": {"ok": True, "msg": "stub"},
     "anticheat_restore": {"ok": True, "msg": "stub"},
     "anticheat_uninstall_plan": {"vendors": [], "items": [], "n_service": 0,
@@ -346,7 +339,7 @@ PAGES = ["overview", "optimize", "cputune", "power", "gpu", "software",
          "healthcheck", "contextmenu", "deepclean", "driveruninstall", "oem",
          # 1.6 / R03 + R05：验机 + 撤销中心；1.7 / D4：剪贴板历史；1.7 系统快照。
          # 位置与 NAV 一致（oem 之后、settings 之前）
-         "inspect", "undocenter", "clipboard", "snapshot", "sysrepair", "virus",
+         "inspect", "undocenter", "clipboard", "snapshot", "sysrepair",
          "anticheat", "float", "settings"]
 
 print("=" * 62)

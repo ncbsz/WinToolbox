@@ -16,11 +16,14 @@
 不做：不删服务、不删文件、不改驱动、不注入、不绕过自保护；也不改
 Hyper-V / VBS / 安全启动 / 驱动签名策略。
 """
+import ctypes
+import ctypes.wintypes as wt
 import fnmatch
 import json
 import os
 import re
 import shutil
+import tempfile
 import time
 
 try:
@@ -28,7 +31,7 @@ try:
 except ImportError:
     winreg = None
 
-from services._win import (DATA, _reg_backup, is_admin, reg_delete, run)
+from services._win import (DATA, _reg_backup, is_admin, ps, reg_delete, run)
 from services.software import service_state
 from services.sysctl import disabled_record_add, disabled_record_del
 
@@ -212,6 +215,147 @@ def _snap_clear():
         pass
 
 
+# ---- 身份核验用的批量验签与轻量进程快照（原病毒排查模块移除后内联）----
+
+_SCRIPT_EXT = (".bat", ".cmd", ".vbs", ".vbe", ".js", ".jse", ".ps1", ".hta")
+
+_SIG_STATUS = {
+    "valid": ("已签名", True),
+    "notsigned": ("未签名", False),
+    "hashmismatch": ("签名无效（内容被改动）", False),
+    "nottrusted": ("不受信任", False),
+    "unknownerror": ("校验失败", False),
+    "notsupportedfileformat": ("无法校验", False),
+    "error": ("校验失败", False),
+}
+
+
+def _signer_cn(subject):
+    sx = str(subject or "").strip()
+    m = re.search(r"(?:^|,\s*)CN=([^,]+)", sx)
+    return (m.group(1).strip() if m else sx)[:80]
+
+
+def _sig_batch(paths):
+    """批量 Authenticode 校验（PowerShell Get-AuthenticodeSignature，支持目录签名）。
+
+    返回 {normcase(path): (状态文字, 签名者, 有效)}。
+    """
+    out = {}
+    todo = []
+    for p in paths:
+        p = str(p or "")
+        if not p or not os.path.isfile(p):
+            continue
+        ext = os.path.splitext(p)[1].lower()
+        if ext in _SCRIPT_EXT:
+            out[os.path.normcase(p)] = ("脚本（无签名）", "", False)
+            continue
+        k = os.path.normcase(p)
+        if k not in out:
+            out[k] = None
+            todo.append(p)
+    if not todo:
+        return out
+
+    def _one_chunk(chunk):
+        tmp = None
+        res = {}
+        try:
+            os.makedirs(DATA, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(prefix="ac_sig_", suffix=".txt", dir=DATA)
+            with os.fdopen(fd, "w", encoding="utf-8-sig", newline="\n") as f:
+                f.write("\n".join(chunk))
+            script = (
+                "$ErrorActionPreference='SilentlyContinue';"
+                "Get-Content -LiteralPath '%s' -Encoding UTF8 | ForEach-Object {"
+                " $p=$_;"
+                " if($p -and (Test-Path -LiteralPath $p -PathType Leaf)){"
+                "  try { $s=Get-AuthenticodeSignature -LiteralPath $p;"
+                "   $sub=if($s.SignerCertificate){[string]$s.SignerCertificate.Subject}else{''};"
+                "   '{0}|||{1}|||{2}' -f [string]$s.Status,$sub,$p"
+                "  } catch { '{0}|||{1}|||{2}' -f 'Error','',$p } } }"
+                % str(tmp).replace("'", "''"))
+            _rc, txt = ps(script, timeout=120)
+            for raw in (txt or "").splitlines():
+                parts = raw.rstrip("\r").split("|||")
+                if len(parts) < 3:
+                    continue
+                st_raw = parts[0].strip()
+                sub = "|||".join(parts[1:-1]) if len(parts) > 3 else parts[1]
+                pp = parts[-1].strip()
+                k = os.path.normcase(pp)
+                label, ok = _SIG_STATUS.get(st_raw.lower(),
+                                            (st_raw or "校验失败", False))
+                res[k] = (label, _signer_cn(sub) if ok else "", ok)
+        except Exception:
+            pass
+        finally:
+            try:
+                if tmp and os.path.exists(tmp):
+                    os.remove(tmp)
+            except OSError:
+                pass
+        return res
+
+    nchunk = 3 if len(todo) > 60 else 1
+    try:
+        if nchunk == 1:
+            out.update(_one_chunk(todo))
+        else:
+            from concurrent.futures import ThreadPoolExecutor
+            chunks = [todo[i::nchunk] for i in range(nchunk)]
+            with ThreadPoolExecutor(max_workers=nchunk) as ex:
+                for res in ex.map(_one_chunk, chunks):
+                    out.update(res)
+    except Exception:
+        pass
+    for k, v in list(out.items()):
+        if v is None:
+            out[k] = ("校验失败", "", False)
+    return out
+
+
+class _PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [("dwSize", wt.DWORD), ("cntUsage", wt.DWORD),
+                ("th32ProcessID", wt.DWORD), ("th32DefaultHeapID", ctypes.c_void_p),
+                ("th32ModuleID", wt.DWORD), ("cntThreads", wt.DWORD),
+                ("th32ParentProcessID", wt.DWORD), ("pcPriClassBase", ctypes.c_long),
+                ("dwFlags", wt.DWORD), ("szExeFile", ctypes.c_wchar * 260)]
+
+
+def _proc_map():
+    """运行中的进程：小写 exe 名 → [PID, ...]（Toolhelp32）。"""
+    out = {}
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateToolhelp32Snapshot.argtypes = [wt.DWORD, wt.DWORD]
+        k32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+        k32.Process32FirstW.argtypes = [ctypes.c_void_p, ctypes.POINTER(_PROCESSENTRY32W)]
+        k32.Process32FirstW.restype = wt.BOOL
+        k32.Process32NextW.argtypes = [ctypes.c_void_p, ctypes.POINTER(_PROCESSENTRY32W)]
+        k32.Process32NextW.restype = wt.BOOL
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        k32.CloseHandle.restype = wt.BOOL
+        snap = k32.CreateToolhelp32Snapshot(0x2, 0)
+        if not snap or snap == ctypes.c_void_p(-1).value:
+            return out
+        try:
+            e = _PROCESSENTRY32W()
+            e.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
+            ok = k32.Process32FirstW(snap, ctypes.byref(e))
+            while ok:
+                nm = (e.szExeFile or "").lower()
+                if nm:
+                    out.setdefault(nm, []).append(int(e.th32ProcessID))
+                ok = k32.Process32NextW(snap, ctypes.byref(e))
+        finally:
+            k32.CloseHandle(snap)
+    except Exception:
+        return {}
+    return out
+
+
 def _resolve_image(img):
     """把服务 ImagePath 解析成可校验的磁盘路径。
 
@@ -268,10 +412,9 @@ def _file_identity(cat, img, sigmap=None):
         if v is not None:
             label, signer, ok = v
     if not label:
-        # 单文件兜底：复用病毒排查的批量验签口径（Get-AuthenticodeSignature）
+        # 单文件兜底：Get-AuthenticodeSignature 批量验签口径
         try:
-            from services.virusscan import _sig_batch as _vb
-            _m = _vb([path]) or {}
+            _m = _sig_batch([path]) or {}
             v = _m.get(os.path.normcase(path))
             if v:
                 label, signer, ok = v
@@ -337,7 +480,6 @@ def _procs_for(cat, img):
 def _proc_pids_for(names):
     """按 exe 名查当前运行的 PID（排除本进程）。"""
     try:
-        from services.virusscan import _proc_map
         m = _proc_map() or {}
     except Exception:
         return []
@@ -386,8 +528,7 @@ def anticheat_scan():
     sigmap = {}
     if paths:
         try:
-            from services.virusscan import _sig_batch as _vb
-            sigmap = _vb(paths) or {}
+            sigmap = _sig_batch(paths) or {}
         except Exception:
             sigmap = {}
     out = []

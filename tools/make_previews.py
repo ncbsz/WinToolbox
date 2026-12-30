@@ -63,7 +63,6 @@ PAGES = (("overview", "概览", 0),
          ("snapshot", "系统快照", 0),
          ("sysrepair", "系统修复", 0),
          ("sysrepair", "运行环境检测", 6),
-         ("virus", "病毒排查", 0),
          ("float", "桌面悬浮窗", 0),
          ("driveruninstall", "驱动卸载", 0),
          ("probe", "功能自检", 0),
@@ -91,8 +90,7 @@ WAIT = {"网络信息": 1.5, "概览": 7.0, "系统优化": 6.0, "CPU调试": 6.
         "一键验机": 1.0,
         # 运行环境检测：切到页签 7 会自动跑一次（注册表+文件，约 0.1s）
         "运行环境检测": 1.0,
-        "反作弊": 1.5,
-        "病毒排查": 2.0}
+        "反作弊": 1.5}
 
 # 截图前的「就绪等待」：**只等，绝不代点任何按钮** —— 预览图拍的就是界面本来的
 # 样子（未诊断 / 未 Ping / 未扫描的初始状态），点了按钮反而是"另一个界面"。
@@ -117,7 +115,6 @@ READY_WAITS = {
     "运行环境检测": (lambda page: getattr(page, "_env_done", False), 20.0),
     # 反作弊：独立页面，进页面 refresh 读 anticheat_scan，等加载标志
     "反作弊": (lambda page: getattr(page, "_ac_loaded", False), 20.0),
-    "病毒排查": (lambda page: getattr(page, "_res", None) is not None, 40.0),
 }
 
 
