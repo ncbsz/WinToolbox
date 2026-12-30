@@ -1773,11 +1773,11 @@ chk(not hasattr(ct, "gpu_combo") and not hasattr(ct, "gpu_name"),
     "CPU 调试页不再承载显卡控件（已拆为独立大类）")
 _gp = win.pages.get("gpu")
 chk(_gp is not None and _gp.title == "显卡伪装", "存在「显卡伪装」独立大类页面")
-chk(len(win.NAV) == 33 and [k for k, _, _ in win.NAV][4] == "gpu",
-    "NAV 共 33 项（26 + 1.6「撤销中心」「一键验机」+ 1.7「剪贴板历史」「系统快照」「系统修复」「病毒排查」「桌面悬浮窗」；"
+chk(len(win.NAV) == 34 and [k for k, _, _ in win.NAV][4] == "gpu",
+    "NAV 共 34 项（26 + 1.6「撤销中心」「一键验机」+ 1.7「剪贴板历史」「系统快照」「系统修复」「病毒排查」「反作弊」「桌面悬浮窗」；"
     "[4] 仍是 gpu —— 新页都插在 oem 与 settings 之间，前面 25 项下标一个没动）")
-chk([k for k, _, _ in win.NAV][24:33] == ["oem", "inspect", "undocenter", "clipboard", "snapshot", "sysrepair", "virus", "float", "settings"],
-    "NAV 尾部顺序 oem → inspect → undocenter → clipboard → snapshot → sysrepair → virus → float → settings（下标 24~32）")
+chk([k for k, _, _ in win.NAV][24:34] == ["oem", "inspect", "undocenter", "clipboard", "snapshot", "sysrepair", "virus", "anticheat", "float", "settings"],
+    "NAV 尾部顺序 oem → inspect → undocenter → clipboard → snapshot → sysrepair → virus → anticheat → float → settings（下标 24~33）")
 # 「清理与诊断」：5 个页收进大类，不再单独占侧栏
 _keys = [k for k, _, _ in win.NAV]
 chk("hub" in _keys, "NAV 里有 hub")
@@ -8163,15 +8163,25 @@ try:
         "引导/系统启动组件只读；服务镜像路径变化时拒绝套用旧记录")
     chk("disabled_record_add" in _acsrc and "disabled_record_del" in _acsrc,
         "停用 / 恢复同步维护通用禁用记录（概览「本工具禁用了什么」可见）")
-    _ac_ui = io.open(os.path.join(_root, "pages", "startup.py"), encoding="utf-8").read()
-    chk("反作弊服务" in _ac_ui and "def paint_ac(" in _ac_ui
+    _ac_ui = io.open(os.path.join(_root, "pages", "anticheat.py"), encoding="utf-8").read()
+    _ac_su = io.open(os.path.join(_root, "pages", "startup.py"), encoding="utf-8").read()
+    chk('title = "反作弊"' in _ac_ui and "class AntiCheatPage(Page)" in _ac_ui
+        and "def paint_ac(" in _ac_ui
         and "S.anticheat_disable(" in _ac_ui and "S.anticheat_restore(" in _ac_ui
         and "ac_hint" in _ac_ui,
-        "启动与服务页新增「反作弊服务」页签（扫描 / 停用所选 / 恢复所选）")
+        "反作弊为独立大页面 AntiCheatPage（扫描 / 停用所选 / 恢复所选）")
+    chk("反作弊" not in _ac_su and "anticheat" not in _ac_su,
+        "启动与服务页已移除「反作弊服务」页签（已拆为独立页面）")
+    chk("anticheat" in [k for k, _, _ in win.NAV],
+        "NAV 收录 anticheat（侧栏独立入口）")
+    _app_ac = io.open(os.path.join(_root, "app.py"), encoding="utf-8").read()
+    chk("import pages.anticheat" in _app_ac,
+        "打包版静态导入线索包含 pages.anticheat（缺了会空白页）")
     _ac_search = io.open(os.path.join(_root, "search.py"), encoding="utf-8").read()
     _ac_pv = io.open(os.path.join(_root, "tools", "make_previews.py"), encoding="utf-8").read()
-    chk("反作弊服务" in _ac_search and "反作弊服务" in _ac_pv,
-        "搜索索引与预览图脚本都收录「反作弊服务」")
+    chk("反作弊" in _ac_search and '"anticheat"' in _ac_search
+        and "anticheat" in _ac_pv and "反作弊" in _ac_pv,
+        "搜索索引与预览图脚本都收录独立「反作弊」页面")
     _rows103 = S.anticheat_scan()
     chk(isinstance(_rows103, list), "anticheat_scan 返回列表（本机识别 %d 项）" % len(_rows103 or []))
     if _rows103:
@@ -8252,8 +8262,9 @@ try:
         _sh103.rmtree(_ac_td, ignore_errors=True)
     try:
         import i18n as _I103
-        chk(_I103._EXACT.get("反作弊服务") == "Anti-cheat Services",
-            "英文词库含反作弊页译文（反作弊服务 → Anti-cheat Services）")
+        chk(_I103._EXACT.get("反作弊服务") == "Anti-cheat Services"
+            and _I103._EXACT.get("反作弊") == "Anti-cheat",
+            "英文词库含反作弊页译文（反作弊 → Anti-cheat / 反作弊服务 → Anti-cheat Services）")
     except Exception:
         pass
 except Exception as _e103:

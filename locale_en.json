@@ -1505,7 +1505,7 @@
 "双击打不开/打开方式错乱：修 .exe/.lnk 默认关联与失效 UserChoice": "Unable to open/ unopen double-click: fix.exe/.lnk default association and failure",
 "双击打开主界面 · Ctrl+滚轮调透明度 · 右键更多": "Double-click to open the main interface Ctrl+roll rotation transparency. More right buttons",
 "双显卡机型让程序优先使用独显（等价于 设置 > 显示 > 图形 里的“高性能”）": "A dual GPU type gives preference to dGPU (Advanced Performance for > Display > Graphics)",
-"反作弊": "Counter-deception.",
+"反作弊": "Anti-cheat",
 "反病毒主服务（PPL 保护，运行中停不了）": "Anti-virus master Services (PPL protection, running unstoppable)",
 "反选": "Inverse",
 "发布名称": "Publish Name",
@@ -5188,7 +5188,7 @@
 "重新分配事件": "Redistribution events",
 "重新启动": "Restart",
 "重新安装已注册的应用：对所有商店/UWP 应用重新注册（不重新下载）。用于修复应用打不开、\n开始菜单点不动、图标全丢这类损坏。需要几分钟。": "Re-installation of registered applications: Re-registration of all store/UWP applications (no re-downloading).\nStarts with the menu points that are not moving, and the icons drop all this damage. It takes a few minutes.",
-"重新扫描": "Restart Scan.",
+"重新扫描": "Rescan",
 "重新枚举已连接的物理网卡": "Re-enumerate connected physicsNetwork Adapter",
 "重新检测": "Recheck",
 "重新注册 DNS": "Re-registration DNS",
@@ -7071,6 +7071,8 @@
 "已恢复止血": "Containment restored",
 "恢复止血未全部成功": "Containment restore partially failed",
 "恢复止血失败": "Containment restore failed",
-"%s失败": "%s failed"
+"%s失败": "%s failed",
+"反作弊组件（本机已安装）": "Anti-cheat components (installed on this PC)",
+"每次停用前都会把原始启动类型、延迟自启与运行状态写入记录（WinToolbox_Data\\state\\anticheat_snapshot.json），随时可点「恢复所选」还原；停用记录也会出现在撤销中心。本页不删服务、不删文件、不改驱动文件，也不对反作弊做限速 / 注入等操作（那会被部分反作弊判定为修改客户端）。": "Before disabling, the original start type, delayed auto-start and running state are saved to a record (WinToolbox_Data\\state\\anticheat_snapshot.json) so you can always restore it with \"Restore Selected\". Disable actions also appear in the Undo Center. This page never deletes services, files or driver files, and does not throttle or inject into anti-cheat (some anti-cheat systems treat that as client tampering)."
 }
 }

@@ -148,6 +148,7 @@ def _pi_static_imports():
     import pages.snapshot          # noqa: F401  1.7 系统快照
     import pages.sysrepair         # noqa: F401  1.7 系统修复
     import pages.virus             # noqa: F401  1.7 病毒排查
+    import pages.anticheat         # noqa: F401  1.7 反作弊
     import pages.floatpage         # noqa: F401  1.7 桌面悬浮窗设置页
     import pages.settings          # noqa: F401
     import floatwin                # noqa: F401  1.7 悬浮窗（app 里是函数内 import）
@@ -279,6 +280,8 @@ class MainWindow(FramelessWindow):
            ("sysrepair", "系统修复", "pages.sysrepair:SysRepairPage"),
            # 1.7 / 病毒排查（只读取证：持久化点 + 文件取证 + 多指标交叉 + 事件日志）。
            ("virus", "病毒排查", "pages.virus:VirusPage"),
+           # 1.7 / 反作弊：独立大页面（从「启动与服务」页签抽出来）。
+           ("anticheat", "反作弊", "pages.anticheat:AntiCheatPage"),
            # 1.7 / 桌面悬浮窗设置页：四角/自由拖动、置顶、透明度、显示项。
            # 同样追加在 settings 之前，前面各项下标不动。
            ("float", "桌面悬浮窗", "pages.floatpage:FloatPage"),
@@ -306,6 +309,7 @@ class MainWindow(FramelessWindow):
         "snapshot": "系统",
         "sysrepair": "系统",
         "virus": "系统",
+        "anticheat": "系统",
         "float": "系统",
         "tools": "工具", "hub": "工具", "probe": "工具",
         "settings": "",            # 设置单独置底
@@ -331,6 +335,7 @@ class MainWindow(FramelessWindow):
         "snapshot": "快照",
         "sysrepair": "修复",
         "virus": "病毒",
+        "anticheat": "AC",
         "float": "悬浮",
     }
 
@@ -351,6 +356,7 @@ class MainWindow(FramelessWindow):
         "snapshot": "OK",
         "sysrepair": "OK",
         "virus": "ERR",
+        "anticheat": "ERR",
         "float": "OK",
         "tools": "ACCENT_DISK", "hub": "OK", "probe": "OK",
         "settings": "",
@@ -375,6 +381,7 @@ class MainWindow(FramelessWindow):
         "snapshot": "goal",         # 目标/存档语义
         "sysrepair": "update",      # 环形箭头：修复/更新语义
         "virus": "policies",        # 盾牌：安全/病毒排查
+        "anticheat": "policies",    # 盾牌：反作弊服务
         "float": "performance",     # 悬浮窗 = 实时性能监测
     }
 
@@ -1813,6 +1820,7 @@ class MainWindow(FramelessWindow):
         "netinfo": "系统网络表",
         "dns": "DoH 探测",
         "startup": "注册表 / 系统服务",
+        "anticheat": "系统服务 / 注册表",
         "float": "本机实时采样",
     }
 
