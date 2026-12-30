@@ -8169,8 +8169,10 @@ try:
         and "def paint_ac(" in _ac_ui
         and "S.anticheat_disable(" in _ac_ui and "S.anticheat_restore(" in _ac_ui
         and "ac_hint" in _ac_ui and "chk_kill" in _ac_ui
-        and "kill_procs=" in _ac_ui,
-        "反作弊为独立大页面 AntiCheatPage（扫描 / 停用所选 / 恢复所选 / 身份核验 / 结束关联进程）")
+        and "kill_procs=" in _ac_ui and "attach_reveal(" in _ac_ui
+        and "attach_row_menu(" in _ac_ui and "def _reveal(" in _ac_ui
+        and "S.anticheat_uninstall(" in _ac_ui and "S.anticheat_uninstall_plan(" in _ac_ui,
+        "反作弊为独立大页面（扫描 / 停用 / 恢复 / 身份核验 / 结束进程 / 右键定位 / 彻底卸载）")
     chk("反作弊" not in _ac_su and "anticheat" not in _ac_su,
         "启动与服务页已移除「反作弊服务」页签（已拆为独立页面）")
     chk("anticheat" in [k for k, _, _ in win.NAV],
@@ -8192,9 +8194,10 @@ try:
             "扫描行字段齐全（供界面直接绘制）")
     # 行为（全 mock，不碰真实服务 / 注册表 / 用户记录）
     _ac_bak = {k: getattr(_acmod, k) for k in (
-        "SNAP_FILE", "run", "is_admin", "_read_service", "service_state",
+        "SNAP_FILE", "QUAR_ROOT", "run", "is_admin", "_read_service", "service_state",
         "disabled_record_add", "disabled_record_del",
-        "_file_identity", "_proc_pids_for", "_kill_pids")}
+        "_file_identity", "_proc_pids_for", "_kill_pids",
+        "_service_key_exists", "_backup_service_key", "_delete_service_key")}
     _ac_td = tempfile.mkdtemp(prefix="wtb_ac_")
     try:
         _acs = {
@@ -8302,6 +8305,67 @@ try:
         _u4 = _acmod.anticheat_disable("MessageTransfer")
         chk(not _u4.get("ok") and "身份核验未通过" in _u4.get("msg", ""),
             "身份核验未通过时拒绝停用（防同名文件冒充）")
+        # 彻底卸载（按厂商族删服务键 + 隔离目录/文件）—— 全 mock + 临时目录
+        _un_root = os.path.join(_ac_td, "un")
+        _un_pf86 = os.path.join(_un_root, "PF86")
+        _un_win = os.path.join(_un_root, "WIN")
+        _un_vdir = os.path.join(_un_pf86, "EasyAntiCheat")
+        os.makedirs(_un_vdir)
+        _un_exe = os.path.join(_un_vdir, "EasyAntiCheat.exe")
+        with open(_un_exe, "wb") as _f:
+            _f.write(b"MZ" + b"x" * 512)
+        _un_drvdir = os.path.join(_un_win, "System32", "drivers")
+        os.makedirs(_un_drvdir)
+        _un_drv = os.path.join(_un_drvdir, "EasyAntiCheat.sys")
+        with open(_un_drv, "wb") as _f:
+            _f.write(b"MZ" + b"d" * 256)
+        _un_env_bak = {k: os.environ.get(k) for k in (
+            "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "SystemRoot")}
+        try:
+            os.environ["ProgramFiles"] = os.path.join(_un_root, "PF")
+            os.environ["ProgramFiles(x86)"] = _un_pf86
+            os.environ["ProgramData"] = os.path.join(_un_root, "PD")
+            os.environ["SystemRoot"] = _un_win
+            _acmod.QUAR_ROOT = os.path.join(_un_root, "quar")
+            _un_rows = [{"name": "EasyAntiCheat", "vendor": "Easy Anti-Cheat",
+                         "image_path": _un_exe, "identity_ok": True,
+                         "display": "Easy Anti-Cheat", "img": _un_exe}]
+            _un_plan = _acmod.anticheat_uninstall_plan(["EasyAntiCheat"], rows=_un_rows)
+            chk(_un_plan["n_service"] == 1 and _un_plan["n_dir"] == 1
+                and _un_plan["n_file"] == 1
+                and not any(x["target"] == _un_exe for x in _un_plan["items"]),
+                "彻底卸载计划：服务键 + 厂商目录 + 系统目录驱动，目录内文件不重复列出")
+            _un_keys = {"EasyAntiCheat": True}
+            _acmod._service_key_exists = lambda n: _un_keys.get(n, False)
+            def _un_del(n):
+                _un_keys[n] = False
+                return True
+            _acmod._delete_service_key = _un_del
+            _un_bk = os.path.join(_un_root, "svc.reg")
+            with open(_un_bk, "w") as _f:
+                _f.write("reg")
+            _acmod._backup_service_key = lambda n, st: _un_bk
+            _un_res = _acmod.anticheat_uninstall(["EasyAntiCheat"], rows=_un_rows)
+            chk(_un_res["ok"] and not _un_keys["EasyAntiCheat"]
+                and not os.path.exists(_un_vdir) and not os.path.exists(_un_drv)
+                and os.path.isdir(os.path.join(_un_res["quarantine"], "dirs", "EasyAntiCheat"))
+                and os.path.isfile(os.path.join(_un_res["quarantine"], "files", "EasyAntiCheat.sys")),
+                "彻底卸载：删服务键（.reg 备份）+ 文件/目录移入隔离区（不永久删除）")
+            _acmod.is_admin = lambda: False
+            _un_na = _acmod.anticheat_uninstall(["EasyAntiCheat"], rows=_un_rows)
+            chk(not _un_na["ok"] and "管理员" in _un_na["msg"],
+                "彻底卸载：非管理员拒绝")
+            _acmod.is_admin = lambda: True
+            _un_bad = _acmod.anticheat_uninstall(
+                ["EasyAntiCheat"], rows=[dict(_un_rows[0], identity_ok=False)])
+            chk(not _un_bad["ok"] and "身份核验未通过" in _un_bad["msg"],
+                "彻底卸载：身份核验未通过拒绝（防误删同名文件）")
+        finally:
+            for _k, _v in _un_env_bak.items():
+                if _v is None:
+                    os.environ.pop(_k, None)
+                else:
+                    os.environ[_k] = _v
     finally:
         for _k, _v in _ac_bak.items():
             setattr(_acmod, _k, _v)

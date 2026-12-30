@@ -7,12 +7,15 @@
 驱动只读（请走官方退出 / 卸载流程）。
 """
 
-from PySide6.QtCore import Qt
+import os
+
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QVBoxLayout, QHBoxLayout, QLabel, QCheckBox,
                                QTableWidgetItem)
 
 import server as S
-from ui_base import Page, Tasks, warn, info, confirm, batch_run
+from ui_base import (Page, Tasks, warn, info, confirm, batch_run, copy_text,
+                     attach_reveal, attach_row_menu)
 from ui_kit import btn, card, notice, pill, make_table, select_all_button
 
 
@@ -54,14 +57,20 @@ class AntiCheatPage(Page):
         f, v = card("反作弊组件（本机已安装）")
         self.t4 = make_table(["", "厂商", "服务名", "类型", "状态", "启动类型", "核验", "说明"],
                              sortable=True,
-                             min_widths={0: 34, 1: 112, 2: 168, 3: 76, 4: 124, 5: 78, 6: 92})
+                             min_widths={0: 34, 1: 84, 2: 122, 3: 64, 4: 92, 5: 68, 6: 76})
         self.t4.set_empty_text("未检测到已安装的反作弊组件（EAC / BattlEye / Vanguard / ACE 等）")
+        attach_reveal(self.t4, self._reveal)
+        attach_row_menu(self.t4, self._row_menu)
         v.addWidget(self.t4, 1)
 
         b4 = QHBoxLayout()
         self.btn_ac_off = btn("关闭所选（停止+禁用）", "Danger", on_click=self.ac_disable)
         self.btn_ac_on = btn("恢复所选", on_click=self.ac_restore)
-        for _b in (self.btn_ac_off, self.btn_ac_on):
+        self.btn_ac_uninstall = btn("彻底卸载（删服务+文件）", "Danger",
+                                    on_click=self.ac_uninstall,
+                                    tip="删除已核验组件所属厂商的服务注册表键（先 .reg 备份），"
+                                        "并把驱动 / 程序文件与专属目录移入隔离区（不永久删除）")
+        for _b in (self.btn_ac_off, self.btn_ac_on, self.btn_ac_uninstall):
             _b.setEnabled(self.win.admin_mode)
             b4.addWidget(_b)
         self.chk_kill = QCheckBox("停用后同时结束关联进程")
@@ -83,8 +92,11 @@ class AntiCheatPage(Page):
             "每次停用前都会把原始启动类型、延迟自启与运行状态写入记录"
             "（WinToolbox_Data\\state\\anticheat_snapshot.json），"
             "随时可点「恢复所选」还原；停用记录也会出现在撤销中心。"
-            "本页不删服务、不删文件、不改驱动文件，也不对反作弊做限速 / 注入等操作"
-            "（那会被部分反作弊判定为修改客户端）。")
+            "「彻底卸载（删服务+文件）」会按厂商族删除已核验组件的服务注册表键"
+            "（先导出 .reg 备份），并把驱动 / 程序文件与专属目录移入隔离区"
+            "（WinToolbox_Data\\state\\anticheat_quarantine\\<时间>，不永久销毁，可手工移回）；"
+            "不动游戏本体与共享平台目录。本页不对反作弊做限速 / 注入等操作"
+            "（那会被部分反作弊判定为修改客户端）。右键行可定位文件夹 / 复制路径 / 单独卸载。")
         self.lb_guide.setObjectName("Muted")
         self.lb_guide.setWordWrap(True)
         root.addWidget(self.lb_guide)
@@ -170,15 +182,34 @@ class AntiCheatPage(Page):
         finally:
             t.setUpdatesEnabled(True)
             t.setSortingEnabled(True)
-        for col, w in ((0, 34), (1, 112), (2, 168), (3, 76), (4, 124),
-                       (5, 78), (6, 96), (7, 320)):
-            t.setColumnWidth(col, w)
+        self._apply_widths()
+        QTimer.singleShot(120, self._apply_widths)
         txt = "%d 项" % len(lst)
         self.ac_n.setText(txt)
         self.ac_n2.setText(txt)
         b = getattr(self, "btn_ac_all", None)
         if b is not None:
             b._refresh()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        QTimer.singleShot(0, self._apply_widths)
+
+    def _apply_widths(self):
+        try:
+            t = self.t4
+            vb = t.verticalScrollBar()
+            u = max(420, (t.viewport().width() or 760)
+                    - (max(10, vb.sizeHint().width()) if vb.isVisible() else 0))
+            t.horizontalHeader().setStretchLastSection(False)
+            ws = [34, max(84, int(u * 0.115)), max(118, int(u * 0.19)),
+                  max(62, int(u * 0.085)), max(90, int(u * 0.115)),
+                  max(66, int(u * 0.08)), max(76, int(u * 0.095))]
+            for c, w in enumerate(ws):
+                t.setColumnWidth(c, w)
+            t.setColumnWidth(7, max(150, u - sum(ws)))
+        except RuntimeError:
+            return
 
     def _ac_checked(self):
         out = []
@@ -259,3 +290,104 @@ class AntiCheatPage(Page):
         title = ("已%s %d 项" % (act, okn)) if not fails else ("部分%s未成功" % act)
         (warn(self, title, "\n".join(lines)) if fails
          else info(self, title, "\n".join(lines)))
+
+    # ---------- 行右键 / 定位 ----------
+    def _reveal(self, table, row):
+        it = table.item(row, 0)
+        nm = it.data(Qt.UserRole) if it is not None else None
+        x = self._ac_by_name(nm) if nm else None
+        if not x:
+            return ""
+        p = x.get("image_path") or ""
+        return p if (p and os.path.exists(p)) else ""
+
+    def _row_menu(self, menu, table, row):
+        it = table.item(row, 0)
+        nm = it.data(Qt.UserRole) if it is not None else None
+        if not nm:
+            return
+        x = self._ac_by_name(nm) or {}
+        a_un = menu.addAction("彻底卸载此组件（删服务+文件）…")
+        a_un.setEnabled(self.win.admin_mode and bool(x.get("identity_ok")))
+        a_un.triggered.connect(lambda _=False, n=nm: self.ac_uninstall([n]))
+        a2 = menu.addAction("复制服务名")
+        a2.triggered.connect(lambda _=False, n=nm: copy_text(str(n)))
+        a3 = menu.addAction("复制镜像路径")
+        p = x.get("image_path") or ""
+        a3.setEnabled(bool(p))
+        a3.triggered.connect(lambda _=False, pp=p: copy_text(pp))
+
+    # ---------- 彻底卸载（按厂商族删服务键 + 隔离文件/目录） ----------
+    def ac_uninstall(self, names=None):
+        if not self.win.admin_mode:
+            return self._need_admin()
+        names = list(names or self._ac_checked())
+        if not names:
+            return info(self, "请先勾选要卸载的反作弊组件。",
+                        "未安装的组件不会出现在列表里；右键行也可单独卸载。")
+        try:
+            plan = S.anticheat_uninstall_plan(names, rows=self.ac_rows)
+        except Exception as e:
+            return warn(self, "生成卸载计划失败", "%r" % e)
+        items = plan.get("items") or []
+        if not items:
+            return info(self, "没有可卸载的服务 / 文件",
+                        "所选组件没有对应的服务键或已知文件。")
+        lines = []
+        svcs = [x for x in items if x.get("kind") == "service"]
+        files = [x for x in items if x.get("kind") == "file"]
+        dirs = [x for x in items if x.get("kind") == "dir"]
+        lines.append("厂商：%s" % " / ".join(plan.get("vendors") or []))
+        lines.append("服务注册表键：%d 个（先导出 .reg 备份再删）" % len(svcs))
+        for x in svcs[:12]:
+            lines.append("  · %s" % x["target"])
+        if len(svcs) > 12:
+            lines.append("  … 另有 %d 个" % (len(svcs) - 12))
+        lines.append("文件：%d 个；目录：%d 个（总 %.1f MB，移入隔离区、不永久删除）"
+                     % (len(files), len(dirs),
+                        sum(int(x.get("size") or 0) for x in files + dirs) / 1048576.0))
+        for x in (files + dirs)[:12]:
+            lines.append("  · [%s] %s" % ("目录" if x["kind"] == "dir" else "文件",
+                                          x["target"]))
+        if len(files) + len(dirs) > 12:
+            lines.append("  … 另有 %d 项" % (len(files) + len(dirs) - 12))
+        text = ("将彻底卸载以下已核验的反作弊组件（按厂商族）：\n\n"
+                + "\n".join(lines)
+                + "\n\n说明：\n"
+                "· 需要管理员权限；身份核验未通过的组件会被拒绝。\n"
+                "· 驱动 / 进程占用文件时移入隔离区可能失败 —— 重启后再试或重启后生效。\n"
+                "· 不动游戏本体与共享平台目录（如完美世界竞技平台目录只移走 MessageTransfer.sys）。\n"
+                "· 游戏 / 平台下次启动时可能重新安装反作弊组件。\n"
+                "· 隔离区：WinToolbox_Data\\state\\anticheat_quarantine\\<时间>，可手工移回。\n\n"
+                "确定继续？")
+        if not confirm(self, "彻底卸载 %d 项反作弊组件" % len(names), text, danger=True):
+            return
+        self.btn_ac_uninstall.setEnabled(False)
+        self.win.busy("正在卸载反作弊组件…")
+        Tasks.run(self, lambda: S.anticheat_uninstall(names, rows=self.ac_rows),
+                  self._uninstall_done,
+                  on_fail=lambda m: self._ac_fail("卸载", m))
+
+    def _uninstall_done(self, res):
+        self.win.idle()
+        self.btn_ac_uninstall.setEnabled(self.win.admin_mode)
+        res = res or {}
+        lines = []
+        for r in res.get("results") or []:
+            lines.append("%s [%s] %s —— %s"
+                         % ("✓" if r.get("ok") else "✗",
+                            {"service": "服务键", "file": "文件", "dir": "目录"}.get(
+                                r.get("kind"), r.get("kind") or ""),
+                            r.get("target") or "", r.get("note") or ""))
+        body = (res.get("msg") or "已处理") + ("\n\n" + "\n".join(lines[:36])
+                                              if lines else "")
+        if res.get("ok"):
+            info(self, "卸载完成", body)
+        else:
+            warn(self, "卸载未全部成功", body)
+        self.reload()
+
+    def _ac_fail(self, act, m):
+        self.win.idle()
+        self.btn_ac_uninstall.setEnabled(self.win.admin_mode)
+        warn(self, "%s失败" % act, str(m))

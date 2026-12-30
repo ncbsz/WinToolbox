@@ -16,9 +16,11 @@
 不做：不删服务、不删文件、不改驱动、不注入、不绕过自保护；也不改
 Hyper-V / VBS / 安全启动 / 驱动签名策略。
 """
+import fnmatch
 import json
 import os
 import re
+import shutil
 import time
 
 try:
@@ -26,12 +28,49 @@ try:
 except ImportError:
     winreg = None
 
-from services._win import DATA, is_admin, run
+from services._win import (DATA, _reg_backup, is_admin, reg_delete, run)
 from services.software import service_state
 from services.sysctl import disabled_record_add, disabled_record_del
 
 
 SNAP_FILE = os.path.join(DATA, "anticheat_snapshot.json")
+QUAR_ROOT = os.path.join(DATA, "anticheat_quarantine")
+
+# 「彻底卸载」已知的厂商专属目录与系统目录下的驱动/程序文件名模式。
+# 只删这些明确属于反作弊的位置；游戏本体、共享平台目录（如完美世界竞技平台）
+# 不整目录删，只移走其镜像文件。
+VENDOR_DIRS = {
+    "腾讯 ACE": (r"Program Files\AntiCheatExpert",
+                 r"Program Files (x86)\AntiCheatExpert",
+                 r"ProgramData\AntiCheatExpert"),
+    "Easy Anti-Cheat": (r"Program Files (x86)\EasyAntiCheat",
+                        r"Program Files (x86)\EasyAntiCheat_EOS",
+                        r"ProgramData\EasyAntiCheat",
+                        r"ProgramData\EasyAntiCheat_EOS"),
+    "BattlEye": (r"Program Files (x86)\Common Files\BattlEye",
+                 r"ProgramData\BattlEye"),
+    "Riot Vanguard": (r"Program Files\Riot Vanguard",),
+    "FACEIT": (r"Program Files (x86)\FACEIT AC", r"Program Files\FACEIT AC",
+               r"ProgramData\FACEIT"),
+    "nProtect": (r"Program Files (x86)\nProtect", r"Program Files\nProtect"),
+    "XignCode": (r"Program Files\Wellbia.com", r"ProgramData\Wellbia.com"),
+    "PunkBuster": (r"Program Files (x86)\Common Files\PnkBstr",
+                   r"ProgramData\PnkBstr"),
+    "miHoYo": (),
+    "完美世界": (),          # 与游戏平台共用目录，只删镜像文件
+}
+VENDOR_FILE_GLOBS = {
+    "腾讯 ACE": ("ACE-*.sys", "ACE-*.exe"),
+    "Easy Anti-Cheat": ("EasyAntiCheat*.sys", "EasyAntiCheat*.exe"),
+    "BattlEye": ("BEDaisy.sys", "BEService*.exe"),
+    "Riot Vanguard": ("vgk.sys", "vgc.exe", "vgtray.exe"),
+    "FACEIT": ("faceit*.sys", "FACEIT*.exe"),
+    "miHoYo": ("mhyprot*.sys",),
+    "nProtect": ("npgg*.sys", "GameMon*.exe"),
+    "XignCode": ("xhunter*.sys", "xldrv.sys"),
+    "PunkBuster": ("PnkBstr*.sys", "PnkBstr*.exe"),
+    "完美世界": ("MessageTransfer.sys",),
+}
 
 # 身份核验：厂商 → 预期签名者关键字（小写子串匹配，宽松覆盖各家证书 CN 写法）。
 # 名字可以撞，签名者撞不了 —— 只有「文件存在 + 有效签名 + 签名者匹配」才允许
@@ -547,3 +586,248 @@ def anticheat_restore(name):
     except Exception:
         pass                                # 刻意静默：附加记录失败不影响主结果
     return {"ok": True, "msg": note}
+
+
+# ------------------------------------------------------------------ 彻底卸载（删服务键 + 隔离文件）
+
+def _dir_stats(d):
+    total, cnt = 0, 0
+    try:
+        for dp, _dn, fs in os.walk(d):
+            for f in fs:
+                try:
+                    total += os.path.getsize(os.path.join(dp, f))
+                    cnt += 1
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return total, cnt
+
+
+def _service_key_exists(name):
+    if winreg is None:
+        return False
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                            r"SYSTEM\CurrentControlSet\Services\%s" % name):
+            return True
+    except OSError:
+        return False
+
+
+def _backup_service_key(name, stamp):
+    try:
+        return _reg_backup("HKLM", r"SYSTEM\CurrentControlSet\Services\%s" % name,
+                           stamp) or ""
+    except Exception:
+        return ""
+
+
+def _delete_service_key(name):
+    try:
+        return bool(reg_delete(r"HKLM\SYSTEM\CurrentControlSet\Services\%s" % name, ""))
+    except Exception:
+        return False
+
+
+def anticheat_uninstall_plan(names, rows=None):
+    """只读预估：所选组件按厂商族要删哪些服务键 / 文件 / 目录。"""
+    names = [str(n) for n in (names or []) if str(n)]
+    if not names:
+        return {"vendors": [], "items": [], "n_service": 0, "n_file": 0,
+                "n_dir": 0, "total_bytes": 0, "names": []}
+    if rows is None:
+        rows = anticheat_scan()
+    by_name = {r.get("name"): r for r in (rows or [])}
+    vendors = []
+    for nm in names:
+        r = by_name.get(nm)
+        if r and r.get("vendor") not in vendors:
+            vendors.append(r.get("vendor"))
+    items, seen = [], set()
+
+    def _add(kind, target, size=0, note=""):
+        key = (kind, os.path.normcase(str(target)))
+        if key in seen:
+            return
+        seen.add(key)
+        items.append({"kind": kind, "target": str(target), "size": int(size),
+                      "note": note})
+
+    win = os.environ.get("SystemRoot", r"C:\Windows")
+    bases = {
+        "Program Files": os.environ.get("ProgramFiles", r"C:\Program Files"),
+        "Program Files (x86)": os.environ.get("ProgramFiles(x86)",
+                                              r"C:\Program Files (x86)"),
+        "ProgramData": os.environ.get("ProgramData", r"C:\ProgramData"),
+    }
+    for v in vendors:
+        for r in (rows or []):
+            if r.get("vendor") != v:
+                continue
+            _add("service", r["name"], 0, r.get("display") or "")
+            p = r.get("image_path") or ""
+            if p and os.path.isfile(p):
+                try:
+                    _add("file", p, os.path.getsize(p))
+                except OSError:
+                    _add("file", p, 0)
+        for rel in VENDOR_DIRS.get(v, ()):
+            first, _, rest = rel.partition("\\")
+            base = bases.get(first)
+            if not base:
+                continue
+            d = os.path.join(base, rest)
+            if os.path.isdir(d):
+                sz, _n = _dir_stats(d)
+                _add("dir", d, sz)
+        for pat in VENDOR_FILE_GLOBS.get(v, ()):
+            low = pat.lower()
+            for sub in (os.path.join(win, "System32", "drivers"),
+                        os.path.join(win, "System32")):
+                if not os.path.isdir(sub):
+                    continue
+                try:
+                    fns = os.listdir(sub)
+                except OSError:
+                    continue
+                for fn in fns:
+                    if not fnmatch.fnmatch(fn.lower(), low):
+                        continue
+                    fp = os.path.join(sub, fn)
+                    if os.path.isfile(fp):
+                        try:
+                            _add("file", fp, os.path.getsize(fp))
+                        except OSError:
+                            _add("file", fp, 0)
+    # 目录已计划整体移走时，跳过落在目录里的文件项（避免目录先移走导致文件项失败）
+    dir_prefixes = [os.path.normcase(x["target"]).rstrip("\\") + "\\"
+                    for x in items if x["kind"] == "dir"]
+    if dir_prefixes:
+        items = [x for x in items
+                 if not (x["kind"] == "file"
+                         and any(os.path.normcase(x["target"]).startswith(d)
+                                 for d in dir_prefixes))]
+    return {"vendors": vendors, "items": items,
+            "n_service": sum(1 for x in items if x["kind"] == "service"),
+            "n_file": sum(1 for x in items if x["kind"] == "file"),
+            "n_dir": sum(1 for x in items if x["kind"] == "dir"),
+            "total_bytes": sum(x["size"] for x in items
+                               if x["kind"] in ("file", "dir")),
+            "names": names}
+
+
+def _move_to_quarantine(path, qdir, sub):
+    """把文件/目录移入隔离区（不永久删除），返回 (ok, dest, why)。"""
+    base = os.path.basename(path.rstrip("\\/")) or "item"
+    dest_dir = os.path.join(qdir, sub)
+    dest = os.path.join(dest_dir, base)
+    i = 1
+    while os.path.exists(dest):
+        dest = os.path.join(dest_dir, "%d_%s" % (i, base))
+        i += 1
+    try:
+        os.makedirs(dest_dir, exist_ok=True)
+        shutil.move(path, dest)
+    except OSError as e:
+        return False, "", str(e)
+    if os.path.exists(path) or not os.path.exists(dest):
+        return False, dest, "移动后核对失败（原位置仍存在或隔离文件缺失）"
+    return True, dest, ""
+
+
+def anticheat_uninstall(names, rows=None):
+    """彻底卸载所选组件（按厂商族）：删除服务注册表键（先 .reg 备份）+ 把
+    驱动/程序文件与专属目录移入隔离区（不永久销毁，可手工移回）。
+
+    安全闸：需要管理员；身份核验未通过的组件拒绝卸载；服务键备份失败则
+    不删该键；只动已知反作弊位置，不动游戏本体与共享平台目录。
+    """
+    names = [str(n) for n in (names or []) if str(n)]
+    if not names:
+        return {"ok": False, "msg": "没有选中任何反作弊组件", "results": []}
+    if not is_admin():
+        return {"ok": False, "msg": "需要管理员权限（删除服务注册表键与驱动文件）",
+                "results": []}
+    if rows is None:
+        rows = anticheat_scan()
+    by_name = {r.get("name"): r for r in (rows or [])}
+    sel = [by_name[n] for n in names if n in by_name]
+    if not sel:
+        return {"ok": False, "msg": "所选组件不在扫描结果中（未安装或名单外）",
+                "results": []}
+    bad = [r["name"] for r in sel if not r.get("identity_ok")]
+    if bad:
+        return {"ok": False,
+                "msg": "身份核验未通过，拒绝卸载：%s（请核对官方安装包或走官方卸载流程）"
+                       % "、".join(bad),
+                "results": []}
+    plan = anticheat_uninstall_plan(names, rows=rows)
+    if not plan["items"]:
+        return {"ok": False, "msg": "没有找到可卸载的服务 / 文件", "results": []}
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    qdir = os.path.join(QUAR_ROOT, stamp)
+    results = []
+    svc_ok = svc_fail = 0
+    # 1) 服务键：停（尽力）→ .reg 备份 → 删键 → 回读
+    for it in plan["items"]:
+        if it["kind"] != "service":
+            continue
+        nm = it["target"]
+        try:
+            run(["sc", "stop", nm], timeout=45)
+        except Exception:
+            pass
+        if not _service_key_exists(nm):
+            results.append({"ok": True, "kind": "service", "target": nm,
+                            "note": "服务键已不存在，跳过"})
+            svc_ok += 1
+            continue
+        bk = _backup_service_key(nm, stamp)
+        if not bk:
+            results.append({"ok": False, "kind": "service", "target": nm,
+                            "note": "注册表备份失败，未删除（安全起见跳过）"})
+            svc_fail += 1
+            continue
+        if _delete_service_key(nm) and not _service_key_exists(nm):
+            results.append({"ok": True, "kind": "service", "target": nm,
+                            "note": "已删除服务键（备份 %s）" % os.path.basename(bk)})
+            svc_ok += 1
+            try:
+                disabled_record_del("service", name=nm)
+            except Exception:
+                pass
+        else:
+            results.append({"ok": False, "kind": "service", "target": nm,
+                            "note": "删除服务键失败（权限不足或被保护）"})
+            svc_fail += 1
+    # 2) 文件 / 目录：移入隔离区
+    file_ok = file_fail = 0
+    moved_bytes = 0
+    for it in plan["items"]:
+        if it["kind"] not in ("file", "dir"):
+            continue
+        target = it["target"]
+        ok, dest, why = _move_to_quarantine(
+            target, qdir, "dirs" if it["kind"] == "dir" else "files")
+        if ok:
+            file_ok += 1
+            moved_bytes += int(it.get("size") or 0)
+            results.append({"ok": True, "kind": it["kind"], "target": target,
+                            "note": "已移入隔离区"})
+        else:
+            file_fail += 1
+            note = "移入隔离区失败：%s" % (why or "被占用 / 权限不足")
+            if it["kind"] == "file":
+                note += "（驱动/进程占用时重启后再试，或先停用后重启）"
+            results.append({"ok": False, "kind": it["kind"], "target": target,
+                            "note": note})
+    ok_all = (svc_fail + file_fail) == 0 and (svc_ok + file_ok) > 0
+    msg = ("已卸载：删除服务键 %d 个、隔离文件/目录 %d 项（%.1f MB）"
+           % (svc_ok, file_ok, moved_bytes / 1048576.0))
+    if svc_fail or file_fail:
+        msg += "，失败 %d 项" % (svc_fail + file_fail)
+    if file_ok:
+        msg += "；隔离区：%s（未永久删除，可手工移回）" % qdir
+    return {"ok": ok_all, "msg": msg, "results": results, "quarantine": qdir}

@@ -662,6 +662,8 @@ from services.anticheat import (
     anticheat_scan,
     anticheat_disable,
     anticheat_restore,
+    anticheat_uninstall,
+    anticheat_uninstall_plan,
     ANTICHEAT_CATALOG as ACC_CATALOG,
 )
 
