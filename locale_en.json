@@ -7030,6 +7030,10 @@
 "所选组件没有对应的服务键或已知文件。": "The selected components have no service key or known files.",
 "正在卸载反作弊组件…": "Uninstalling anti-cheat components…",
 "卸载未全部成功": "Uninstall partially failed",
-"卸载失败": "Uninstall failed"
+"卸载失败": "Uninstall failed",
+"硬件与性能": "Hardware & Performance",
+"维护与修复": "Maintenance & Repair",
+"软件与启动": "Software & Startup",
+"系统与安全": "System & Security"
 }
 }

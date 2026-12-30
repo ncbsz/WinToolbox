@@ -1773,11 +1773,15 @@ chk(not hasattr(ct, "gpu_combo") and not hasattr(ct, "gpu_name"),
     "CPU 调试页不再承载显卡控件（已拆为独立大类）")
 _gp = win.pages.get("gpu")
 chk(_gp is not None and _gp.title == "显卡伪装", "存在「显卡伪装」独立大类页面")
-chk(len(win.NAV) == 33 and [k for k, _, _ in win.NAV][4] == "gpu",
-    "NAV 共 33 项（26 + 1.6「撤销中心」「一键验机」+ 1.7「剪贴板历史」「系统快照」「系统修复」「反作弊」「桌面悬浮窗」；"
-    "[4] 仍是 gpu —— 新页都插在 oem 与 settings 之间，前面 25 项下标一个没动）")
-chk([k for k, _, _ in win.NAV][24:33] == ["oem", "inspect", "undocenter", "clipboard", "snapshot", "sysrepair", "anticheat", "float", "settings"],
-    "NAV 尾部顺序 oem → inspect → undocenter → clipboard → snapshot → sysrepair → anticheat → float → settings（下标 24~32）")
+chk(len(win.NAV) == 33
+    and [k for k, _, _ in win.NAV][:9] == ["overview", "cputune", "power", "gpu",
+                                           "performance", "inspect", "oem", "float",
+                                           "optimize"],
+    "NAV 共 33 项；方案 A 顺序：概览 → 硬件与性能（CPU/电源/显卡/内存/验机/OEM/悬浮窗）→ 维护与修复…")
+chk([k for k, _, _ in win.NAV][22:33] == ["network", "netinfo", "dns", "ports",
+                                          "anticheat", "clipboard", "tools", "probe",
+                                          "software", "startup", "settings"],
+    "NAV 尾部顺序 网络 4 项 → 系统与安全 4 项 → 软件与启动 2 项 → settings（下标 22~32）")
 # 「清理与诊断」：5 个页收进大类，不再单独占侧栏
 _keys = [k for k, _, _ in win.NAV]
 chk("hub" in _keys, "NAV 里有 hub")
@@ -4411,8 +4415,10 @@ print()
 print("㊿ 侧栏分组 / 驱动包")
 chk("NAV_GROUPS" in _app_src and "NavGroup" in _app_src,
     "侧栏有分组标题（NAV_GROUPS + #NavGroup 样式）")
-chk('"performance": "性能"' in _app_src,
-    "分组按 NAV 真实顺序给（内存与性能归「性能」，否则「硬件」会重复出现）")
+chk('"performance": "硬件与性能"' in _app_src
+    and '"cputune": "硬件与性能"' in _app_src
+    and '"network": "网络"' in _app_src,
+    "方案 A 分组：硬件与性能 / 维护与修复 / 网络 / 系统与安全 / 软件与启动（同组在 NAV 里连续）")
 chk("def enum_drivers" in _sv_src and 'encoding="mbcs"' in _sv_src,
     "services/drivers.py 用 mbcs 解 pnputil 输出（utf-8 会全是乱码）")
 chk("def scan_drv" in _app_src and "驱动包" in _app_src,
@@ -6735,6 +6741,9 @@ try:
     _gn = next((g for g in win._nav_groups
                 if "tools" in win._nav_groups[g]["keys"]), "")
     chk(bool(_tk and _gn), "tools 属于某个分组（%s）" % _gn)
+    # 方案 A 后默认带折叠：先显式清成「全部展开」再测折叠/展开，避免受默认值影响
+    win.settings["nav_collapsed"] = []
+    win._apply_nav_state()
     win._nav_toggle_group(_gn)
     chk(_tk.isHidden() and _gn in (win.settings.get("nav_collapsed") or []),
         "折叠组后组内按钮隐藏且写入 settings")
@@ -6746,9 +6755,14 @@ try:
     chk(not win._nav_pin_lb.isHidden()
         and not win._nav_btn_by_key["dns"].isHidden(),
         "置顶 dns → 常用区显示")
-    win.settings.pop("nav_pinned", None)
+    win.settings["nav_pinned"] = []
     win._apply_nav_state()
-    chk(win._nav_pin_lb.isHidden(), "取消置顶后 常用区隐藏")
+    chk(win._nav_pin_lb.isHidden(), "置顶清空后 常用区隐藏")
+    win.settings.pop("nav_pinned", None)
+    win.settings.pop("nav_collapsed", None)
+    win._apply_nav_state()
+    chk(not win._nav_pin_lb.isHidden(),
+        "删掉 nav_pinned 键 → 回到方案 A 默认常用 6 项")
     chk(hasattr(S, "startup_level")
         and S.startup_level("Steam", "Valve")[0] == "慎关"
         and S.startup_level("Realtek HD Audio", "Realtek")[0] == "别碰"
@@ -8380,6 +8394,65 @@ try:
         pass
 except Exception as _e103:
     chk(False, "103 反作弊服务断言异常：%r" % _e103)
+
+# ---- 106 侧栏方案 A（常用 6 项预置 + 四组默认折叠）---------------------
+print()
+print("=" * 62)
+print("106 侧栏方案 A（常用 6 项预置 + 四组默认折叠 + 组标题带数量）")
+print("=" * 62)
+try:
+    win.settings.pop("nav_pinned", None)
+    win.settings.pop("nav_collapsed", None)
+    win._apply_nav_state()
+    chk(tuple(win.NAV_PINNED) == ("optimize", "hub", "software", "startup",
+                                   "healthcheck", "float")
+        and win.NAV_PIN_MAX == 8,
+        "默认常用 6 项：系统优化 / 清理与诊断 / 软件管理 / 启动与服务 / 一键体检 / 桌面悬浮窗；上限 8")
+    chk(tuple(win.NAV_COLLAPSED) == ("硬件与性能", "维护与修复", "网络",
+                                     "系统与安全", "软件与启动")
+        and win._nav_collapsed_groups() == list(win.NAV_COLLAPSED),
+        "默认折叠 5 个组（四个可见组 + 软件与启动）")
+    chk(win._nav_pinned_keys() == list(win.NAV_PINNED)
+        and not win._nav_pin_lb.isHidden(),
+        "settings 无 nav_pinned → 按默认 6 项置顶，「常用」标题显示")
+    _gb106 = win._nav_groups.get("硬件与性能", {}).get("btn")
+    chk(_gb106 is not None and _gb106.text() == "▸ 硬件与性能 (6)"
+        and not _gb106.isHidden(),
+        "折叠组标题带可见项数：▸ 硬件与性能 (6)（实际 %r）"
+        % (_gb106.text() if _gb106 else None))
+    chk(win._nav_btn_by_key["cputune"].isHidden()
+        and not win._nav_btn_by_key["optimize"].isHidden(),
+        "折叠组内按钮隐藏；常用区按钮保持可见")
+    _sw106 = win._nav_groups.get("软件与启动", {}).get("btn")
+    chk(_sw106 is not None and _sw106.isHidden(),
+        "组内页全在常用区（软件与启动）→ 组标题不占行")
+    win.settings["nav_pinned"] = [k for k in win.NAV_PINNED if k != "startup"]
+    win._apply_nav_state()
+    chk(not _sw106.isHidden() and _sw106.text() == "▸ 软件与启动 (1)",
+        "取消置顶 startup → 软件与启动组出现且计数 1")
+    win.settings["nav_pinned"] = ["dns"]
+    win.settings["nav_collapsed"] = []
+    win._apply_nav_state()
+    chk(win._nav_pinned_keys() == ["dns"]
+        and win._nav_collapsed_groups() == [],
+        "老配置（已写过 nav_pinned / nav_collapsed）不被默认值覆盖")
+    win.settings.pop("nav_pinned", None)
+    win.settings.pop("nav_collapsed", None)
+    win._apply_nav_state()
+    chk(win._nav_pinned_keys() == list(win.NAV_PINNED),
+        "删掉键 → 回到方案 A 默认")
+    try:
+        import i18n as _I106
+        _I106._load_catalog()
+        chk(_I106._EXACT.get("硬件与性能") == "Hardware & Performance"
+            and _I106._EXACT.get("维护与修复") == "Maintenance & Repair"
+            and _I106._EXACT.get("软件与启动") == "Software & Startup"
+            and _I106._EXACT.get("系统与安全") == "System & Security",
+            "英文词库含 4 个新组名译文")
+    except Exception as _ie106:
+        chk(False, "英文词库断言异常：%r" % _ie106)
+except Exception as _e106:
+    chk(False, "106 侧栏方案 A 断言异常：%r" % _e106)
 
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:

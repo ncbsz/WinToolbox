@@ -331,16 +331,18 @@ def checked(table):
 
 pump(0.5)
 
-# ⚠️ 这里的页 = NAV 全部项（含从「清理与诊断」大类进去的 4 个隐藏页）。
+# ⚠️ 这里的页 = NAV 全部项（含从「清理与诊断」大类进去的 5 个隐藏页）。
 # 隐藏页也要逐页回归 —— 它们只是不在侧栏出现，功能一点没少。
-PAGES = ["overview", "optimize", "cputune", "power", "gpu", "software",
-         "startup", "performance", "network", "netinfo", "dns", "ports", "cleanup", "tools",
-         "hub", "probe", "regtool", "systool", "policies", "unlock",
-         "healthcheck", "contextmenu", "deepclean", "driveruninstall", "oem",
-         # 1.6 / R03 + R05：验机 + 撤销中心；1.7 / D4：剪贴板历史；1.7 系统快照。
-         # 位置与 NAV 一致（oem 之后、settings 之前）
-         "inspect", "undocenter", "clipboard", "snapshot", "sysrepair",
-         "anticheat", "float", "settings"]
+# 顺序与 NAV 完全一致（2026-12-30 方案 A：概览 → 硬件与性能 → 维护与修复 →
+# 网络 → 系统与安全 → 软件与启动 → 设置）。
+PAGES = ["overview",
+         "cputune", "power", "gpu", "performance", "inspect", "oem", "float",
+         "optimize", "healthcheck", "hub", "cleanup", "regtool", "systool",
+         "policies", "unlock", "deepclean", "snapshot", "undocenter", "sysrepair",
+         "contextmenu", "driveruninstall",
+         "network", "netinfo", "dns", "ports",
+         "anticheat", "clipboard", "tools", "probe",
+         "software", "startup", "settings"]
 
 print("=" * 62)
 print("① 逐页加载 + refresh（%d 页）" % len(PAGES))

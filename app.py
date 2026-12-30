@@ -237,51 +237,47 @@ class MainWindow(FramelessWindow):
     #      保留**，存的东西换成 spec 字符串；解析结果另存 `self._page_cache`。
     #      这样 `goto()` 里 `is_first = page is None and key in self._page_cls`
     #      一个字都不用改。
+    # ⚠️ NAV 的顺序 = 侧栏分组在页面上的先后顺序（分组必须连续，见下方 NAV_GROUPS）。
+    # 2026-12-30 方案 A：从「按功能历史追加」改为「按 4 个使用域聚拢」——
+    #   概览 → 硬件与性能 → 维护与修复（含 5 个隐藏子页）→ 网络 → 系统与安全 → 软件与启动 → 设置
+    # 每页 key / 标题 / spec 一个字没改，只调了排列；stack 下标与 NAV 下标仍一一对应。
     NAV = [("overview", "概览", "pages.overview:OverviewPage"),
-           ("optimize", "系统优化", "pages.optimize:OptimizePage"),
+           # ---- 硬件与性能 ----
            ("cputune", "CPU 调试", "pages.cputune:CpuTunePage"),
            ("power", "电源管理", "pages.power:PowerPage"),
            ("gpu", "显卡伪装", "pages.gpu:GpuPage"),
-           ("software", "软件管理", "pages.software:SoftwarePage"),
-           ("startup", "启动与服务", "pages.startup:StartupPage"),
            ("performance", "内存与性能", "pages.performance:PerfPage"),
-           ("network", "网络修复", "pages.network:NetworkPage"),
-           ("netinfo", "网络信息", "pages.netinfo:NetInfoPage"),
-           ("dns", "DNS 检测", "pages.dns:DNSPage"),
-           ("ports", "端口与连接", "pages.ports:PortsPage"),
-           ("cleanup", "垃圾清理", "pages.cleanup:CleanupPage"),
-           ("tools", "磁盘工具", "pages.tools:DiskToolsPage"),
+           ("inspect", "一键验机", "pages.inspect:InspectPage"),
+           ("oem", "OEM 信息", "pages.oem:OemPage"),
+           ("float", "桌面悬浮窗", "pages.floatpage:FloatPage"),
+           # ---- 维护与修复（隐藏子页放在 hub 旁边，保持页组连续）----
+           ("optimize", "系统优化", "pages.optimize:OptimizePage"),
+           ("healthcheck", "一键体检", "pages.healthcheck:HealthCheckPage"),
            ("hub", "清理与诊断", "pages.hub:ToolHubPage"),
-           ("probe", "功能自检", "pages.probe:FeatureProbePage"),
+           ("cleanup", "垃圾清理", "pages.cleanup:CleanupPage"),
            ("regtool", "注册表清理", "pages.regtool:RegistryToolsPage"),
            ("systool", "系统组件", "pages.systool:SysToolsPage"),
            ("policies", "策略诊断", "pages.policies:PoliciesPage"),
            ("unlock", "文件解锁", "pages.unlock:UnlockPage"),
-           ("healthcheck", "一键体检", "pages.healthcheck:HealthCheckPage"),
-           ("contextmenu", "右键菜单", "pages.contextmenu:ContextMenuPage"),
            ("deepclean", "深度清理", "pages.deepclean:DeepCleanPage"),
-           ("driveruninstall", "驱动卸载", "pages.driveruninstall:DriverUninstallPage"),
-           ("oem", "OEM 信息", "pages.oem:OemPage"),
-           # 1.6 / R03：一键验机。与撤销中心一样**只加在 oem 之后、settings 之前**，
-           # 前面 25 项下标不动（audit 有 [4]=="gpu"、regress 有 PAGES[:9]）。
-           ("inspect", "一键验机", "pages.inspect:InspectPage"),
-           # 1.6 / R05：撤销中心。**故意插在 oem 与 settings 之间** —— 这样
-           # 前面 25 项的下标一个都不动（audit 有 [4]=="gpu"、regress 有 PAGES[:9]，
-           # 任何"插在中间"的改动都会让好几条断言集体漂移）。
-           ("undocenter", "撤销中心", "pages.undocenter:UndoCenterPage"),
-           # 1.7 / D4：剪贴板历史。与撤销中心一样**追加在 settings 之前**，前面
-           # 28 项下标一个不动（audit/regress 有 NAV 长度与尾部顺序断言）。
-           ("clipboard", "剪贴板历史", "pages.clipboard:ClipboardPage"),
-           # 1.7 / 系统快照：时间点快照（服务/任务/启动项禁用状态 + 电源计划）。
-           # 同样追加在 settings 之前，前面下标不动。
            ("snapshot", "系统快照", "pages.snapshot:SnapshotPage"),
-           # 1.7 / 系统修复（Windows 更新修复 playbook 版）。同样追加在 settings 前。
+           ("undocenter", "撤销中心", "pages.undocenter:UndoCenterPage"),
            ("sysrepair", "系统修复", "pages.sysrepair:SysRepairPage"),
-           # 1.7 / 反作弊：独立大页面（从「启动与服务」页签抽出来）。
+           ("contextmenu", "右键菜单", "pages.contextmenu:ContextMenuPage"),
+           ("driveruninstall", "驱动卸载", "pages.driveruninstall:DriverUninstallPage"),
+           # ---- 网络 ----
+           ("network", "网络修复", "pages.network:NetworkPage"),
+           ("netinfo", "网络信息", "pages.netinfo:NetInfoPage"),
+           ("dns", "DNS 检测", "pages.dns:DNSPage"),
+           ("ports", "端口与连接", "pages.ports:PortsPage"),
+           # ---- 系统与安全 ----
            ("anticheat", "反作弊", "pages.anticheat:AntiCheatPage"),
-           # 1.7 / 桌面悬浮窗设置页：四角/自由拖动、置顶、透明度、显示项。
-           # 同样追加在 settings 之前，前面各项下标不动。
-           ("float", "桌面悬浮窗", "pages.floatpage:FloatPage"),
+           ("clipboard", "剪贴板历史", "pages.clipboard:ClipboardPage"),
+           ("tools", "磁盘工具", "pages.tools:DiskToolsPage"),
+           ("probe", "功能自检", "pages.probe:FeatureProbePage"),
+           # ---- 软件与启动（默认都在常用区，组标题不占行；取消置顶后回到这里）----
+           ("software", "软件管理", "pages.software:SoftwarePage"),
+           ("startup", "启动与服务", "pages.startup:StartupPage"),
            ("settings", "设置", "pages.settings:SettingsPage")]
 
 
@@ -289,27 +285,32 @@ class MainWindow(FramelessWindow):
     # ⚠️ 但它们**必须留在 NAV 里**：stack 的下标与 NAV 下标一一对应
     # （侧栏按钮 id → stack 页），`goto(key)` 也是按 NAV 找目标页的。
     # 所以做法是「保留在 NAV、建侧栏按钮时跳过」，而不是从 NAV 删掉。
-    # 侧栏分组标题：只在「该组第一项」前插一个小标题（不占按钮位、不进 QButtonGroup，
-    # 目的：13 项平铺已经没有层级感，扫一眼看不出「这页属于哪类」。
-    # 注意：**必须按 NAV 的真实顺序**给组名，否则同一个标题会重复出现
-    # （内存与性能排在软件/启动之后，若也归「硬件」就会第二次出现「硬件」）。
+    # 侧栏分组标题：只在「该组第一项」前插一个小标题（不占按钮位、不进 QButtonGroup）。
+    # 注意：**同一组的 key 必须在 NAV 里连续**，否则同一个标题会重复出现。
     NAV_GROUPS = {
         "overview": "",            # 概览单独置顶，不加标题
-        "optimize": "优化",
-        "cputune": "硬件", "power": "硬件", "gpu": "硬件",
-        "software": "软件", "startup": "软件",
-        "performance": "性能",
+        "cputune": "硬件与性能", "power": "硬件与性能", "gpu": "硬件与性能",
+        "performance": "硬件与性能", "inspect": "硬件与性能", "oem": "硬件与性能",
+        "float": "硬件与性能",
+        "optimize": "维护与修复", "healthcheck": "维护与修复", "hub": "维护与修复",
+        "deepclean": "维护与修复", "snapshot": "维护与修复", "undocenter": "维护与修复",
+        "sysrepair": "维护与修复", "contextmenu": "维护与修复",
+        "driveruninstall": "维护与修复",
         "network": "网络", "netinfo": "网络", "dns": "网络", "ports": "网络",
-        "healthcheck": "系统", "contextmenu": "系统", "deepclean": "系统",
-        "driveruninstall": "系统", "oem": "系统", "inspect": "系统", "undocenter": "系统",
-        "clipboard": "系统",
-        "snapshot": "系统",
-        "sysrepair": "系统",
-        "anticheat": "系统",
-        "float": "系统",
-        "tools": "工具", "hub": "工具", "probe": "工具",
+        "anticheat": "系统与安全", "clipboard": "系统与安全",
+        "tools": "系统与安全", "probe": "系统与安全",
+        "software": "软件与启动", "startup": "软件与启动",
         "settings": "",            # 设置单独置底
     }
+
+    # 侧栏方案 A（2026-12-30）的默认状态：
+    #   · 常用区预置 6 项高频页（右键可换，最多 NAV_PIN_MAX 项）；
+    #   · 其余四组默认折叠，首屏只露「▸ 组名（N）」，点开才展开；
+    #   · 只有 settings 里**没有** nav_pinned / nav_collapsed 两个键时才用这里的默认；
+    #     用户改过一次（哪怕改成空列表）就按 settings 走，老配置不会被覆盖。
+    NAV_PINNED = ("optimize", "hub", "software", "startup", "healthcheck", "float")
+    NAV_PIN_MAX = 8
+    NAV_COLLAPSED = ("硬件与性能", "维护与修复", "网络", "系统与安全", "软件与启动")
 
     HIDDEN_NAV = ("cleanup", "regtool", "systool", "policies", "unlock")
     HUB_KEY = "hub"
@@ -1486,18 +1487,34 @@ class MainWindow(FramelessWindow):
         self._apply_nav_state()      # R16：模式切换后重排（置顶/折叠只在全宽生效）
 
     # ---------- R16：侧栏分组折叠 + 常用置顶 ----------
+    # 方案 A（2026-12-30）：默认常用 6 项 + 四组默认折叠（见 NAV_PINNED / NAV_COLLAPSED）。
+    def _nav_pinned_keys(self):
+        """当前「常用」置顶 key 列表：settings 没写过 nav_pinned 时用方案 A 默认 6 项。
+        （写过就按 settings —— 哪怕写成空列表，也尊重用户「一个都不要」的选择。）"""
+        s = self.settings
+        raw = s["nav_pinned"] if isinstance(s.get("nav_pinned"), list) \
+            else list(self.NAV_PINNED)
+        return [k for k in raw if k in self._nav_btn_by_key][:self.NAV_PIN_MAX]
+
+    def _nav_collapsed_groups(self):
+        """当前折叠的组名列表：settings 没写过 nav_collapsed 时用方案 A 默认（全折叠）。"""
+        s = self.settings
+        raw = s["nav_collapsed"] if isinstance(s.get("nav_collapsed"), list) \
+            else list(self.NAV_COLLAPSED)
+        return [g for g in raw if g in self._nav_groups]
+
     def _apply_nav_state(self):
-        """按 settings 应用侧栏状态：常用置顶（≤5 项）在最上；折叠组隐藏组内按钮。
-        状态存 settings（nav_collapsed / nav_pinned），重启保持。"""
+        """按 settings 应用侧栏状态：常用置顶在最上；折叠组隐藏组内按钮；
+        组标题带「（可见项数）」；组内项全在常用区时整条组标题不占行。"""
         nv = getattr(self, "_nav_vbox", None)
         if nv is None:
             return
-        pinned = [k for k in (self.settings.get("nav_pinned") or [])
-                  if k in self._nav_btn_by_key][:5]
-        col_set = set(self.settings.get("nav_collapsed") or [])
+        pinned = self._nav_pinned_keys()
+        col_set = set(self._nav_collapsed_groups())
         # rail（图标栏）/ compact（自动窄栏）都不显示置顶区、忽略折叠
         compact = (bool(getattr(self, "_nav_compact", False))
                    or bool(getattr(self, "_nav_rail", False)))
+        wide = (getattr(self, "_nav_mode", None) == "wide")
 
         dyn = list(getattr(self, "_nav_group_lbs", []))
         dyn += [b for _k, b, _n in self._nav_btns]
@@ -1507,22 +1524,38 @@ class MainWindow(FramelessWindow):
             nv.removeWidget(w)
 
         order = []
+        _pin_block = []
         if pinned and not compact:
-            order.append(self._nav_pin_lb)
-            for k in pinned:
-                order.append(self._nav_btn_by_key[k])
+            _pin_block = [self._nav_pin_lb] + [self._nav_btn_by_key[k] for k in pinned]
+        _pin_at = None
         # _nav_items 已经按流水顺序列出每个组标题(g)与每个按钮(b)；
         # 遇到 g 只放组标题（**别**再遍历 g["keys"] —— 否则按钮会被加两次，
         # order 长度翻倍 → insert 位置错位，分页控件混进布局中间）。
         for kind, val in self._nav_items:
             if kind == "g":
                 g = self._nav_groups[val]
-                g["btn"].setText(("▸ %s" if val in col_set else "▾ %s") % val)
+                # 该组实际可见的项：全宽模式下置顶项已挪到「常用」区 → 从组里减掉
+                vis_n = sum(1 for k in g["keys"] if compact or k not in pinned)
+                if vis_n <= 0:
+                    # 组里所有页都在常用区（如默认的「软件与启动」）→ 标题不占行
+                    g["btn"].setVisible(False)
+                    continue
+                g["btn"].setVisible(wide)
+                _arrow = "▸" if (val in col_set and not compact) else "▾"
+                g["btn"].setText("%s %s (%d)" % (_arrow, val, vis_n))
                 order.append(g["btn"])
             else:
                 if val in pinned and not compact:
                     continue
                 order.append(self._nav_btn_by_key[val])
+                # 「概览」固定在最顶，「常用」区紧跟它（不抢在概览前面）
+                if _pin_block and _pin_at is None and val == "overview":
+                    _pin_at = len(order)
+        if _pin_block:
+            if _pin_at is None:
+                order = _pin_block + order
+            else:
+                order[_pin_at:_pin_at] = _pin_block
         at = getattr(self, "_nav_dyn_at", 3)  # 0=顶行(≡) 1=品牌 2=间距
         for w in order:
             nv.insertWidget(at, w)
@@ -1541,7 +1574,7 @@ class MainWindow(FramelessWindow):
 
     def _nav_toggle_group(self, gname):
         """点组标题：折叠 / 展开该组（状态存 settings，重启保持）。"""
-        col = list(self.settings.get("nav_collapsed") or [])
+        col = list(self._nav_collapsed_groups())
         if gname in col:
             col.remove(gname)
         else:
@@ -1551,15 +1584,15 @@ class MainWindow(FramelessWindow):
         self._apply_nav_state()
 
     def _nav_ctx_menu(self, key, btn, pos):
-        """侧栏项右键：固定到顶部 / 取消固定（最多 5 项，存 settings）。"""
+        """侧栏项右键：固定到顶部 / 取消固定（最多 NAV_PIN_MAX 项，存 settings）。"""
         m = QMenu(self)
         style_menu(m, self.dark)
-        pinned = list(self.settings.get("nav_pinned") or [])
+        pinned = list(self._nav_pinned_keys())
         if key in pinned:
             a = m.addAction("取消固定到顶部")
         else:
             a = m.addAction("固定到顶部（常用区）")
-            a.setEnabled(len(pinned) < 5)
+            a.setEnabled(len(pinned) < self.NAV_PIN_MAX)
         act = m.exec(btn.mapToGlobal(pos))
         if act is None or act is not a:
             return
@@ -1567,7 +1600,7 @@ class MainWindow(FramelessWindow):
             pinned.remove(key)
         else:
             pinned.append(key)
-        self.settings["nav_pinned"] = pinned[:5]
+        self.settings["nav_pinned"] = pinned[:self.NAV_PIN_MAX]
         settings_save(self.settings)
         self._apply_nav_state()
 
