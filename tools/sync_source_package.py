@@ -38,8 +38,8 @@ FILES = [
     "floatwin.py", "i18n.py", "locale_en.json",
 ]
 
-# 整目录同步
-DIRS = ["docs", "services", "tests", "web", "pages", "vendor"]
+# 整目录同步（vendor/ 已随 FPS 监测功能移除，不再同步）
+DIRS = ["docs", "services", "tests", "web", "pages"]
 
 # tools/：1.6 可用的工具。ci_deliver 收尾链路 import 了 sync_source_package/make_zip，
 # 所以这俩必须进包，否则源码包里的 ci_deliver.py 跑不起来。
