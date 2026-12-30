@@ -15,8 +15,8 @@ from PySide6.QtWidgets import (QVBoxLayout, QHBoxLayout, QLabel, QCheckBox,
 
 import server as S
 from ui_base import (Page, Tasks, warn, info, confirm, batch_run, copy_text,
-                     attach_reveal, attach_row_menu)
-from ui_kit import btn, card, notice, pill, make_table, select_all_button
+                     attach_reveal, attach_row_menu, reveal_in_explorer)
+from ui_kit import btn, card, notice, pill, make_table, select_all_button, fmt_bytes
 
 
 class AntiCheatPage(Page):
@@ -25,6 +25,7 @@ class AntiCheatPage(Page):
     def __init__(self, win):
         super().__init__(win)
         self.ac_rows = []
+        self.q_rows = []
         self._ac_loaded = False
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 18, 20, 18)
@@ -88,6 +89,38 @@ class AntiCheatPage(Page):
         v.addLayout(b4)
         root.addWidget(f, 1)
 
+        # ---- 卸载隔离区（彻底卸载移出来的旧驱动文件，可在此检查并永久删除）----
+        qf, qv = card("卸载隔离区")
+        _qhint = QLabel(
+            "「彻底卸载」移入这里的旧驱动文件默认保留（不自动销毁）；确认不需要后可在本卡片"
+            "勾选并永久删除（同批次的服务键 .reg 备份一并删除）。删除隔离区不影响以后重装："
+            "下次启动使用 ACE 等反作弊的游戏 / 平台时，会像首次安装一样自动重新安装反作弊组件。")
+        _qhint.setObjectName("Muted")
+        _qhint.setWordWrap(True)
+        qv.addWidget(_qhint)
+        self.tq = make_table(["", "时间", "隔离内容", "大小"], sortable=False,
+                             fit_cols=False,
+                             min_widths={0: 34, 1: 130, 2: 280, 3: 72})
+        self.tq.set_empty_text("隔离区为空（没有待处理的卸载隔离文件）")
+        self.tq.setMinimumHeight(96)
+        self.tq.setMaximumHeight(150)
+        qv.addWidget(self.tq)
+        qb = QHBoxLayout()
+        qb.setSpacing(8)
+        self.btn_q_del = btn("永久删除所选隔离项", "Danger", on_click=self.q_delete,
+                             tip="永久删除隔离区里的旧驱动文件与同批次服务键备份（不可恢复）；"
+                                 "不影响以后重新安装反作弊")
+        qb.addWidget(self.btn_q_del)
+        self.btn_q_open = btn("打开隔离区文件夹", on_click=self.q_open)
+        qb.addWidget(self.btn_q_open)
+        self.btn_q_all = select_all_button(self.tq)
+        qb.addWidget(self.btn_q_all)
+        qb.addStretch(1)
+        self.q_sum = pill("0 批 · 0 B", "")
+        qb.addWidget(self.q_sum)
+        qv.addLayout(qb)
+        root.addWidget(qf)
+
         self.lb_guide = QLabel(
             "每次停用前都会把原始启动类型、延迟自启与运行状态写入记录"
             "（WinToolbox_Data\\state\\anticheat_snapshot.json），"
@@ -104,6 +137,7 @@ class AntiCheatPage(Page):
     # ---------- 生命周期 ----------
     def refresh(self):
         self.btn_scan.setEnabled(False)
+        self._load_quar()
         Tasks.run_cached(self, "ac", S.anticheat_scan, self._got_ac,
                          on_fail=lambda _m: self.btn_scan.setEnabled(True))
 
@@ -194,6 +228,8 @@ class AntiCheatPage(Page):
     def resizeEvent(self, e):
         super().resizeEvent(e)
         QTimer.singleShot(0, self._apply_widths)
+        if getattr(self, "tq", None) is not None:
+            QTimer.singleShot(0, self._apply_quar_widths)
 
     def _apply_widths(self):
         try:
@@ -439,3 +475,141 @@ class AntiCheatPage(Page):
         self.win.idle()
         self.btn_ac_uninstall.setEnabled(self.win.admin_mode)
         warn(self, "%s失败" % act, str(m))
+
+
+    # ---------- 卸载隔离区：列出 / 永久删除 / 打开 ----------
+    def _load_quar(self):
+        try:
+            rows = S.anticheat_quarantine_list() or []
+        except Exception:
+            rows = []
+        self.q_rows = rows
+        self._paint_quar()
+
+    def _paint_quar(self):
+        t = getattr(self, "tq", None)
+        if t is None:
+            return
+        rows = list(getattr(self, "q_rows", []) or [])
+        t.setRowCount(0)
+        for x in rows:
+            i = t.rowCount()
+            t.insertRow(i)
+            cb = QTableWidgetItem()
+            cb.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
+            cb.setCheckState(Qt.Unchecked)
+            cb.setData(Qt.UserRole, x.get("name") or "")
+            cb.setToolTip("勾选后点「永久删除所选隔离项」")
+            t.setItem(i, 0, cb)
+            names = [os.path.basename(f.get("name") or "")
+                     for f in (x.get("files") or [])]
+            short = "、".join(names[:6])
+            if len(names) > 6:
+                short += " 等 %d 个文件" % len(names)
+            vals = [x.get("when") or x.get("name") or "",
+                    "%d 个文件：%s" % (int(x.get("count") or 0), short or "（空）"),
+                    fmt_bytes(x.get("bytes") or 0)]
+            for col, val in enumerate(vals, start=1):
+                it = QTableWidgetItem(str(val))
+                it.setFlags(it.flags() & ~Qt.ItemIsEditable)
+                it.setToolTip(str(val))
+                t.setItem(i, col, it)
+            t.setRowHeight(i, 30)
+        total_b = sum(int(x.get("bytes") or 0) for x in rows)
+        self.q_sum.setText("%d 批 · %s" % (len(rows), fmt_bytes(total_b)))
+        self._apply_quar_widths()
+        b = getattr(self, "btn_q_all", None)
+        if b is not None:
+            try:
+                b._refresh()
+            except Exception:
+                pass
+
+    def _apply_quar_widths(self):
+        try:
+            t = self.tq
+            vb = t.verticalScrollBar()
+            u = max(360, (t.viewport().width() or 700)
+                    - (max(10, vb.sizeHint().width()) if vb.isVisible() else 0))
+            t.horizontalHeader().setStretchLastSection(False)
+            ws = [34, max(120, int(u * 0.22)), max(160, int(u * 0.55))]
+            for c, w in enumerate(ws):
+                t.setColumnWidth(c, w)
+            t.setColumnWidth(3, max(70, u - sum(ws)))
+        except RuntimeError:
+            return
+
+    def _q_checked(self):
+        out = []
+        t = getattr(self, "tq", None)
+        if t is None:
+            return out
+        for r in range(t.rowCount()):
+            it = t.item(r, 0)
+            if it is not None and (it.flags() & Qt.ItemIsUserCheckable) \
+                    and it.checkState() == Qt.Checked:
+                nm = it.data(Qt.UserRole)
+                if nm:
+                    out.append(nm)
+        return out
+
+    def q_delete(self):
+        names = self._q_checked()
+        if not names:
+            return info(self, "请先勾选要删除的隔离项",
+                        "在隔离区表格左侧勾选要永久删除的批次（可先点「全选」），"
+                        "再点「永久删除所选隔离项」。")
+        by = {x.get("name"): x for x in (getattr(self, "q_rows", []) or [])}
+        lines = []
+        for nm in names:
+            x = by.get(nm) or {}
+            fs = "、".join(os.path.basename(f.get("name") or "")
+                          for f in (x.get("files") or [])[:6]) or "（空）"
+            lines.append("· %s —— %d 个文件 %s（%s）"
+                         % (x.get("when") or nm, int(x.get("count") or 0),
+                            fmt_bytes(x.get("bytes") or 0), fs))
+        text = ("将永久删除以下隔离批次（不可恢复；同批次的服务键 .reg 备份一并删除）：\n\n"
+                + "\n".join(lines[:12])
+                + "\n\n注意：只删隔离区里的旧驱动文件与对应备份，不动系统里其它东西。"
+                  "删除后不影响以后重装：下次启动使用 ACE 等反作弊的游戏 / 平台时，"
+                  "会像首次安装一样自动重新安装反作弊组件。\n\n确定永久删除？")
+        if not confirm(self, "永久删除隔离项", text, danger=True):
+            return
+        self.btn_q_del.setEnabled(False)
+        self.win.busy("正在删除隔离项…")
+        Tasks.run(self, lambda: S.anticheat_quarantine_delete(names),
+                  self._q_delete_done,
+                  on_fail=lambda m: self._q_fail(m))
+
+    def _q_delete_done(self, res):
+        self.win.idle()
+        self.btn_q_del.setEnabled(True)
+        res = res or {}
+        lines = []
+        for r in res.get("results") or []:
+            lines.append("%s %s —— %s"
+                         % ("✓" if r.get("ok") else "✗",
+                            r.get("name") or "", r.get("note") or ""))
+        body = (res.get("msg") or "已处理") + ("\n\n" + "\n".join(lines[:20])
+                                              if lines else "")
+        if res.get("ok"):
+            info(self, "已删除隔离项", body)
+        else:
+            warn(self, "隔离项未全部删除", body)
+        self._load_quar()
+
+    def _q_fail(self, m):
+        self.win.idle()
+        self.btn_q_del.setEnabled(True)
+        warn(self, "删除隔离项失败", str(m))
+
+    def q_open(self):
+        p = getattr(S, "ANTICHEAT_QUAR_ROOT", "") or ""
+        if not p:
+            return info(self, "找不到隔离区路径")
+        try:
+            os.makedirs(p, exist_ok=True)
+        except OSError:
+            pass
+        if not reveal_in_explorer(p):
+            info(self, "打开隔离区文件夹失败", p)

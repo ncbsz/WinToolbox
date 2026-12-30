@@ -7043,6 +7043,22 @@
 "勾选左侧复选框，或直接点选一行，再点「彻底卸载」。右键行也有「彻底卸载此组件」入口。": "Tick the checkbox on the left, or simply click a row, then click \"Uninstall Completely\". The row context menu also has \"Uninstall this component\".",
 "会先结束关联进程：%s": "Related processes will be ended first: %s",
 "需重启后生效 %d 项（重启后再点一次「彻底卸载」清理残余）：": "%d item(s) take effect after restart (click \"Uninstall Completely\" again after reboot to clean the rest):",
-"复核仍残留 %d 项：": "%d item(s) still remain after verification:"
+"复核仍残留 %d 项：": "%d item(s) still remain after verification:",
+"卸载隔离区": "Uninstall quarantine",
+"「彻底卸载」移入这里的旧驱动文件默认保留（不自动销毁）；确认不需要后可在本卡片勾选并永久删除（同批次的服务键 .reg 备份一并删除）。删除隔离区不影响以后重装：下次启动使用 ACE 等反作弊的游戏 / 平台时，会像首次安装一样自动重新安装反作弊组件。": "\"Uninstall Completely\" moves old driver files here and keeps them by default (they are not destroyed automatically). When you are sure they are not needed, tick them in this card and delete them permanently (the matching service-key .reg backups are removed too). Deleting the quarantine does NOT affect reinstalling: the next time you launch a game/platform that uses ACE, its anti-cheat components are reinstalled automatically just like a fresh install.",
+"隔离区为空（没有待处理的卸载隔离文件）": "Quarantine is empty (no quarantined uninstall files)",
+"永久删除所选隔离项": "Permanently delete selected",
+"永久删除隔离区里的旧驱动文件与同批次服务键备份（不可恢复）；不影响以后重新安装反作弊": "Permanently delete quarantined old driver files and matching service-key backups (irreversible); does not affect reinstalling anti-cheat later",
+"打开隔离区文件夹": "Open quarantine folder",
+"0 批 · 0 B": "0 batches · 0 B",
+"请先勾选要删除的隔离项": "Please tick the quarantine items to delete first",
+"在隔离区表格左侧勾选要永久删除的批次（可先点「全选」），再点「永久删除所选隔离项」。": "Tick the batches to delete permanently on the left of the quarantine table (or click \"Select All\"), then click \"Permanently delete selected\".",
+"永久删除隔离项": "Permanently delete quarantine items",
+"正在删除隔离项…": "Deleting quarantine items...",
+"已删除隔离项": "Quarantine items deleted",
+"隔离项未全部删除": "Some quarantine items were not deleted",
+"删除隔离项失败": "Failed to delete quarantine items",
+"找不到隔离区路径": "Quarantine folder path not found",
+"打开隔离区文件夹失败": "Failed to open quarantine folder"
 }
 }

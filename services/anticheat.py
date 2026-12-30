@@ -31,7 +31,7 @@ try:
 except ImportError:
     winreg = None
 
-from services._win import (DATA, _reg_backup, is_admin, ps, run)
+from services._win import (DATA, BK_REGISTRY, _reg_backup, is_admin, ps, run)
 from services.software import service_state
 from services.sysctl import disabled_record_add, disabled_record_del
 
@@ -1076,3 +1076,125 @@ def anticheat_uninstall(names, rows=None):
         msg += "；隔离区：%s（未永久删除，可手工移回）" % qdir
     return {"ok": ok_all, "msg": msg, "results": results, "quarantine": qdir,
             "pending": pending, "remaining": remaining}
+
+
+# ------------------------------------------------------------------ 隔离区管理（列出 / 永久删除）
+# 隔离区只是「彻底卸载」移出来的旧驱动文件 + 对应服务键 .reg 备份的暂存处；
+# 删掉它不影响以后重装反作弊：下次启动使用 ACE 等的游戏 / 平台时，由游戏客户端
+# 重新下载并注册全套服务与驱动（本工具没改系统策略 / 权限 / 驱动签名策略）。
+_STAMP_RE = re.compile(r"^\d{8}_\d{6}$")
+
+
+def _fmt_stamp(stamp):
+    try:
+        return time.strftime("%Y-%m-%d %H:%M:%S", time.strptime(stamp, "%Y%m%d_%H%M%S"))
+    except Exception:
+        return stamp
+
+
+def anticheat_quarantine_list():
+    """列出卸载隔离区各批次（只读）。
+
+    每项：{name, when, path, files:[{name,size}], count, bytes, reg_backups:[文件名]}
+    """
+    out = []
+    try:
+        names = os.listdir(QUAR_ROOT)
+    except OSError:
+        return out
+    for nm in sorted(names, reverse=True):
+        if not _STAMP_RE.match(nm):
+            continue
+        d = os.path.join(QUAR_ROOT, nm)
+        if not os.path.isdir(d):
+            continue
+        files, total = [], 0
+        try:
+            for dp, _dn, fs in os.walk(d):
+                for f in sorted(fs):
+                    p = os.path.join(dp, f)
+                    try:
+                        sz = os.path.getsize(p)
+                    except OSError:
+                        sz = 0
+                    files.append({"name": os.path.relpath(p, d), "size": sz})
+                    total += sz
+        except OSError:
+            pass
+        regs = []
+        try:
+            for f in os.listdir(BK_REGISTRY):
+                if f.startswith(nm + "_") and f.lower().endswith(".reg"):
+                    regs.append(f)
+        except OSError:
+            pass
+        out.append({"name": nm, "when": _fmt_stamp(nm), "path": d,
+                    "files": files, "count": len(files), "bytes": total,
+                    "reg_backups": regs})
+    return out
+
+
+def anticheat_quarantine_delete(names):
+    """永久删除所选隔离批次（连同同批次的服务键 .reg 备份），逐项回读确认。
+
+    只允许删 QUAR_ROOT 下符合 <日期_时间> 命名的目录（防路径穿越 / 误删别的目录）。
+    删除隔离区不影响重装反作弊（隔离区只是旧文件的暂存，不参与安装流程）。
+    """
+    names = [str(n) for n in (names or []) if str(n)]
+    if not names:
+        return {"ok": False, "msg": "没有选中要删除的隔离项", "results": [], "freed": 0}
+    root = os.path.abspath(QUAR_ROOT)
+    results = []
+    ok_n = fail_n = 0
+    freed = 0
+    for nm in names:
+        if not _STAMP_RE.match(nm):
+            results.append({"ok": False, "name": nm,
+                            "note": "名称不符合隔离批次格式，已拒绝"})
+            fail_n += 1
+            continue
+        d = os.path.abspath(os.path.join(QUAR_ROOT, nm))
+        if os.path.dirname(d) != root or not os.path.isdir(d):
+            results.append({"ok": False, "name": nm,
+                            "note": "目录不存在或不在隔离区内"})
+            fail_n += 1
+            continue
+        try:
+            sz = sum(os.path.getsize(os.path.join(dp, f))
+                     for dp, _dn, fs in os.walk(d) for f in fs)
+        except OSError:
+            sz = 0
+        try:
+            shutil.rmtree(d)
+        except OSError as e:
+            results.append({"ok": False, "name": nm, "note": "删除失败：%s" % e})
+            fail_n += 1
+            continue
+        if os.path.exists(d):
+            results.append({"ok": False, "name": nm, "note": "删除后复核仍存在"})
+            fail_n += 1
+            continue
+        reg_n = 0
+        try:
+            for f in os.listdir(BK_REGISTRY):
+                if f.startswith(nm + "_") and f.lower().endswith(".reg"):
+                    try:
+                        os.remove(os.path.join(BK_REGISTRY, f))
+                        reg_n += 1
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+        freed += sz
+        ok_n += 1
+        results.append({"ok": True, "name": nm,
+                        "note": "已永久删除（释放 %.1f MB%s）"
+                                % (sz / 1048576.0,
+                                   ("，同时删掉 %d 个服务键备份" % reg_n)
+                                   if reg_n else "")})
+    ok_all = fail_n == 0 and ok_n > 0
+    msg = ("已删除 %d 批隔离文件，释放 %.1f MB" % (ok_n, freed / 1048576.0)) \
+        if ok_n else "删除失败"
+    if fail_n:
+        msg += "，失败 %d 项" % fail_n
+    return {"ok": ok_all, "msg": msg, "results": results, "freed": freed}

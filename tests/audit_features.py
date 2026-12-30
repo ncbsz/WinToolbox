@@ -8559,6 +8559,87 @@ try:
 except Exception as _e107:
     chk(False, "107 反作弊卸载 v2 断言异常：%r" % _e107)
 
+# ---- 108 反作弊隔离区管理（列出 / 勾选永久删除 / 路径护栏 / 不影响重装） ----
+print()
+print("=" * 62)
+print("108 反作弊隔离区管理（列表 / 勾选删除 / 路径护栏 / 不影响重装）")
+print("=" * 62)
+try:
+    chk(callable(getattr(S, "anticheat_quarantine_list", None))
+        and callable(getattr(S, "anticheat_quarantine_delete", None))
+        and str(getattr(S, "ANTICHEAT_QUAR_ROOT", "")).endswith("anticheat_quarantine"),
+        "server 导出 anticheat_quarantine_list / anticheat_quarantine_delete / ANTICHEAT_QUAR_ROOT")
+    _ac_src3 = io.open(os.path.join(_root, "services", "anticheat.py"),
+                       encoding="utf-8").read()
+    _ac_ui3 = io.open(os.path.join(_root, "pages", "anticheat.py"),
+                      encoding="utf-8").read()
+    chk("_STAMP_RE" in _ac_src3 and "anticheat_quarantine_delete" in _ac_src3
+        and "os.path.dirname(d) != root" in _ac_src3,
+        "隔离区删除仅允许 <日期_时间> 批次并校验目录在隔离区内（防路径穿越误删）")
+    chk('card("卸载隔离区")' in _ac_ui3 and "self.tq" in _ac_ui3
+        and "def q_delete(" in _ac_ui3 and "def _load_quar(" in _ac_ui3
+        and "S.anticheat_quarantine_list(" in _ac_ui3
+        and "S.anticheat_quarantine_delete(" in _ac_ui3
+        and "ANTICHEAT_QUAR_ROOT" in _ac_ui3,
+        "反作弊页内置「卸载隔离区」卡片（列表 / 勾选永久删除 / 打开文件夹）")
+    from services import anticheat as _acm108
+    import tempfile as _tf108
+    import shutil as _sh108
+    _td108 = _tf108.mkdtemp(prefix="wtb_q108_")
+    _qbak = {"QUAR_ROOT": _acm108.QUAR_ROOT, "BK_REGISTRY": _acm108.BK_REGISTRY}
+    try:
+        _qr = os.path.join(_td108, "quar")
+        _br = os.path.join(_td108, "reg")
+        os.makedirs(os.path.join(_qr, "20261230_182417", "files"))
+        os.makedirs(os.path.join(_qr, "20261229_101010", "files"))
+        os.makedirs(os.path.join(_qr, "not_a_stamp"))
+        os.makedirs(_br)
+        open(os.path.join(_qr, "20261230_182417", "files", "ACE-ADVT.sys"),
+             "wb").write(b"x" * 1000)
+        open(os.path.join(_qr, "20261229_101010", "files", "ace.bin"),
+             "wb").write(b"y" * 500)
+        open(os.path.join(_br, "20261230_182417_HKLM_Services_ACE-ADVT.reg"),
+             "w").write("reg")
+        open(os.path.join(_br, "20261229_101010_HKLM_Services_X.reg"),
+             "w").write("reg")
+        _acm108.QUAR_ROOT = _qr
+        _acm108.BK_REGISTRY = _br
+        _lst108 = _acm108.anticheat_quarantine_list()
+        chk([x["name"] for x in _lst108] == ["20261230_182417", "20261229_101010"]
+            and _lst108[0]["count"] == 1 and _lst108[0]["bytes"] == 1000
+            and _lst108[0]["reg_backups"] == ["20261230_182417_HKLM_Services_ACE-ADVT.reg"]
+            and "not_a_stamp" not in [x["name"] for x in _lst108],
+            "隔离区列表按批次倒序（时间 / 文件 / 大小 / 关联 .reg 备份），非批次目录不列出")
+        _bad108 = _acm108.anticheat_quarantine_delete(["../evil", "not_a_stamp"])
+        chk(_bad108["ok"] is False and os.path.isdir(os.path.join(_qr, "not_a_stamp"))
+            and os.path.isdir(os.path.join(_qr, "20261230_182417")),
+            "非法批次名被拒绝（路径穿越 / 非批次目录不删）")
+        _del108 = _acm108.anticheat_quarantine_delete(["20261230_182417"])
+        chk(_del108["ok"] is True
+            and not os.path.exists(os.path.join(_qr, "20261230_182417"))
+            and not os.path.exists(os.path.join(
+                _br, "20261230_182417_HKLM_Services_ACE-ADVT.reg"))
+            and os.path.isdir(os.path.join(_qr, "20261229_101010"))
+            and os.path.exists(os.path.join(
+                _br, "20261229_101010_HKLM_Services_X.reg")),
+            "删除所选批次：目录与其同批 .reg 备份一起删，其它批次原样保留")
+        chk("不影响以后重装" in _ac_ui3 and "不影响以后重装" in _ac_src3,
+            "页面与删除说明写明「删除隔离区不影响以后重装反作弊」")
+    finally:
+        _acm108.QUAR_ROOT = _qbak["QUAR_ROOT"]
+        _acm108.BK_REGISTRY = _qbak["BK_REGISTRY"]
+        _sh108.rmtree(_td108, ignore_errors=True)
+    try:
+        import i18n as _I108
+        _I108._load_catalog()
+        chk(_I108._EXACT.get("卸载隔离区") == "Uninstall quarantine"
+            and _I108._EXACT.get("永久删除所选隔离项") == "Permanently delete selected",
+            "英文词库含隔离区卡片译文")
+    except Exception:
+        pass
+except Exception as _e108:
+    chk(False, "108 隔离区管理断言异常：%r" % _e108)
+
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
     for f in FAIL:

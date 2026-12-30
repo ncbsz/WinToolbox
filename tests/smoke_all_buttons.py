@@ -137,6 +137,8 @@ STUBS = {
     "anticheat_uninstall_plan": {"vendors": [], "items": [], "n_service": 0,
                                  "n_file": 0, "n_dir": 0, "total_bytes": 0, "names": []},
     "anticheat_uninstall": {"ok": True, "msg": "stub", "results": []},
+    "anticheat_quarantine_list": [],
+    "anticheat_quarantine_delete": {"ok": True, "msg": "stub", "results": []},
     "reg_delete": (True, ""), "clean_junk": [],
     "residual_clean": {"ok": True, "msg": ["stub"]},
     "policies_fix": {"results": [], "backups": [], "backup_dir": ""},
