@@ -222,14 +222,41 @@ class AntiCheatPage(Page):
                     out.append(nm)
         return out
 
+    def _ac_selected_names(self):
+        """本次操作的目标组件：优先取左侧勾选的项；一项都没勾时，退回表格
+        当前高亮选中的行（用户习惯「点一行再点按钮」，不能只认复选框 —— 之前
+        选中行点「彻底卸载」会弹「请先勾选…」，被吐槽过）。"""
+        names = self._ac_checked()
+        if names:
+            return names
+        rows = set()
+        try:
+            sm = self.t4.selectionModel()
+            if sm is not None:
+                rows = {ix.row() for ix in sm.selectedIndexes()}
+        except Exception:
+            rows = set()
+        if not rows:
+            r = self.t4.currentRow()
+            if r >= 0:
+                rows = {r}
+        out = []
+        for r in sorted(rows):
+            it = self.t4.item(r, 0)
+            nm = it.data(Qt.UserRole) if it is not None else None
+            if nm and nm not in out:
+                out.append(nm)
+        return out
+
     # ---------- 停用 / 恢复 ----------
     def ac_disable(self):
         """停止所选反作弊组件并禁止开机自启（先记原始状态，可还原）。"""
         if not self.win.admin_mode:
             return self._need_admin()
-        names = self._ac_checked()
+        names = self._ac_selected_names()
         if not names:
-            return info(self, "请先勾选要停用的反作弊组件。",
+            return info(self, "请先选中要停用的反作弊组件。",
+                        "勾选左侧复选框，或直接点选一行，再点「关闭所选」。"
                         "未安装的组件不会出现在列表里；引导 / 系统启动的驱动仅查看，不能停用。")
         targets = [n for n in names if (self._ac_by_name(n) or {}).get("can_disable")]
         if not targets:
@@ -261,9 +288,10 @@ class AntiCheatPage(Page):
         """按停用前记录的原始启动类型还原所选反作弊组件。"""
         if not self.win.admin_mode:
             return self._need_admin()
-        names = self._ac_checked()
+        names = self._ac_selected_names()
         if not names:
-            return info(self, "请先勾选要恢复的反作弊组件。")
+            return info(self, "请先选中要恢复的反作弊组件。",
+                        "勾选左侧复选框，或直接点选一行，再点「恢复所选」。")
         targets = [n for n in names if (self._ac_by_name(n) or {}).get("can_restore")]
         if not targets:
             return info(self, "所选项目前没有可恢复的记录。",
@@ -321,10 +349,11 @@ class AntiCheatPage(Page):
     def ac_uninstall(self, names=None):
         if not self.win.admin_mode:
             return self._need_admin()
-        names = list(names or self._ac_checked())
+        names = list(names or self._ac_selected_names())
         if not names:
-            return info(self, "请先勾选要卸载的反作弊组件。",
-                        "未安装的组件不会出现在列表里；右键行也可单独卸载。")
+            return info(self, "请先选中要卸载的反作弊组件。",
+                        "勾选左侧复选框，或直接点选一行，再点「彻底卸载」。"
+                        "右键行也有「彻底卸载此组件」入口。")
         try:
             plan = S.anticheat_uninstall_plan(names, rows=self.ac_rows)
         except Exception as e:
@@ -346,6 +375,9 @@ class AntiCheatPage(Page):
         lines.append("文件：%d 个；目录：%d 个（总 %.1f MB，移入隔离区、不永久删除）"
                      % (len(files), len(dirs),
                         sum(int(x.get("size") or 0) for x in files + dirs) / 1048576.0))
+        _procs = list(plan.get("procs") or [])
+        if _procs:
+            lines.append("会先结束关联进程：%s" % " / ".join(_procs))
         for x in (files + dirs)[:12]:
             lines.append("  · [%s] %s" % ("目录" if x["kind"] == "dir" else "文件",
                                           x["target"]))
@@ -355,7 +387,10 @@ class AntiCheatPage(Page):
                 + "\n".join(lines)
                 + "\n\n说明：\n"
                 "· 需要管理员权限；身份核验未通过的组件会被拒绝。\n"
-                "· 驱动 / 进程占用文件时移入隔离区可能失败 —— 重启后再试或重启后生效。\n"
+                "· 流程：结束关联进程 → 停服务 → 服务键 .reg 备份后 sc delete（SCM 标准删除）"
+                "→ 文件 / 目录移入隔离区 → 逐项回读复核。\n"
+                "· 内核驱动被占用时服务会被系统标记为「重启后删除」，文件也标「需重启后生效」；"
+                "重启后再点一次「彻底卸载」即可清理残余。\n"
                 "· 不动游戏本体与共享平台目录（如完美世界竞技平台目录只移走 MessageTransfer.sys）。\n"
                 "· 游戏 / 平台下次启动时可能重新安装反作弊组件。\n"
                 "· 隔离区：WinToolbox_Data\\state\\anticheat_quarantine\\<时间>，可手工移回。\n\n"
@@ -374,12 +409,25 @@ class AntiCheatPage(Page):
         res = res or {}
         lines = []
         for r in res.get("results") or []:
+            mark = "✓" if r.get("ok") else "✗"
+            if r.get("pending"):
+                mark = "…"
             lines.append("%s [%s] %s —— %s"
-                         % ("✓" if r.get("ok") else "✗",
-                            {"service": "服务键", "file": "文件", "dir": "目录"}.get(
-                                r.get("kind"), r.get("kind") or ""),
+                         % (mark,
+                            {"service": "服务键", "file": "文件", "dir": "目录",
+                             "proc": "进程"}.get(r.get("kind"), r.get("kind") or ""),
                             r.get("target") or "", r.get("note") or ""))
-        body = (res.get("msg") or "已处理") + ("\n\n" + "\n".join(lines[:36])
+        _pend = list(res.get("pending") or [])
+        _rem = list(res.get("remaining") or [])
+        if _pend:
+            lines.append("")
+            lines.append("需重启后生效 %d 项（重启后再点一次「彻底卸载」清理残余）：" % len(_pend))
+            lines += ["  … %s" % x for x in _pend[:12]]
+        if _rem:
+            lines.append("")
+            lines.append("复核仍残留 %d 项：" % len(_rem))
+            lines += ["  · %s" % x for x in _rem[:12]]
+        body = (res.get("msg") or "已处理") + ("\n\n" + "\n".join(lines[:42])
                                               if lines else "")
         if res.get("ok"):
             info(self, "卸载完成", body)

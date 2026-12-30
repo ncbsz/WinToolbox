@@ -31,7 +31,7 @@ try:
 except ImportError:
     winreg = None
 
-from services._win import (DATA, _reg_backup, is_admin, ps, reg_delete, run)
+from services._win import (DATA, _reg_backup, is_admin, ps, run)
 from services.software import service_state
 from services.sysctl import disabled_record_add, disabled_record_del
 
@@ -729,7 +729,25 @@ def anticheat_restore(name):
     return {"ok": True, "msg": note}
 
 
-# ------------------------------------------------------------------ 彻底卸载（删服务键 + 隔离文件）
+# ------------------------------------------------------------------ 彻底卸载（按厂商族）
+#
+# 设计参考（只借鉴流程与边界，没有复用代码）：
+#   · anujkoranga2402/ace-anticheatexpert-uninstaller（2026-10，无 license 声明）：
+#       「Scan 只读预览 → 逐项确认 → 删除 → 汇总报告」三段式；删除前对每项名字
+#       重新精确校验（无通配删除）；服务 sc stop 停不下来时走 sc delete 让 SCM
+#       在重启后收尾（1072 = 已标记待删除）；驱动文件对应的服务还没注销就跳过，
+#       提示重启后再跑；目录删不掉重试并标「需重启」。
+#   · Frankfurt525414/Anti-Cheat-Removers（MIT）：按厂商逐个 停服务 → sc delete →
+#       taskkill 关联进程 → 删驱动 / 目录 / 注册表键。
+#   · yourpovv/VAN-Uninstaller（MIT）：先结束用户态进程 → 停服务 → sc delete →
+#       再删安装目录 → 提示重启 Riot。
+#   · 开源批量卸载器（Apache-2.0，GitHub 2.3 万★）：卸载前先备份（注册表导出 / 还原点）、
+#       结束后扫描残留并复核。
+#
+# 本实现的边界（比上面脚本更保守）：不永久删除任何文件（移入隔离区可手工移回）；
+# 只对身份核验通过（镜像存在 + 有效签名 + 签名者匹配厂商）的组件动手；
+# 不动游戏本体与共享平台目录（如完美世界竞技平台只移走 MessageTransfer.sys）。
+
 
 def _dir_stats(d):
     total, cnt = 0, 0
@@ -765,11 +783,24 @@ def _backup_service_key(name, stamp):
         return ""
 
 
+# 最近一次 sc delete 的退出码（1072=已标记待删除，重启后由 SCM 收尾；1060=本就不存在）
+_SVC_DEL_RC = {}
+
+
 def _delete_service_key(name):
+    """通过 SCM 删服务：`sc delete <name>`（不裸删注册表 Services 键 —— 裸删会让
+    SCM 缓存 / 正在运行的驱动状态不一致，见 ACE-Uninstaller 的做法）。
+    返回 True = 已删 / 本就不存在；False = 失败或已标记待删除（看 _SVC_DEL_RC）。"""
     try:
-        return bool(reg_delete(r"HKLM\SYSTEM\CurrentControlSet\Services\%s" % name, ""))
+        rc, _out = run(["sc", "delete", name], timeout=30)
     except Exception:
-        return False
+        rc = -1
+    try:
+        rc = int(rc)
+    except (TypeError, ValueError):
+        rc = -1
+    _SVC_DEL_RC[name] = rc
+    return rc in (0, 1060)
 
 
 def anticheat_uninstall_plan(names, rows=None):
@@ -850,12 +881,19 @@ def anticheat_uninstall_plan(names, rows=None):
                  if not (x["kind"] == "file"
                          and any(os.path.normcase(x["target"]).startswith(d)
                                  for d in dir_prefixes))]
+    # 卸载前要结束的关联用户态进程（按所选组件汇总；确认框会列出来）
+    procs = []
+    for nm in names:
+        for p in ((by_name.get(nm) or {}).get("procs") or ()):
+            if p not in procs:
+                procs.append(p)
     return {"vendors": vendors, "items": items,
             "n_service": sum(1 for x in items if x["kind"] == "service"),
             "n_file": sum(1 for x in items if x["kind"] == "file"),
             "n_dir": sum(1 for x in items if x["kind"] == "dir"),
             "total_bytes": sum(x["size"] for x in items
                                if x["kind"] in ("file", "dir")),
+            "procs": procs,
             "names": names}
 
 
@@ -879,47 +917,70 @@ def _move_to_quarantine(path, qdir, sub):
 
 
 def anticheat_uninstall(names, rows=None):
-    """彻底卸载所选组件（按厂商族）：删除服务注册表键（先 .reg 备份）+ 把
-    驱动/程序文件与专属目录移入隔离区（不永久销毁，可手工移回）。
+    """彻底卸载所选组件（按厂商族）：结束关联进程 → 停服务并 SCM 删除服务 →
+    把驱动/程序文件与专属目录移入隔离区（不永久销毁，可手工移回）→ 收尾复核。
 
-    安全闸：需要管理员；身份核验未通过的组件拒绝卸载；服务键备份失败则
-    不删该键；只动已知反作弊位置，不动游戏本体与共享平台目录。
+    顺序与边界参考本节开头的开源实现（进程 → 服务 → 文件 → 复核）。
+    安全闸：需要管理员；身份核验未通过的组件拒绝卸载；服务 .reg 备份失败则不删；
+    只动已知反作弊位置，不动游戏本体与共享平台目录。
+    返回 {ok, msg, results, quarantine, pending, remaining}：
+      pending   = 需重启后生效的项（服务已标记删除 / 文件被占用 / 对应服务待重启）
+      remaining = 复核后仍在的项（不含 pending）
     """
     names = [str(n) for n in (names or []) if str(n)]
     if not names:
-        return {"ok": False, "msg": "没有选中任何反作弊组件", "results": []}
+        return {"ok": False, "msg": "没有选中任何反作弊组件", "results": [],
+                "pending": [], "remaining": []}
     if not is_admin():
         return {"ok": False, "msg": "需要管理员权限（删除服务注册表键与驱动文件）",
-                "results": []}
+                "results": [], "pending": [], "remaining": []}
     if rows is None:
         rows = anticheat_scan()
     by_name = {r.get("name"): r for r in (rows or [])}
     sel = [by_name[n] for n in names if n in by_name]
     if not sel:
         return {"ok": False, "msg": "所选组件不在扫描结果中（未安装或名单外）",
-                "results": []}
+                "results": [], "pending": [], "remaining": []}
     bad = [r["name"] for r in sel if not r.get("identity_ok")]
     if bad:
         return {"ok": False,
                 "msg": "身份核验未通过，拒绝卸载：%s（请核对官方安装包或走官方卸载流程）"
                        % "、".join(bad),
-                "results": []}
+                "results": [], "pending": [], "remaining": []}
     plan = anticheat_uninstall_plan(names, rows=rows)
     if not plan["items"]:
-        return {"ok": False, "msg": "没有找到可卸载的服务 / 文件", "results": []}
+        return {"ok": False, "msg": "没有找到可卸载的服务 / 文件", "results": [],
+                "pending": [], "remaining": []}
     stamp = time.strftime("%Y%m%d_%H%M%S")
     qdir = os.path.join(QUAR_ROOT, stamp)
-    results = []
-    svc_ok = svc_fail = 0
-    # 1) 服务键：停（尽力）→ .reg 备份 → 删键 → 回读
+    results, pending = [], []
+    svc_ok = svc_pend = svc_fail = 0
+    file_ok = file_pend = file_fail = 0
+    moved_bytes = 0
+
+    # 0) 先结束关联的用户态进程（否则它们占着目录 / 文件，后面必然移不走）
+    procs = list(plan.get("procs") or [])
+    if procs:
+        pids = _proc_pids_for(procs)
+        if pids:
+            kr = _kill_pids(pids) or {}
+            k_ok = len(kr.get("ok") or [])
+            k_bad = len(kr.get("fail") or []) + len(kr.get("protected") or [])
+            results.append({"ok": k_bad == 0, "kind": "proc",
+                            "target": " / ".join(procs),
+                            "note": "已结束关联进程 %d 个%s"
+                                    % (k_ok, ("，%d 个未结束或受保护" % k_bad)
+                                       if k_bad else "")})
+
+    # 1) 服务：停（尽力）→ .reg 备份 → sc delete → 回读
+    #    还没消失分两种：已标记待删除（1072）/ 停不下来（内核驱动占用）→ 需重启；
+    #    其余才算失败。
+    still_svc = set()          # 仍留在系统里的服务名（小写）→ 对应驱动文件标「待重启」
     for it in plan["items"]:
         if it["kind"] != "service":
             continue
         nm = it["target"]
-        try:
-            run(["sc", "stop", nm], timeout=45)
-        except Exception:
-            pass
+        stop_ok, stop_why = _stop(nm)
         if not _service_key_exists(nm):
             results.append({"ok": True, "kind": "service", "target": nm,
                             "note": "服务键已不存在，跳过"})
@@ -930,26 +991,49 @@ def anticheat_uninstall(names, rows=None):
             results.append({"ok": False, "kind": "service", "target": nm,
                             "note": "注册表备份失败，未删除（安全起见跳过）"})
             svc_fail += 1
+            still_svc.add(nm.lower())
             continue
-        if _delete_service_key(nm) and not _service_key_exists(nm):
+        ok_del = bool(_delete_service_key(nm))
+        rc = _SVC_DEL_RC.get(nm)
+        gone = not _service_key_exists(nm)
+        if gone:
             results.append({"ok": True, "kind": "service", "target": nm,
-                            "note": "已删除服务键（备份 %s）" % os.path.basename(bk)})
+                            "note": "已删除服务（sc delete；备份 %s）" % os.path.basename(bk)})
             svc_ok += 1
             try:
                 disabled_record_del("service", name=nm)
             except Exception:
-                pass
+                pass                        # 刻意静默：附加记录失败不影响主结果
+            continue
+        if rc == 1072 or ok_del or not stop_ok:
+            pending.append(nm)
+            still_svc.add(nm.lower())
+            results.append({"ok": True, "kind": "service", "target": nm,
+                            "pending": True,
+                            "note": "已标记删除，需重启后生效（%s）"
+                                    % ("系统提示 1072 等待删除" if rc == 1072
+                                       else (stop_why or "服务仍被占用"))})
+            svc_pend += 1
         else:
             results.append({"ok": False, "kind": "service", "target": nm,
-                            "note": "删除服务键失败（权限不足或被保护）"})
+                            "note": "删除服务失败（权限不足或被保护%s）"
+                                    % (("：" + stop_why) if stop_why else "")})
             svc_fail += 1
-    # 2) 文件 / 目录：移入隔离区
-    file_ok = file_fail = 0
-    moved_bytes = 0
+            still_svc.add(nm.lower())
+
+    # 2) 文件 / 目录：移入隔离区；对应服务还挂着的文件直接标「待重启」
     for it in plan["items"]:
         if it["kind"] not in ("file", "dir"):
             continue
         target = it["target"]
+        base = os.path.splitext(os.path.basename(target.rstrip("\\/")))[0].lower()
+        if it["kind"] == "file" and base in still_svc:
+            pending.append(target)
+            results.append({"ok": True, "kind": "file", "target": target,
+                            "pending": True,
+                            "note": "对应服务还挂着（待重启移除），重启后再清理此文件"})
+            file_pend += 1
+            continue
         ok, dest, why = _move_to_quarantine(
             target, qdir, "dirs" if it["kind"] == "dir" else "files")
         if ok:
@@ -960,15 +1044,35 @@ def anticheat_uninstall(names, rows=None):
         else:
             file_fail += 1
             note = "移入隔离区失败：%s" % (why or "被占用 / 权限不足")
-            if it["kind"] == "file":
-                note += "（驱动/进程占用时重启后再试，或先停用后重启）"
+            note += "（重启后再点一次「彻底卸载」清理残余）"
             results.append({"ok": False, "kind": it["kind"], "target": target,
                             "note": note})
-    ok_all = (svc_fail + file_fail) == 0 and (svc_ok + file_ok) > 0
+
+    # 3) 收尾复核：逐项回读，仍在且不在 pending 里的列进 remaining
+    remaining = []
+    for it in plan["items"]:
+        t = it["target"]
+        try:
+            alive = (_service_key_exists(t) if it["kind"] == "service"
+                     else os.path.exists(t))
+        except Exception:
+            alive = False
+        if alive and t not in pending:
+            remaining.append(t)
+
+    ok_all = (svc_fail + file_fail) == 0 and \
+        (svc_ok + svc_pend + file_ok + file_pend) > 0
     msg = ("已卸载：删除服务键 %d 个、隔离文件/目录 %d 项（%.1f MB）"
            % (svc_ok, file_ok, moved_bytes / 1048576.0))
+    if svc_pend or file_pend:
+        msg += "；另有 %d 项需重启后生效" % (svc_pend + file_pend)
     if svc_fail or file_fail:
         msg += "，失败 %d 项" % (svc_fail + file_fail)
+    if remaining:
+        msg += "；复核仍有 %d 项残留（重启后再点一次彻底卸载）" % len(remaining)
+    elif svc_pend or file_pend:
+        msg += "；重启后再点一次「彻底卸载」清理残余"
     if file_ok:
         msg += "；隔离区：%s（未永久删除，可手工移回）" % qdir
-    return {"ok": ok_all, "msg": msg, "results": results, "quarantine": qdir}
+    return {"ok": ok_all, "msg": msg, "results": results, "quarantine": qdir,
+            "pending": pending, "remaining": remaining}

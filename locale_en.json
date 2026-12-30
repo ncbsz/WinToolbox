@@ -7034,6 +7034,15 @@
 "硬件与性能": "Hardware & Performance",
 "维护与修复": "Maintenance & Repair",
 "软件与启动": "Software & Startup",
-"系统与安全": "System & Security"
+"系统与安全": "System & Security",
+"请先选中要停用的反作弊组件。": "Please select the anti-cheat component to disable.",
+"勾选左侧复选框，或直接点选一行，再点「关闭所选」。未安装的组件不会出现在列表里；引导 / 系统启动的驱动仅查看，不能停用。": "Tick the checkbox on the left, or simply click a row, then click \"Disable Selected\". Components that are not installed do not appear in the list; boot/system-start drivers are view-only and cannot be disabled.",
+"请先选中要恢复的反作弊组件。": "Please select the anti-cheat component to restore.",
+"勾选左侧复选框，或直接点选一行，再点「恢复所选」。": "Tick the checkbox on the left, or simply click a row, then click \"Restore Selected\".",
+"请先选中要卸载的反作弊组件。": "Please select the anti-cheat component to uninstall.",
+"勾选左侧复选框，或直接点选一行，再点「彻底卸载」。右键行也有「彻底卸载此组件」入口。": "Tick the checkbox on the left, or simply click a row, then click \"Uninstall Completely\". The row context menu also has \"Uninstall this component\".",
+"会先结束关联进程：%s": "Related processes will be ended first: %s",
+"需重启后生效 %d 项（重启后再点一次「彻底卸载」清理残余）：": "%d item(s) take effect after restart (click \"Uninstall Completely\" again after reboot to clean the rest):",
+"复核仍残留 %d 项：": "%d item(s) still remain after verification:"
 }
 }

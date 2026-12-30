@@ -8454,6 +8454,111 @@ try:
 except Exception as _e106:
     chk(False, "106 侧栏方案 A 断言异常：%r" % _e106)
 
+# ---- 107 反作弊彻底卸载 v2：选中行兜底 + sc delete + 重启待生效 + 复核 ----
+print()
+print("=" * 62)
+print("107 反作弊彻底卸载 v2（选中行兜底 + SCM sc delete + 重启待生效 + 复核）")
+print("=" * 62)
+try:
+    _ac_src2 = io.open(os.path.join(_root, "services", "anticheat.py"),
+                       encoding="utf-8").read()
+    _ac_ui2 = io.open(os.path.join(_root, "pages", "anticheat.py"),
+                      encoding="utf-8").read()
+    chk('"sc", "delete"' in _ac_src2 and "1072" in _ac_src2
+        and '"pending"' in _ac_src2 and '"remaining"' in _ac_src2,
+        "彻底卸载走 SCM sc delete（1072 标待重启），结果带 pending / remaining")
+    chk("ace-anticheatexpert-uninstaller" in _ac_src2
+        and "Anti-Cheat-Removers" in _ac_src2 and "VAN-Uninstaller" in _ac_src2
+        and "开源批量卸载器" in _ac_src2,
+        "卸载实现注明参考的开源项目（ACE-Uninstaller / Anti-Cheat-Removers / VAN-Uninstaller / 开源批量卸载器）")
+    chk("def _ac_selected_names(" in _ac_ui2
+        and _ac_ui2.count("self._ac_selected_names()") >= 3
+        and "selectedIndexes" in _ac_ui2,
+        "停用 / 恢复 / 卸载统一走 _ac_selected_names：勾选优先，没勾退回选中行")
+    import pages.anticheat as _ACPage107
+    from PySide6.QtWidgets import QTableWidget as _QTW107, QTableWidgetItem as _QTWI107
+    from PySide6.QtCore import Qt as _Qt107
+    _t107 = _QTW107(3, 2)
+    for _i, _nm in enumerate(("ACE-ADVT", "MessageTransfer", "EasyAntiCheat")):
+        _it = _QTWI107()
+        _it.setFlags(_Qt107.ItemIsUserCheckable | _Qt107.ItemIsEnabled)
+        _it.setData(_Qt107.UserRole, _nm)
+        _t107.setItem(_i, 0, _it)
+        _t107.setItem(_i, 1, _QTWI107("v"))
+
+    class _St107:
+        def __init__(self, t):
+            self.t4 = t
+
+        def _ac_checked(self):
+            out = []
+            for _r in range(self.t4.rowCount()):
+                _x = self.t4.item(_r, 0)
+                if _x is not None and (_x.flags() & _Qt107.ItemIsUserCheckable) \
+                        and _x.checkState() == _Qt107.Checked:
+                    out.append(_x.data(_Qt107.UserRole))
+            return out
+
+    _s107 = _St107(_t107)
+    _t107.setCurrentCell(1, 1)
+    _t107.selectRow(1)
+    _sel107 = _ACPage107.AntiCheatPage._ac_selected_names(_s107)
+    chk(_sel107 == ["MessageTransfer"],
+        "选中行不勾复选框 → _ac_selected_names 仍拿到该行名称（%s）" % _sel107)
+    _t107.item(0, 0).setCheckState(_Qt107.Checked)
+    _sel107b = _ACPage107.AntiCheatPage._ac_selected_names(_s107)
+    chk(_sel107b == ["ACE-ADVT"], "勾选优先于选中行（%s）" % _sel107b)
+
+    # 重启待生效：sc delete 返回 1072（已标记待删除）→ pending 里有它、ok 不算失败
+    from services import anticheat as _acm107
+    import tempfile as _tf107
+    import shutil as _sh107
+    _td107 = _tf107.mkdtemp(prefix="wtb_ac107_")
+    _bak107 = {k: getattr(_acm107, k) for k in (
+        "is_admin", "_stop", "_proc_pids_for", "_service_key_exists",
+        "_backup_service_key", "_delete_service_key", "QUAR_ROOT")}
+    _env107 = {k: os.environ.get(k) for k in (
+        "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "SystemRoot")}
+    try:
+        os.environ["ProgramFiles"] = os.path.join(_td107, "PF")
+        os.environ["ProgramFiles(x86)"] = os.path.join(_td107, "PF86")
+        os.environ["ProgramData"] = os.path.join(_td107, "PD")
+        os.environ["SystemRoot"] = os.path.join(_td107, "WIN")
+        _acm107.QUAR_ROOT = os.path.join(_td107, "quar")
+        _rows107 = [{"name": "EasyAntiCheat", "vendor": "Easy Anti-Cheat",
+                     "image_path": os.path.join(_td107, "x", "EasyAntiCheat.exe"),
+                     "identity_ok": True, "display": "EAC", "img": "x",
+                     "procs": ["EasyAntiCheat.exe"]}]
+        _acm107.is_admin = lambda: True
+        _acm107._stop = lambda n: (False, "驱动运行中无法停止")
+        _acm107._proc_pids_for = lambda names: []
+        _acm107._service_key_exists = lambda n: True
+        _bk107 = os.path.join(_td107, "svc.reg")
+        open(_bk107, "w").write("reg")
+        _acm107._backup_service_key = lambda n, st: _bk107
+
+        def _del107(n):
+            _acm107._SVC_DEL_RC[n] = 1072
+            return False
+
+        _acm107._delete_service_key = _del107
+        _res107 = _acm107.anticheat_uninstall(["EasyAntiCheat"], rows=_rows107)
+        chk(_res107.get("ok") is True and _res107.get("pending") == ["EasyAntiCheat"]
+            and "重启" in (_res107.get("msg") or "")
+            and _res107.get("remaining") == [],
+            "sc delete 返回 1072 → 归为「需重启后生效」而不是失败，msg 提示重启后再点")
+    finally:
+        for _k, _v in _bak107.items():
+            setattr(_acm107, _k, _v)
+        for _k, _v in _env107.items():
+            if _v is None:
+                os.environ.pop(_k, None)
+            else:
+                os.environ[_k] = _v
+        _sh107.rmtree(_td107, ignore_errors=True)
+except Exception as _e107:
+    chk(False, "107 反作弊卸载 v2 断言异常：%r" % _e107)
+
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
     for f in FAIL:
