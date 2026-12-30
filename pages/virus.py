@@ -19,7 +19,8 @@ from PySide6.QtWidgets import (QVBoxLayout, QHBoxLayout, QWidget, QLabel,
 
 import server as S
 import theme as T
-from ui_base import Page, Tasks, ScanCtl, warn, info, copy_text, attach_reveal
+from ui_base import (Page, Tasks, ScanCtl, warn, info, confirm, copy_text,
+                     attach_reveal)
 from ui_kit import btn, card, notice, make_table, fill_table, pill, fmt_bytes
 from ui_widgets import restyle
 
@@ -45,6 +46,15 @@ class VirusPage(Page):
         self.btn_copy = btn("复制报告", on_click=self.copy_report)
         self.btn_copy.setEnabled(False)
         bar.addWidget(self.btn_copy)
+        self.btn_contain = btn("止血所选（拆自启）", on_click=self.contain_selected,
+                               tip="只拆自启入口（Run 值 / 计划任务 / 启动文件夹 / 服务），"
+                                   "先备份可还原；不删文件、不结束进程")
+        self.btn_contain.setEnabled(False)
+        bar.addWidget(self.btn_contain)
+        self.btn_restore = btn("恢复止血", on_click=self.restore_contain,
+                               tip="按止血快照把拆掉的自启入口还原")
+        self.btn_restore.setEnabled(False)
+        bar.addWidget(self.btn_restore)
         bar.addStretch(1)
         self.pill = pill("未排查", "")
         bar.addWidget(self.pill)
@@ -52,7 +62,7 @@ class VirusPage(Page):
 
         root.addWidget(notice(
             "只读取证：枚举自启入口并对文件做签名/属性/元数据/SHA-256 交叉比对；"
-            "不删文件、不结束进程、不改系统。", "info"))
+            "「止血所选」只拆自启入口（先备份可还原），不删文件、不结束进程。", "info"))
 
         self.prog_row = QWidget()
         pr = QHBoxLayout(self.prog_row)
@@ -80,7 +90,7 @@ class VirusPage(Page):
         # ---- 可疑项 ----
         f1, v1 = card("可疑项（按证据强度排序：高危 / 可疑 / 提示）")
         self.tb = make_table(["级别", "名称", "自启通道", "位置", "证据"],
-                             fit_cols=False)
+                             fit_cols=False, multi=True)
         self.tb.set_empty_text("还没有排查结果 —— 点上方「开始排查」")
         self.tb.setMinimumHeight(220)
         attach_reveal(self.tb, self._reveal)
@@ -119,8 +129,10 @@ class VirusPage(Page):
         self.tb_ev.setRowCount(0)
         self.prog_row.setVisible(False)
         self.btn_copy.setEnabled(False)
+        self.btn_contain.setEnabled(False)
         self.pill.setText("未排查")
         restyle(self.pill, "Pill")
+        self._refresh_restore_btn()
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -310,6 +322,8 @@ class VirusPage(Page):
             self.pill.setText("未发现可疑项")
             restyle(self.pill, "PillOk")
         self.btn_copy.setEnabled(True)
+        self.btn_contain.setEnabled(bool(findings))
+        self._refresh_restore_btn()
         self._apply_widths()
         # 刚填表时布局可能尚未稳定（viewport 宽度偏小 → 列算窄、行高被撑满）；
         # 补一拍按最终宽度重算列宽与行高
@@ -377,3 +391,140 @@ class VirusPage(Page):
             return warn(self, "复制失败", "生成报告出错：%r" % e)
         self.btn_copy.setText("已复制")
         QTimer.singleShot(1200, lambda: self.btn_copy.setText("复制报告"))
+
+    # ---------- 一键止血（只拆自启入口，可逆） ----------
+    def _selected_findings(self):
+        rows = sorted({it.row() for it in self.tb.selectedItems()})
+        if not rows:
+            r = self.tb.currentRow()
+            if r >= 0:
+                rows = [r]
+        out = []
+        for r in rows:
+            if 0 <= r < len(self._rows):
+                out.append(self._rows[r])
+        return out
+
+    def _refresh_restore_btn(self):
+        try:
+            st = S.virus_contain_list()
+            n = int(st.get("active") or 0)
+        except Exception:
+            n = 0
+        self.btn_restore.setText("恢复止血（%d）" % n if n else "恢复止血")
+        self.btn_restore.setEnabled(n > 0)
+
+    def contain_selected(self):
+        if not self._res:
+            return info(self, "还没有排查结果", "请先点「开始排查」。")
+        fs = self._selected_findings()
+        if not fs:
+            return info(self, "请先选中可疑项",
+                        "在列表里点选要止血的项（可按住 Ctrl / Shift 多选），"
+                        "再点「止血所选（拆自启）」。")
+        try:
+            plan = S.virus_contain_plan(fs)
+        except Exception as e:
+            return warn(self, "生成止血计划失败", "%r" % e)
+        lines, n_ops, n_unsup = [], 0, 0
+        for pk in plan or []:
+            for op in pk.get("ops") or []:
+                if op.get("supported"):
+                    n_ops += 1
+                    lines.append("· %s —— %s%s"
+                                 % (op.get("target") or "",
+                                    op.get("action") or "",
+                                    "（需管理员）" if op.get("need_admin") else ""))
+                else:
+                    n_unsup += 1
+                    lines.append("· %s —— 不支持自动处置：%s"
+                                 % (op.get("target") or "", op.get("reason") or ""))
+        if not n_ops:
+            return info(self, "没有可自动处置的自启入口",
+                        "\n".join(lines[:20]) or "所选项目没有可拆的自启入口。")
+        text = ("将只拆掉以下自启入口（不删文件、不结束进程；原始状态会写入快照，"
+                "可点「恢复止血」还原）：\n\n" + "\n".join(lines[:24]))
+        if len(lines) > 24:
+            text += "\n… 另有 %d 项" % (len(lines) - 24)
+        if n_unsup:
+            text += ("\n\n注意：上面标「不支持自动处置」的 %d 项不会改动，"
+                     "请按「复制报告」里的顺序手工处理。" % n_unsup)
+        text += ("\n\n注意：止血只拆自启入口、不等于查杀；若未以管理员身份运行，"
+                 "需要管理员权限的项会失败并如实报告。")
+        if not confirm(self, "拆自启止血", text, danger=True):
+            return
+        self.btn_contain.setEnabled(False)
+        self.win.busy("正在拆自启入口…")
+        Tasks.run(self, lambda: S.virus_contain_apply(fs),
+                  self._contain_done,
+                  on_fail=lambda m: self._contain_fail("止血", m))
+
+    def _contain_done(self, res):
+        self.win.idle()
+        res = res or {}
+        lines = []
+        for r in res.get("results") or []:
+            lines.append("【%s】" % (r.get("finding") or ""))
+            for x in r.get("done") or []:
+                lines.append("  ✓ " + x)
+            for x in r.get("failed") or []:
+                lines.append("  ✗ " + x)
+            for x in r.get("skipped") or []:
+                lines.append("  – " + x)
+        msg = res.get("msg") or "已处理"
+        body = msg + ("\n\n" + "\n".join(lines[:30]) if lines else "")
+        if res.get("ok"):
+            info(self, "止血完成", body)
+        else:
+            warn(self, "止血未全部成功", body)
+        self._refresh_restore_btn()
+        self.scan()
+
+    def restore_contain(self):
+        try:
+            st = S.virus_contain_list()
+        except Exception as e:
+            return warn(self, "读取止血记录失败", "%r" % e)
+        entries = [e for e in (st.get("entries") or []) if not e.get("restored")
+                   and int(e.get("n_unrestored") or 0) > 0]
+        if not entries:
+            return info(self, "没有可恢复的止血记录",
+                        "「止血所选」拆掉的自启入口才会记录在原位置。")
+        lines = ["· %s  %s（%s，%d 项改动）"
+                 % (e.get("at") or "", e.get("finding") or "",
+                    e.get("path") or "", int(e.get("n_unrestored") or 0))
+                 for e in entries[:16]]
+        text = ("将按快照把以下止血记录还原成原样：\n\n" + "\n".join(lines) +
+                "\n\n还原会把 Run 值写回、计划任务重新启用、隔离区文件移回启动文件夹、"
+                "服务启动类型改回原值。")
+        if not confirm(self, "恢复止血", text, danger=False):
+            return
+        self.btn_restore.setEnabled(False)
+        self.win.busy("正在还原止血记录…")
+        Tasks.run(self, S.virus_contain_restore, self._restore_done,
+                  on_fail=lambda m: self._contain_fail("恢复止血", m))
+
+    def _restore_done(self, res):
+        self.win.idle()
+        res = res or {}
+        lines = []
+        for r in res.get("results") or []:
+            for x in r.get("done") or []:
+                lines.append("  ✓ " + x)
+            for x in r.get("failed") or []:
+                lines.append("  ✗ " + x)
+        body = (res.get("msg") or "已处理") + ("\n\n" + "\n".join(lines[:30])
+                                              if lines else "")
+        if res.get("ok"):
+            info(self, "已恢复止血", body)
+        else:
+            warn(self, "恢复止血未全部成功", body)
+        self._refresh_restore_btn()
+        self.scan()
+
+    def _contain_fail(self, act, m):
+        self.win.idle()
+        self._refresh_restore_btn()
+        if self._res is not None:
+            self.btn_contain.setEnabled(bool(self._rows))
+        warn(self, "%s失败" % act, str(m))

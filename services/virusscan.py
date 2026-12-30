@@ -1063,6 +1063,7 @@ def analyze(collected):
         refs = []
         for it in its:
             refs.append({"channel": it.get("channel") or "",
+                         "kind": it.get("kind") or "",
                          "name": it.get("name") or "",
                          "label": it.get("label") or "",
                          "loc": it.get("loc") or "",

@@ -8431,6 +8431,118 @@ try:
 except Exception as _e104:
     chk(False, "104 病毒排查断言异常：%r" % _e104)
 
+# ---- 105 病毒排查「一键止血」：只拆自启入口（先备份可逆）、不删文件不杀进程 ----
+try:
+    for _fn105 in ("virus_contain_plan", "virus_contain_apply",
+                   "virus_contain_restore", "virus_contain_list"):
+        chk(callable(getattr(S, _fn105, None)), "server 导出 %s" % _fn105)
+    _vcn_src = io.open(os.path.join(_root, "services", "viruscontain.py"),
+                       encoding="utf-8").read()
+    _vcn_ast = ast.parse(_vcn_src)
+    _vcn_calls = []
+    for _n in ast.walk(_vcn_ast):
+        if isinstance(_n, ast.Call) and isinstance(_n.func, ast.Attribute):
+            _vcn_calls.append(_n.func.attr)
+        if isinstance(_n, ast.Call) and isinstance(_n.func, ast.Name):
+            _vcn_calls.append(_n.func.id)
+    chk(not any(x in _vcn_calls for x in ("TerminateProcess", "taskkill", "kill",
+                                          "rmtree", "unlink")),
+        "viruscontain.py 不结束进程、不删目录/文件（只用 shutil.move 进出隔离区）")
+    _vcn_rm = [x.strip() for x in _vcn_src.splitlines()
+               if ("os.remove(" in x or "os.unlink(" in x or "shutil.rmtree" in x)]
+    chk(not _vcn_rm, "viruscontain.py 无 os.remove / unlink / rmtree：%s" % _vcn_rm)
+    chk("virus_contain_snapshot.json" in _vcn_src and "原始状态快照写入失败" in _vcn_src,
+        "止血前先把原始状态写入快照，快照写失败则不执行改动")
+    chk("CRITICAL_SERVICES" in _vcn_src and "引导 / 系统启动组件不自动停用" in _vcn_src,
+        "系统关键服务与引导/系统启动驱动拒绝自动停用")
+    _smoke_c = io.open(os.path.join(_root, "tests", "smoke_all_buttons.py"),
+                       encoding="utf-8").read()
+    chk('"virus_contain_apply"' in _smoke_c and '"virus_contain_restore"' in _smoke_c,
+        "冒烟脚本为 virus_contain_apply / virus_contain_restore 打桩")
+    _vp_c = io.open(os.path.join(_root, "pages", "virus.py"), encoding="utf-8").read()
+    chk("止血所选（拆自启）" in _vp_c and "恢复止血" in _vp_c and "confirm(" in _vp_c,
+        "病毒排查页含「止血所选（拆自启）」「恢复止血」按钮且执行前弹确认框")
+    from services import viruscontain as _VC105
+    _c_td = tempfile.mkdtemp(prefix="wtb_contain_")
+    _c_bak = {k: getattr(_VC105, k) for k in (
+        "SNAP_FILE", "QUAR_ROOT", "_reg_read_ex", "_reg_delete_value",
+        "_reg_write_value", "set_task", "is_admin")}
+    try:
+        _VC105.SNAP_FILE = os.path.join(_c_td, "snap.json")
+        _VC105.QUAR_ROOT = os.path.join(_c_td, "quar")
+        _creg = {("HKCU", r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", "FakeRun"):
+                 ("C:\\evil.exe", 1)}
+        _VC105._reg_read_ex = lambda h, s, n: _creg.get((h, s, n))
+        def _cdel(h, s, n):
+            return _creg.pop((h, s, n), None) is not None
+        def _cwr(h, s, n, t, d):
+            _creg[(h, s, n)] = (d, t)
+            return True
+        _VC105._reg_delete_value = _cdel
+        _VC105._reg_write_value = _cwr
+        _ctask = []
+        _VC105.set_task = lambda full, en: (_ctask.append((full, en)), (True, "ok"))[1]
+        _VC105.is_admin = lambda: True
+        _csd = os.path.join(_c_td, "Startup")
+        os.makedirs(_csd)
+        _clnk = os.path.join(_csd, "evil.lnk")
+        with open(_clnk, "wb") as _f:
+            _f.write(b"LNK")
+        _cf105 = {"name": "evil.exe", "path": "C:\\evil.exe", "refs": [
+            {"channel": "Run 键（HKCU）", "kind": "run", "name": "FakeRun",
+             "loc": r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run\FakeRun"},
+            {"channel": "启动文件夹", "kind": "startup", "name": "evil.lnk",
+             "loc": "启动文件夹：" + _clnk},
+            {"channel": "计划任务", "kind": "task", "name": "EvilTask",
+             "loc": "计划任务：\\Microsoft\\Windows\\UpdateOrchestrator\\EvilTask"},
+            {"channel": "WMI 订阅", "kind": "wmi", "name": "WMI 消费者：x",
+             "loc": "root\\subscription\\CommandLineEventConsumer"},
+        ]}
+        _cplan = _VC105.plan_findings([_cf105])
+        chk(sum(1 for o in _cplan[0]["ops"] if o["supported"]) == 3
+            and any(not o["supported"] and "WMI" in o["reason"]
+                    for o in _cplan[0]["ops"]),
+            "止血计划：Run/启动文件夹/计划任务 3 项可执行，WMI 明确不支持（提示手工处置）")
+        _cres = _VC105.contain_apply([_cf105])
+        chk(_cres["ok"] and _creg == {} and not os.path.exists(_clnk)
+            and _ctask == [("\\Microsoft\\Windows\\UpdateOrchestrator\\EvilTask", False)],
+            "止血：删除 Run 值 + 启动文件夹移入隔离区 + 禁用计划任务（均回读核对）")
+        chk(_VC105.contain_list()["active"] == 1,
+            "止血后快照记录 1 条可恢复记录")
+        _cres2 = _VC105.contain_restore()
+        chk(_cres2["ok"]
+            and _creg.get(("HKCU", r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+                           "FakeRun")) == ("C:\\evil.exe", 1)
+            and os.path.exists(_clnk)
+            and _ctask[-1] == ("\\Microsoft\\Windows\\UpdateOrchestrator\\EvilTask", True),
+            "恢复止血：Run 值写回 + 隔离文件移回启动文件夹 + 计划任务重新启用")
+        chk(_VC105.contain_list()["active"] == 0, "恢复后止血记录标记为已还原")
+        _creg[("HKLM", r"SYSTEM\CurrentControlSet\Services\fakeboot", "Start")] = (0, 4)
+        _cb = _VC105.contain_apply([{"name": "fakeboot.sys", "path": "", "refs": [
+            {"channel": "驱动", "kind": "driver", "name": "fakeboot",
+             "loc": "驱动：fakeboot"}]}])
+        chk(not _cb["ok"] and any("引导" in x for x in _cb["results"][0]["failed"]),
+            "引导/系统启动驱动拒绝自动停用（避免系统起不来）")
+    finally:
+        for _k, _v in _c_bak.items():
+            setattr(_VC105, _k, _v)
+        import shutil as _sh105
+        _sh105.rmtree(_c_td, ignore_errors=True)
+    _doc105 = io.open(os.path.join(_root, "docs", "功能覆盖清单.md"),
+                      encoding="utf-8").read()
+    _srch105 = io.open(os.path.join(_root, "search.py"), encoding="utf-8").read()
+    chk("止血" in _doc105 and "止血" in _srch105,
+        "功能覆盖清单与搜索索引收录「一键止血」")
+    try:
+        import i18n as _I105
+        chk(_I105._EXACT.get("止血所选（拆自启）") == "Contain Selected (Break Auto-start)"
+            and _I105._EXACT.get("恢复止血") == "Restore Containment",
+            "英文词库含止血/恢复译文")
+    except Exception:
+        pass
+except Exception as _e105:
+    chk(False, "105 病毒排查一键止血断言异常：%r" % _e105)
+
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
     for f in FAIL:

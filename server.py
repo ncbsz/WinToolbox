@@ -673,6 +673,14 @@ from services.virusscan import (
     format_report as virus_report,
 )
 
+# 病毒排查「一键止血」：只拆自启入口（先备份快照、可还原，不删文件不杀进程）
+from services.viruscontain import (
+    plan_findings as virus_contain_plan,
+    contain_apply as virus_contain_apply,
+    contain_restore as virus_contain_restore,
+    contain_list as virus_contain_list,
+)
+
 
 from services.contextmenu import (
     CM_SCOPES,
