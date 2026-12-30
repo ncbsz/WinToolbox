@@ -8,7 +8,8 @@
 """
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QVBoxLayout, QHBoxLayout, QLabel, QTableWidgetItem
+from PySide6.QtWidgets import (QVBoxLayout, QHBoxLayout, QLabel, QCheckBox,
+                               QTableWidgetItem)
 
 import server as S
 from ui_base import Page, Tasks, warn, info, confirm, batch_run
@@ -41,18 +42,19 @@ class AntiCheatPage(Page):
 
         self.ac_hint = QLabel(
             "识别范围：EAC / BattlEye / Vanguard / 腾讯 ACE / 完美世界 / FACEIT / mhyprot / "
-            "GameGuard / XignCode / PunkBuster（按注册表精确服务名）。只用 Windows 标准服务"
-            "控制（停止 + 禁用自启），不删文件、不改驱动、不绕过保护；引导启动的驱动只读"
-            "（请走官方退出 / 卸载流程）。停用前自动记录原启动类型与运行状态，可用「恢复所选」"
-            "按原样还原。")
+            "GameGuard / XignCode / PunkBuster（按注册表精确服务名）。身份核验：镜像文件存在 + "
+            "有效数字签名 + 签名者匹配厂商 才允许一键停用，未通过标「未核验」仅查看。只用 "
+            "Windows 标准服务控制（停止 + 禁用自启），不删文件、不改驱动、不绕过保护；引导启动"
+            "的驱动只读（请走官方退出 / 卸载流程）。停用前自动记录原启动类型与运行状态，可用"
+            "「恢复所选」按原样还原；可勾选「停用后同时结束关联进程」。")
         self.ac_hint.setObjectName("Muted")
         self.ac_hint.setWordWrap(True)
         root.addWidget(self.ac_hint)
 
         f, v = card("反作弊组件（本机已安装）")
-        self.t4 = make_table(["", "厂商", "服务名", "类型", "状态", "启动类型", "说明"],
+        self.t4 = make_table(["", "厂商", "服务名", "类型", "状态", "启动类型", "核验", "说明"],
                              sortable=True,
-                             min_widths={0: 34, 1: 118, 2: 176, 3: 80, 4: 132, 5: 82})
+                             min_widths={0: 34, 1: 112, 2: 168, 3: 76, 4: 124, 5: 78, 6: 92})
         self.t4.set_empty_text("未检测到已安装的反作弊组件（EAC / BattlEye / Vanguard / ACE 等）")
         v.addWidget(self.t4, 1)
 
@@ -62,6 +64,13 @@ class AntiCheatPage(Page):
         for _b in (self.btn_ac_off, self.btn_ac_on):
             _b.setEnabled(self.win.admin_mode)
             b4.addWidget(_b)
+        self.chk_kill = QCheckBox("停用后同时结束关联进程")
+        self.chk_kill.setChecked(False)
+        self.chk_kill.setToolTip(
+            "停用服务后，额外结束与所选组件关联的用户态进程"
+            "（如 SGuard64 / SGuardSvc64 / vgtray / WmgpOptimizer）；"
+            "只按进程名匹配，系统关键进程受保护不会结束。")
+        b4.addWidget(self.chk_kill)
         self.btn_ac_all = select_all_button(self.t4)
         b4.addWidget(self.btn_ac_all)
         b4.addStretch(1)
@@ -137,21 +146,32 @@ class AntiCheatPage(Page):
                 if x.get("recorded"):
                     st += " · 已停用（可恢复）"
                 desc = x.get("desc") or ""
-                if x.get("readonly"):
+                procs = x.get("procs") or []
+                if x.get("identity_ok") and procs:
+                    desc += " 关联进程：%s。" % " / ".join(procs)
+                ident = x.get("identity_text") or ("✓ 已核验" if x.get("identity_ok")
+                                                  else "未核验")
+                ident_tip = x.get("identity_note") or ""
+                if x.get("image_path"):
+                    ident_tip += ("\n" if ident_tip else "") + "镜像：" + x["image_path"]
+                if not x.get("identity_ok"):
+                    desc = ("身份核验未通过，仅查看（请核对官方安装包 / 官方卸载修复）。"
+                            + desc)
+                elif x.get("readonly"):
                     desc = "引导 / 系统启动组件，仅查看（请用官方退出 / 卸载）。" + desc
                 vals = [x["vendor"], x["name"], x["kind"], st,
-                        x["start_text"], desc]
+                        x["start_text"], ident, desc]
                 for col, val in enumerate(vals, start=1):
                     it = QTableWidgetItem(str(val))
                     it.setFlags(it.flags() & ~Qt.ItemIsEditable)
-                    it.setToolTip(str(val))
+                    it.setToolTip(ident_tip if (col == 6 and ident_tip) else str(val))
                     t.setItem(i, col, it)
-                t.setRowHeight(i, 38)
+                t.setRowHeight(i, 40)
         finally:
             t.setUpdatesEnabled(True)
             t.setSortingEnabled(True)
-        for col, w in ((0, 34), (1, 118), (2, 176), (3, 80), (4, 132),
-                       (5, 82), (6, 350)):
+        for col, w in ((0, 34), (1, 112), (2, 168), (3, 76), (4, 124),
+                       (5, 78), (6, 96), (7, 320)):
             t.setColumnWidth(col, w)
         txt = "%d 项" % len(lst)
         self.ac_n.setText(txt)
@@ -184,12 +204,16 @@ class AntiCheatPage(Page):
         if not targets:
             return info(self, "所选项目前不需要停用。",
                         "已禁用的项可直接点「恢复所选」还原；仅查看的引导组件请用官方退出 / 卸载流程。")
+        kill = bool(self.chk_kill.isChecked())
         tip = ("\n\n⚠️ 停用后：\n"
                "· 对应游戏 / 平台会拒绝启动或无法进入线上模式（属预期行为）；\n"
                "· 游戏更新 / 重装平台可能把它装回来，需要重新停用；\n"
                "· 请勿在对应游戏运行时操作；\n"
                "· 本页只改服务启动类型，不删文件 / 不删服务 / 不绕过保护；\n"
                "  原启动类型已自动记录，可随时用「恢复所选」还原。")
+        if kill:
+            tip += ("\n· 已勾选「同时结束关联进程」：停用后会按进程名结束对应组件"
+                    "的用户态进程（SGuard64 / SGuardSvc64 / vgtray / WmgpOptimizer 等）。")
         if not confirm(
                 self, "停用 %d 个反作弊组件" % len(targets),
                 "将停止并禁止以下组件开机自启：\n\n%s%s%s"
@@ -198,7 +222,8 @@ class AntiCheatPage(Page):
                    tip),
                 danger=True):
             return
-        batch_run(self, [(n, (lambda n=n: S.anticheat_disable(n))) for n in targets],
+        batch_run(self, [(n, (lambda n=n: S.anticheat_disable(n, kill_procs=kill)))
+                         for n in targets],
                   "停用反作弊", on_done=lambda res: self._after_ac_many(res, "停用"))
 
     def ac_restore(self):

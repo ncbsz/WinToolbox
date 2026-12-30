@@ -8168,8 +8168,9 @@ try:
     chk('title = "反作弊"' in _ac_ui and "class AntiCheatPage(Page)" in _ac_ui
         and "def paint_ac(" in _ac_ui
         and "S.anticheat_disable(" in _ac_ui and "S.anticheat_restore(" in _ac_ui
-        and "ac_hint" in _ac_ui,
-        "反作弊为独立大页面 AntiCheatPage（扫描 / 停用所选 / 恢复所选）")
+        and "ac_hint" in _ac_ui and "chk_kill" in _ac_ui
+        and "kill_procs=" in _ac_ui,
+        "反作弊为独立大页面 AntiCheatPage（扫描 / 停用所选 / 恢复所选 / 身份核验 / 结束关联进程）")
     chk("反作弊" not in _ac_su and "anticheat" not in _ac_su,
         "启动与服务页已移除「反作弊服务」页签（已拆为独立页面）")
     chk("anticheat" in [k for k, _, _ in win.NAV],
@@ -8192,7 +8193,8 @@ try:
     # 行为（全 mock，不碰真实服务 / 注册表 / 用户记录）
     _ac_bak = {k: getattr(_acmod, k) for k in (
         "SNAP_FILE", "run", "is_admin", "_read_service", "service_state",
-        "disabled_record_add", "disabled_record_del")}
+        "disabled_record_add", "disabled_record_del",
+        "_file_identity", "_proc_pids_for", "_kill_pids")}
     _ac_td = tempfile.mkdtemp(prefix="wtb_ac_")
     try:
         _acs = {
@@ -8222,6 +8224,40 @@ try:
                 return 0, "SUCCESS"
             return 1, "unexpected"
 
+        # 身份核验 / ImagePath 解析 / 关联进程（用真实函数 + 合成文件）
+        _orig_fi = _acmod._file_identity
+        _fake_img = os.path.join(_ac_td, "fake.exe")
+        with open(_fake_img, "wb") as _f:
+            _f.write(b"MZ" + b"X" * 64)
+        _id_ok = _orig_fi({"vendor": "腾讯 ACE"}, _fake_img,
+                          {os.path.normcase(_fake_img): ("已签名", "Tencent Technology", True)})
+        _id_bad = _orig_fi({"vendor": "腾讯 ACE"}, _fake_img,
+                           {os.path.normcase(_fake_img): ("已签名", "Some Other Co", True)})
+        _id_miss = _orig_fi({"vendor": "腾讯 ACE"}, os.path.join(_ac_td, "nope.exe"), {})
+        _id_uns = _orig_fi({"vendor": "腾讯 ACE"}, _fake_img,
+                           {os.path.normcase(_fake_img): ("未签名", "", False)})
+        chk(_id_ok["identity_ok"] and "已核验" in _id_ok["identity_text"]
+            and not _id_bad["identity_ok"] and "签名者不符" in _id_bad["identity_text"]
+            and not _id_miss["identity_ok"] and "镜像不存在" in _id_miss["identity_text"]
+            and not _id_uns["identity_ok"] and not _id_uns["signed"],
+            "身份核验：签名者匹配才通过；签名者不符 / 文件不存在 / 未签名均拒绝")
+        _ri1 = _acmod._resolve_image(r"\SystemRoot\System32\drivers\vgk.sys")
+        _ri2 = _acmod._resolve_image(r"\??\C:\x\a.exe")
+        _ri3 = _acmod._resolve_image('"C:\\Program Files\\X\\s.exe" -svc')
+        chk(_ri1.lower().endswith(r"\system32\drivers\vgk.sys")
+            and _ri2.lower() == r"c:\x\a.exe"
+            and _ri3.lower() == r"c:\program files\x\s.exe",
+            "ImagePath 解析：\\SystemRoot / \\??\\ / 引号+启动参数")
+        _pf = _acmod._procs_for({"vendor": "腾讯 ACE"}, r"C:\x\SGuardSvc64.exe")
+        chk("SGuardSvc64.exe" in _pf and "SGuard64.exe" in _pf,
+            "关联进程：镜像 exe + 配套进程（SGuard64 / SGuardSvc64）")
+        _acmod._file_identity = lambda c, img, sigmap=None: {
+            "image_path": str(img), "file_exists": True, "signed": True,
+            "signer": "stub", "identity_ok": True,
+            "identity_text": "✓ 已核验", "identity_note": "签名者：stub"}
+        _acmod._proc_pids_for = lambda names: [111, 222]
+        _acmod._kill_pids = lambda pids: {"ok": [111], "fail": [(222, "x")],
+                                          "protected": []}
         _acmod.SNAP_FILE = os.path.join(_ac_td, "ac.json")
         _acmod.run = _ac_fake_run
         _acmod.is_admin = lambda: True
@@ -8246,7 +8282,10 @@ try:
         chk(_u1.get("ok") and _acs["MessageTransfer"]["start"] == 2
             and _acrun["MessageTransfer"] is True,
             "恢复：按记录还原为自动并重新启动")
-        _d2 = _acmod.anticheat_disable("EasyAntiCheat")
+        _d2 = _acmod.anticheat_disable("EasyAntiCheat", kill_procs=True)
+        chk(_d2.get("ok") and "已结束关联进程 1 个" in _d2.get("msg", "")
+            and "1 个未结束" in _d2.get("msg", ""),
+            "kill_procs=True：停用后结束关联进程并如实报告未结束数量")
         _acs["EasyAntiCheat"]["img"] = r"C:\x\eac_new.exe"
         _u2 = _acmod.anticheat_restore("EasyAntiCheat")
         chk(_d2.get("ok") and not _u2.get("ok") and "镜像路径已变化" in _u2.get("msg", ""),
@@ -8255,6 +8294,14 @@ try:
         _u3 = _acmod.anticheat_disable("MessageTransfer")
         chk(not _u3.get("ok") and "管理员" in _u3.get("msg", ""),
             "非管理员拒绝操作并如实报原因")
+        _acmod.is_admin = lambda: True
+        _acmod._file_identity = lambda c, img, sigmap=None: {
+            "image_path": str(img), "file_exists": True, "signed": False,
+            "signer": "", "identity_ok": False, "identity_text": "未签名",
+            "identity_note": "数字签名校验未通过（未签名）"}
+        _u4 = _acmod.anticheat_disable("MessageTransfer")
+        chk(not _u4.get("ok") and "身份核验未通过" in _u4.get("msg", ""),
+            "身份核验未通过时拒绝停用（防同名文件冒充）")
     finally:
         for _k, _v in _ac_bak.items():
             setattr(_acmod, _k, _v)

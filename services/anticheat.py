@@ -18,6 +18,7 @@ Hyper-V / VBS / 安全启动 / 驱动签名策略。
 """
 import json
 import os
+import re
 import time
 
 try:
@@ -31,6 +32,30 @@ from services.sysctl import disabled_record_add, disabled_record_del
 
 
 SNAP_FILE = os.path.join(DATA, "anticheat_snapshot.json")
+
+# 身份核验：厂商 → 预期签名者关键字（小写子串匹配，宽松覆盖各家证书 CN 写法）。
+# 名字可以撞，签名者撞不了 —— 只有「文件存在 + 有效签名 + 签名者匹配」才允许
+# 一键停用；其余标「身份未核验」仅查看（思路来自 anticheat-switchboard）。
+VENDOR_SIGNERS = {
+    "腾讯 ACE": ("tencent", "腾讯", "anticheatexpert", "aceville"),
+    "完美世界": ("perfect world", "perfectworld", "wanmei", "wmgp",
+                "完美世界", "征奇"),
+    "Easy Anti-Cheat": ("epic games", "easy anti-cheat", "easyanticheat"),
+    "BattlEye": ("battleye", "bastian heppe"),
+    "Riot Vanguard": ("riot games",),
+    "FACEIT": ("faceit", "turtle entertainment", "esl gaming"),
+    "miHoYo": ("mihoyo", "cognosphere", "米哈游"),
+    "nProtect": ("inca internet", "nprotect", "ahnlab"),
+    "XignCode": ("wellbia",),
+    "PunkBuster": ("even balance", "punkbuster"),
+}
+
+# 与组件配套的常驻用户态进程（停用后可选一并结束；按进程名精确匹配）
+EXTRA_PROCS = {
+    "腾讯 ACE": ("SGuard64.exe", "SGuardSvc64.exe"),
+    "Riot Vanguard": ("vgtray.exe",),
+    "完美世界": ("WmgpOptimizer.exe",),
+}
 
 # 内置名单：按精确服务名识别（大小写不敏感），扫不到的项不显示。
 # kind 由注册表 Type / Start 动态判定；desc 是给用户看的一句话。
@@ -148,29 +173,202 @@ def _snap_clear():
         pass
 
 
+def _resolve_image(img):
+    """把服务 ImagePath 解析成可校验的磁盘路径。
+
+    处理：引号包裹、尾部参数（`...\\eac.exe -service`）、`\\??\\` / `\\\\?\\` 前缀、
+    `\\SystemRoot\\`、相对 `System32\\`、环境变量。
+    """
+    s = str(img or "").strip()
+    if not s:
+        return ""
+    if s.startswith('"'):
+        end = s.find('"', 1)
+        s = s[1:end] if end > 0 else s.strip('"')
+    else:
+        m = re.match(r"^(.*?\.(?:exe|sys|dll))(?=\s|$)", s, re.I)
+        if m:
+            s = m.group(1)
+    s = s.strip().strip('"')
+    low = s.lower()
+    if low.startswith("\\??\\") or low.startswith("\\\\?\\"):
+        s = s[4:]
+    low = s.lower()
+    win = os.environ.get("SystemRoot", r"C:\Windows")
+    if low.startswith("\\systemroot\\"):
+        s = os.path.join(win, s[len("\\systemroot\\"):])
+    elif low.startswith("system32\\"):
+        s = os.path.join(win, s)
+    s = os.path.expandvars(s)
+    try:
+        return os.path.normpath(s) if s else ""
+    except Exception:
+        return s
+
+
+def _file_identity(cat, img, sigmap=None):
+    """身份核验：镜像路径 + 数字签名 + 签名者是否匹配预期厂商（只读）。"""
+    vendor = str((cat or {}).get("vendor") or "")
+    path = _resolve_image(img)
+    out = {"image_path": path, "file_exists": False, "signed": False,
+           "signer": "", "identity_ok": False,
+           "identity_text": "未核验", "identity_note": ""}
+    if not path:
+        out["identity_text"] = "无镜像路径"
+        out["identity_note"] = "服务没有 ImagePath"
+        return out
+    exists = os.path.isfile(path)
+    out["file_exists"] = exists
+    if not exists:
+        out["identity_text"] = "镜像不存在"
+        out["identity_note"] = "镜像文件不存在（可能已卸载或路径失效）"
+        return out
+    label, signer, ok = "", "", False
+    if isinstance(sigmap, dict):
+        v = sigmap.get(os.path.normcase(path))
+        if v is not None:
+            label, signer, ok = v
+    if not label:
+        # 单文件兜底：复用病毒排查的批量验签口径（Get-AuthenticodeSignature）
+        try:
+            from services.virusscan import _sig_batch as _vb
+            _m = _vb([path]) or {}
+            v = _m.get(os.path.normcase(path))
+            if v:
+                label, signer, ok = v
+        except Exception:
+            pass
+    if not label:
+        try:
+            import server as _S
+            st, pub = _S.file_signature(path)
+            label, signer, ok = st, pub, (st == "已签名")
+        except Exception:
+            label, signer, ok = "校验失败", "", False
+    # 签名者可能有多个来源：PowerShell Get-AuthenticodeSignature 给主签名（部分
+    # WHQL 驱动显示为 Microsoft 硬件兼容性发布者）；WinVerifyTrust 给另一个
+    # （内嵌厂商签名，如 ANTICHEATEXPERT.COM / PerfectWorld Ltd.）。两路都算。
+    signers = []
+    if ok and signer:
+        signers.append(str(signer))
+    try:
+        import server as _S
+        st2, pub2 = _S.file_signature(path)
+        if st2 == "已签名" and pub2:
+            if str(pub2) not in signers:
+                signers.append(str(pub2))
+            ok = True
+    except Exception:
+        pass
+    out["signer"] = " / ".join(signers[:3])
+    out["signed"] = bool(ok)
+    if not ok:
+        out["identity_text"] = label or "未签名"
+        out["identity_note"] = "数字签名校验未通过（%s）" % (label or "未签名")
+        return out
+    keys = VENDOR_SIGNERS.get(vendor)
+    low_signers = [x.lower() for x in (signers or [out["signer"]])]
+    match = (any(any(k in sl for k in keys) for sl in low_signers)
+             if keys else True)
+    if not match:
+        out["identity_text"] = "签名者不符"
+        out["identity_note"] = ("签名者不是预期厂商（%s；实际：%s）"
+                                % (" / ".join(keys or ()),
+                                   out["signer"] or "未知"))
+        return out
+    out["identity_ok"] = True
+    out["identity_text"] = "✓ 已核验"
+    out["identity_note"] = "签名者：%s" % (out["signer"] or "有效签名")
+    return out
+
+
+def _procs_for(cat, img):
+    """该组件关联的用户态进程名列表（镜像 exe 名 + 已知配套进程），去重保序。"""
+    out = []
+    path = _resolve_image(img)
+    base = os.path.basename(path) if path else ""
+    if base.lower().endswith(".exe") and base.lower() not in ("svchost.exe", "services.exe"):
+        out.append(base)
+    for nm in EXTRA_PROCS.get(str((cat or {}).get("vendor") or ""), ()):
+        if nm not in out:
+            out.append(nm)
+    return out
+
+
+def _proc_pids_for(names):
+    """按 exe 名查当前运行的 PID（排除本进程）。"""
+    try:
+        from services.virusscan import _proc_map
+        m = _proc_map() or {}
+    except Exception:
+        return []
+    me = os.getpid()
+    out = []
+    for nm in names or []:
+        for p in m.get(str(nm).lower(), []) or []:
+            try:
+                p = int(p)
+            except (TypeError, ValueError):
+                continue
+            if p != me and p not in out:
+                out.append(p)
+    return out
+
+
+def _kill_pids(pids):
+    try:
+        from services.sysctl import kill_processes
+        return kill_processes(pids)
+    except Exception as e:
+        return {"ok": [], "fail": [(p, str(e)) for p in pids], "protected": []}
+
+
 def anticheat_scan():
     """扫描本机已安装名单内的反作弊组件（只读）。
 
     返回列表（名单顺序），每项：
-      {name, vendor, desc, kind, display, img, start, start_text,
-       state, state_text, running, recorded, orig_start_text, orig_running,
-       readonly, can_disable, can_restore}
+      {name, vendor, desc, kind, display, img, image_path, file_exists, signed,
+       signer, identity_ok, identity_text, identity_note, procs, start,
+       start_text, state, state_text, running, recorded, orig_start_text,
+       orig_running, readonly, can_disable, can_restore}
+    身份核验（镜像文件存在 + 有效签名 + 签名者匹配厂商）未通过时只读，不允许停用。
     """
     snap = _snap_load()
-    out = []
+    present = []
+    paths = []
     for c in CATALOG:
         info = _read_service(c["name"])
         if info is None:
             continue
+        present.append((c, info))
+        p = _resolve_image(info.get("img"))
+        if p and os.path.isfile(p):
+            paths.append(p)
+    sigmap = {}
+    if paths:
+        try:
+            from services.virusscan import _sig_batch as _vb
+            sigmap = _vb(paths) or {}
+        except Exception:
+            sigmap = {}
+    out = []
+    for c, info in present:
         low = c["name"].lower()
         rec = snap.get(low)
         st = service_state(c["name"])
         start = int(info["start"])
         boot = start in (0, 1)
+        ident = _file_identity(c, info.get("img"), sigmap)
+        ident_ok = bool(ident.get("identity_ok"))
         out.append({
             "name": c["name"], "vendor": c["vendor"], "desc": c["desc"],
             "kind": _kind_text(start, info["type"]),
             "display": info["display"] or c["name"], "img": info["img"],
+            "image_path": ident["image_path"], "file_exists": ident["file_exists"],
+            "signed": ident["signed"], "signer": ident["signer"],
+            "identity_ok": ident_ok, "identity_text": ident["identity_text"],
+            "identity_note": ident["identity_note"],
+            "procs": _procs_for(c, info.get("img")),
             "start": start, "start_text": _START_TEXT.get(start, str(start)),
             "state": st,
             "state_text": _STATE_TEXT.get(st, "未知") if st is not None else "未知",
@@ -180,9 +378,9 @@ def anticheat_scan():
             "orig_start_text": _START_TEXT.get((rec or {}).get("start"),
                                                str((rec or {}).get("start"))) if rec else "",
             "orig_running": bool((rec or {}).get("running")) if rec else False,
-            # 引导 / 系统启动组件没有本页记录时只读（参考 switchboard 的保守做法）
-            "readonly": boot and not rec,
-            "can_disable": (not boot or bool(rec)) and start != 4,
+            # 引导 / 系统启动组件没有本页记录时只读；身份核验未通过也一律只读
+            "readonly": (boot and not rec) or (not ident_ok and not rec),
+            "can_disable": ident_ok and (not boot or bool(rec)) and start != 4,
             "can_restore": bool(rec),
         })
     return out
@@ -233,11 +431,12 @@ def _start(name):
     return False, why
 
 
-def anticheat_disable(name):
+def anticheat_disable(name, kill_procs=False):
     """停止并禁止所选反作弊组件开机自启。返回 {ok, msg}。
 
-    流程：校验管理员 → 读当前状态 → 写原始状态记录（已有记录不覆盖）→
-    sc config start= disabled（回读确认）→ sc stop（回读）→ 记入通用禁用记录。
+    流程：校验管理员 → 读当前状态 → 身份核验（镜像 + 签名者）→ 写原始状态记录
+    （已有记录不覆盖）→ sc config start= disabled（回读确认）→ sc stop（回读）→
+    可选结束关联用户态进程（kill_procs=True）→ 记入通用禁用记录。
     """
     c = _BY_LOW.get(str(name or "").lower())
     if c is None:
@@ -256,6 +455,11 @@ def anticheat_disable(name):
         return {"ok": False, "msg": "引导 / 系统启动组件仅查看，不提供一键停用（请用官方退出 / 卸载流程）"}
     if start == 4 and rec:
         return {"ok": True, "msg": "已经是禁用状态（原始状态已记录，可点「恢复所选」还原）"}
+    ident = _file_identity(c, info.get("img"), None)
+    if not ident.get("identity_ok"):
+        return {"ok": False,
+                "msg": "身份核验未通过（%s）：已拒绝停用，请先核对官方安装包或走官方卸载 / 修复流程"
+                       % (ident.get("identity_text") or "未通过")}
     newly = rec is None
     if newly:
         # 写记录失败就拒绝继续：没有原始状态将来无法还原
@@ -281,6 +485,23 @@ def anticheat_disable(name):
                                                       str(rec.get("start")))
     if not ok_stop:
         msg = "已禁用启动，但停止未成功（%s；重启后不再加载）" % why_stop
+    if kill_procs:
+        procs = _procs_for(c, info.get("img"))
+        pids = _proc_pids_for(procs)
+        if not procs:
+            msg += "；该组件没有可结束的用户态进程"
+        elif not pids:
+            msg += "；未发现运行中的关联进程（%s）" % " / ".join(procs)
+        else:
+            kr = _kill_pids(pids) or {}
+            k_ok = len(kr.get("ok") or [])
+            k_fail = len(kr.get("fail") or [])
+            k_prot = len(kr.get("protected") or [])
+            msg += "；已结束关联进程 %d 个" % k_ok
+            if k_fail or k_prot:
+                msg += "（%d 个未结束%s）" % (
+                    k_fail + k_prot,
+                    "，%d 个受保护跳过" % k_prot if k_prot else "")
     return {"ok": True, "msg": msg}
 
 
