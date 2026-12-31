@@ -138,6 +138,39 @@ class _FakeResidual:
 A.ResidualDialog = _FakeResidual
 
 S = A.S
+# ---- 打开类动作全部哑掉（2026-12-31 用户反馈：测试跑完桌面弹出一堆
+#      services.msc / regedit / 资源管理器 / 记事本 / 浏览器，打游戏被卡出去）----
+# WTB_NO_BROWSER 只挡 server.open_url；页面里还有直接开系统的几条路：
+#   os.startfile（报告/备份目录/open_defender_settings）、reveal_in_explorer（shell 定位）、
+#   open_with_default（services.msc / regedit）、open_power_control（控制面板）、
+#   show_file_properties（属性框）。测试只验「按钮 handler 能跑通」，这些一律不发。
+os.startfile = lambda *a, **k: None
+try:
+    import webbrowser as _wb_ng
+    _wb_ng.open = lambda *a, **k: True
+except Exception:
+    pass
+
+
+def _no_gui_open(*a, **k):
+    return True
+
+
+import ui_base as _UB_NG
+_GUI_MODS = [A, _UB_NG] + [m for k, m in list(sys.modules.items())
+                           if k.startswith("pages.")]
+for _n in ("reveal_in_explorer", "open_folder_of", "_explorer_select",
+           "_shell_select", "open_with_default", "open_power_control",
+           "show_file_properties"):
+    for _m in _GUI_MODS:
+        if hasattr(_m, _n):
+            setattr(_m, _n, _no_gui_open)
+for _n in ("open_url", "open_store", "google_search", "open_regedit",
+           "open_dir"):
+    if hasattr(S, _n):
+        setattr(S, _n, _no_gui_open)
+S.open_defender_settings = lambda *a, **k: (True, "stub")
+S.run_detached = lambda *a, **k: (False, "stub")
 STUBS = {
     "trim_process": True, "trim_all": (0, 0),
     "set_service": (True, ""), "set_task": (True, ""),

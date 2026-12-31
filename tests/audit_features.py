@@ -9025,8 +9025,12 @@ try:
         _t112 = io.open(os.path.join(_root109, "tests", _tf112),
                         encoding="utf-8").read()
         chk("QDesktopServices.openUrl = staticmethod(" in _t112
-            and 'os.environ["WTB_NO_BROWSER"] = "1"' in _t112,
-            "%s：桩掉 QDesktopServices.openUrl + WTB_NO_BROWSER=1（点 GitHub 按钮不弹浏览器）"
+            and 'os.environ["WTB_NO_BROWSER"] = "1"' in _t112
+            and "def _no_gui_open(" in _t112 and "os.startfile = lambda" in _t112
+            and '"reveal_in_explorer"' in _t112
+            and '"open_power_control"' in _t112
+            and "S.open_defender_settings = lambda" in _t112,
+            "%s：打开类动作全哑掉（浏览器/资源管理器/services.msc/regedit/控制面板/Defender 设置）"
             % _tf112)
     chk('os.environ.setdefault("WTB_NO_BROWSER", "1")' in io.open(
         os.path.join(_root109, "tests", "audit_features.py"), encoding="utf-8").read(),
