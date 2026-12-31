@@ -373,6 +373,14 @@ class OptimizePage(Page):
              "禁止 Windows 在空闲时自动维护（磁盘整理、诊断等）。写前备份、可还原。"),
             ("fastboot", "关闭快速启动", "关闭",
              "关闭快速启动：关机即完全关机（可修复关机/休眠异常），会删 hiberfil.sys。写前备份、可还原。"),
+            ("dump", "关闭蓝屏转储", "关闭",
+             "关闭蓝屏转储：蓝屏不再写 dump 文件，可省 C 盘空间（转储可能数 GB）。写前备份、可还原。"),
+            ("autodelay", "关闭启动延迟", "关闭",
+             "关闭开机启动延迟（默认 10 秒），加快进入桌面。写前备份、可还原。"),
+            ("mpo", "关闭 MPO（多平面覆盖）", "关闭",
+             "关闭 MPO 可修复部分游戏 / 显卡的黑屏、花屏、闪烁。写前备份、可还原。"),
+            ("lockscreen", "禁用锁屏", "禁用",
+             "禁用锁屏：待机 / 唤醒后直接进桌面，不再要求解锁。写前备份、可还原。"),
         ):
             f_x, v_x = card(_title)
             v_x.addWidget(notice(_note, "info"))
@@ -486,7 +494,8 @@ class OptimizePage(Page):
         vb.addLayout(self._blk["toggles"])      # 更新 / Defender 两张横排
         for _k in ("eco", "mit", "vbs", "mm", "nta", "83", "aw"):
             vb.addWidget(self._blk[_k])
-        for _n in ("wer", "delopt", "thumb", "feeds", "maint", "fastboot"):
+        for _n in ("wer", "delopt", "thumb", "feeds", "maint", "fastboot",
+                   "dump", "autodelay", "mpo", "lockscreen"):
             vb.addWidget(self._blk["x_" + _n])
         self.sw_body.setVisible(self._sw_open)
         root.addWidget(self.sw_body)
@@ -544,7 +553,8 @@ class OptimizePage(Page):
         self._ntfs_lastaccess_load()
         self._ntfs_8dot3_load()
         self._audio_wake_load()
-        for _n in ("wer", "delopt", "thumb", "feeds", "maint", "fastboot"):
+        for _n in ("wer", "delopt", "thumb", "feeds", "maint", "fastboot",
+                   "dump", "autodelay", "mpo", "lockscreen"):
             self._xtra_load(_n)
 
     # ---------- 游戏模式（一键预设） ----------
@@ -751,16 +761,19 @@ class OptimizePage(Page):
 
     # ---------- NTFS 最后访问 / 8.3 / 音频唤醒（三态注册表开关）----------
     def _tri_pill_render(self, p, r):
-        """把三态 get 结果渲染到 pill：True=已优化(PillOk)，False=默认(PillWarn)，
+        """把三态 get 结果渲染到 pill：True=已优化(PillOk，前缀 ✓)，False=默认(PillWarn)，
         None=未设置(PillBlue)。"""
         r = r or {}
         if r.get("ok"):
-            p.setText(r.get("label") or "未知")
+            _label = r.get("label") or "未知"
             if r.get("state") is True:
+                p.setText("✓ " + _label)     # 已使用：加 ✓ 一眼可见
                 p.setObjectName("PillOk")
             elif r.get("state") is False:
+                p.setText(_label)
                 p.setObjectName("PillWarn")
             else:
+                p.setText(_label)
                 p.setObjectName("PillBlue")
         else:
             p.setText("读取失败")

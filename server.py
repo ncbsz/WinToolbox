@@ -10996,6 +10996,10 @@ _SWITCH_LABELS = {
     "FEEDS": "关闭资讯和兴趣",
     "MAINT": "关闭自动维护",
     "FBOOT": "关闭快速启动",
+    "DUMP": "关闭蓝屏转储",
+    "AUTODELAY": "关闭启动延迟",
+    "MPO": "关闭 MPO（多平面覆盖）",
+    "LOCKSCREEN": "禁用锁屏",
 }
 
 
@@ -11453,6 +11457,12 @@ _MAINT_KEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\Maintenance
 _MAINT_VALUE = "MaintenanceDisabled"    # 1=关闭自动维护
 _FBOOT_KEY = r"SYSTEM\CurrentControlSet\Control\Session Manager\Power"
 _FBOOT_VALUE = "HiberbootEnabled"       # 0=关闭快速启动
+_DUMP_KEY = r"SYSTEM\CurrentControlSet\Control\CrashControl"
+_DUMP_VALUE = "CrashDumpEnabled"        # 0=关闭转储，>0=启用（1 完整/2 内核/3 小内存/7 自动）
+_AUTODELAY_KEY = r"SYSTEM\CurrentControlSet\Control\Session Manager"
+_AUTODELAY_VALUE = "AutoStartDelay"     # 默认 10（秒），0=立即启动（关闭启动延迟）
+_LOCK_KEY = r"SOFTWARE\Policies\Microsoft\Windows\Personalization"
+_LOCK_VALUE = "NoLockScreen"            # 1=禁用锁屏，不存在/0=默认启用锁屏
 
 
 def _xtra_switch_get(hive, key, value, on_val, off_val, on_label, off_label):
@@ -11558,6 +11568,98 @@ def fastboot_set(on):
 
 def fastboot_restore():
     return _gpu_switch_restore("FBOOT")
+
+
+def dump_get():
+    """读蓝屏转储设置：0=已关闭，>0=启用（转储级别各异）。三态返回。"""
+    exists, _t, data = reg_read("HKLM\\%s" % _DUMP_KEY, _DUMP_VALUE)
+    if not exists:
+        return {"ok": True, "state": None, "label": "未设置（默认启用转储）"}
+    try:
+        raw = int(data)
+    except (TypeError, ValueError):
+        return {"ok": True, "state": None, "label": "异常值：%s" % data}
+    if raw == 0:
+        return {"ok": True, "state": True, "label": "已关闭蓝屏转储"}
+    lv = {1: "完整转储", 2: "内核转储", 3: "小内存转储", 7: "自动转储"}.get(raw)
+    return {"ok": True, "state": False,
+            "label": "启用%s（值 %d）" % (lv or "转储", raw)}
+
+
+def dump_set(on):
+    if not on:
+        return dump_restore()
+    return _gpu_switch_set("DUMP", "HKLM", _DUMP_KEY, _DUMP_VALUE, 0, 0, -1)
+
+
+def dump_restore():
+    return _gpu_switch_restore("DUMP")
+
+
+def autodelay_get():
+    return _xtra_switch_get("HKLM", _AUTODELAY_KEY, _AUTODELAY_VALUE, 0, 10,
+                            "已关闭启动延迟", "默认（延迟 10 秒）")
+
+
+def autodelay_set(on):
+    if not on:
+        return autodelay_restore()
+    return _xtra_switch_set("AUTODELAY", "HKLM", _AUTODELAY_KEY, _AUTODELAY_VALUE,
+                            0, 0, 10)
+
+
+def autodelay_restore():
+    return _gpu_switch_restore("AUTODELAY")
+
+
+def mpo_get():
+    """读 MPO（多平面覆盖）状态：OverlayTestMode=5 表示已禁用（修黑屏/花屏），
+    不存在或非 5 视为默认启用。三态返回（state=True=已关闭 MPO）。"""
+    exists, _t, data = reg_read("HKLM\\%s" % _MPO_KEY, _MPO_VALUE)
+    if not exists:
+        return {"ok": True, "state": False, "label": "默认（MPO 启用）"}
+    try:
+        raw = int(data)
+    except (TypeError, ValueError):
+        return {"ok": True, "state": None, "label": "异常值：%s" % data}
+    if raw == 5:
+        return {"ok": True, "state": True, "label": "已关闭 MPO（修黑屏/花屏）"}
+    return {"ok": True, "state": False,
+            "label": "非标准值 %d（视为启用）" % raw}
+
+
+def mpo_set(on):
+    if not on:
+        return mpo_restore()
+    return _gpu_switch_set("MPO", "HKLM", _MPO_KEY, _MPO_VALUE, 5, 5, -1)
+
+
+def mpo_restore():
+    return _gpu_switch_restore("MPO")
+
+
+def lockscreen_get():
+    """读锁屏开关：NoLockScreen=1 表示已禁用锁屏，不存在/0 默认启用。"""
+    exists, _t, data = reg_read("HKLM\\%s" % _LOCK_KEY, _LOCK_VALUE)
+    if not exists:
+        return {"ok": True, "state": False, "label": "默认（启用锁屏）"}
+    try:
+        raw = int(data)
+    except (TypeError, ValueError):
+        return {"ok": True, "state": None, "label": "异常值：%s" % data}
+    if raw == 1:
+        return {"ok": True, "state": True, "label": "已禁用锁屏"}
+    return {"ok": True, "state": False, "label": "默认（启用锁屏）"}
+
+
+def lockscreen_set(on):
+    if not on:
+        return lockscreen_restore()
+    return _gpu_switch_set("LOCKSCREEN", "HKLM", _LOCK_KEY, _LOCK_VALUE, 1, 1, 0)
+
+
+def lockscreen_restore():
+    return _gpu_switch_restore("LOCKSCREEN")
 
 
 def mpo_status():

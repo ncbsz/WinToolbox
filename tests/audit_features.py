@@ -9096,7 +9096,7 @@ try:
     chk(_op114 is not None
         and all(("x_%s" % _n114) in getattr(_op114, "_blk", {})
                 for _n114 in _names114)
-        and set(getattr(_op114, "_xtra", {})) == set(_names114),
+        and set(_names114) <= set(getattr(_op114, "_xtra", {})),
         "优化页已建 6 张新开关卡（_blk + _xtra 均就位）")
     _svsrc114 = io.open(os.path.join(_root109, "server.py"), encoding="utf-8").read()
     chk("def wer_get(" in _svsrc114 and "def fastboot_get(" in _svsrc114
@@ -9110,6 +9110,43 @@ try:
         "搜索能命中新开关关键词")
 except Exception as _e114:
     chk(False, "114 断言异常：%r" % _e114)
+
+print("115 单项开关再加 4 项（蓝屏转储/启动延迟/MPO/锁屏）+ 已使用 ✓ 标识（2026-12-31）")
+try:
+    _names115 = ("dump", "autodelay", "mpo", "lockscreen")
+    for _n115 in _names115:
+        chk(callable(getattr(S, "%s_get" % _n115, None))
+            and callable(getattr(S, "%s_set" % _n115, None))
+            and callable(getattr(S, "%s_restore" % _n115, None)),
+            "%s 有 get / set / restore" % _n115)
+    _lbl115 = getattr(S, "_SWITCH_LABELS", {})
+    chk(all(k in _lbl115 for k in ("DUMP", "AUTODELAY", "MPO", "LOCKSCREEN")),
+        "撤销中心标签覆盖 4 个新开关")
+    _op115 = win.pages.get("optimize")
+    _xtra_all115 = set(getattr(_op115, "_xtra", {}))
+    chk(_op115 is not None
+        and _xtra_all115 == {"wer", "delopt", "thumb", "feeds", "maint",
+                             "fastboot", "dump", "autodelay", "mpo", "lockscreen"}
+        and all(("x_%s" % _n115) in getattr(_op115, "_blk", {})
+                for _n115 in _names115),
+        "优化页单项开关共 10 项（6 旧 + 4 新），_blk 均就位")
+    for _n115 in _names115:
+        _g115 = getattr(S, "%s_get" % _n115)()
+        chk(isinstance(_g115, dict) and "state" in _g115 and "label" in _g115,
+            "%s_get 返回三态结构（state+label）" % _n115)
+    _sv115 = io.open(os.path.join(_root109, "server.py"), encoding="utf-8").read()
+    chk("def dump_get(" in _sv115 and "def mpo_get(" in _sv115
+        and "def lockscreen_get(" in _sv115 and "def autodelay_get(" in _sv115,
+        "server 已定义 4 个新开关 get")
+    _op_src115 = io.open(os.path.join(_root109, "pages", "optimize.py"),
+                         encoding="utf-8").read()
+    chk('p.setText("✓ " + _label)' in _op_src115,
+        "_tri_pill_render 已开启项加 ✓ 前缀（已使用标识）")
+    _s115 = io.open(os.path.join(_root109, "search.py"), encoding="utf-8").read()
+    chk("蓝屏转储" in _s115 and "启动延迟" in _s115 and "MPO" in _s115
+        and "锁屏" in _s115, "搜索能命中 4 个新开关关键词")
+except Exception as _e115:
+    chk(False, "115 断言异常：%r" % _e115)
 
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
