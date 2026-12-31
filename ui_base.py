@@ -103,10 +103,30 @@ class Task(QThread):
         self.fn, self.a, self.kw = fn, a, kw
 
     def run(self):
+        # Windows：把本工作线程显式初始化成 MTA（多线程公寓）。
+        # QThread 默认不初始化 COM；后台任务里若有 COM 调用（PowerShell / WMI 等）
+        # 会隐式按 STA 初始化，与 Qt 主线程的 STA 在消息泵期间发生「跨公寓回调」，
+        # 偶发抛 0x8001010D（RPC_E_CANTCALLOUT_INEXTERNALCALL，faulthandler 记为
+        # Windows fatal exception）。显式 MTA 可让两个公寓互不阻塞。
+        _co = -1
+        if os.name == "nt":
+            try:
+                import ctypes as _ct
+                _co = _ct.windll.ole32.CoInitializeEx(None, 0x0)
+            except Exception:
+                _co = -1
         try:
-            self.done.emit(self.fn(*self.a, **self.kw))
-        except Exception as e:
-            self.fail.emit("%s: %s" % (type(e).__name__, e))
+            try:
+                self.done.emit(self.fn(*self.a, **self.kw))
+            except Exception as e:
+                self.fail.emit("%s: %s" % (type(e).__name__, e))
+        finally:
+            if _co == 0:          # S_OK = 本线程成功初始化，才允许反初始化
+                try:
+                    import ctypes as _ct2
+                    _ct2.windll.ole32.CoUninitialize()
+                except Exception:
+                    pass
 
 
 class ScanCtl:

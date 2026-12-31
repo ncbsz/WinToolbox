@@ -9190,6 +9190,15 @@ try:
 except Exception as _e116:
     chk(False, "116 断言异常：%r" % _e116)
 
+print("117 后台任务线程 COM 初始化（修 0x8001010D 偶发崩溃）")
+try:
+    _ub_src = io.open(os.path.join(_root109, "ui_base.py"), encoding="utf-8").read()
+    chk("CoInitializeEx" in _ub_src and "CoUninitialize" in _ub_src
+        and "_co == 0" in _ub_src,
+        "Task.run 显式 CoInitializeEx(MTA) + 反初始化（修 COM 跨公寓偶发崩溃）")
+except Exception as _e117:
+    chk(False, "117 断言异常：%r" % _e117)
+
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
     for f in FAIL:
