@@ -338,13 +338,18 @@ pump(0.5)
 # 顺序与 NAV 完全一致（2026-12-30 方案 A：概览 → 硬件与性能 → 维护与修复 →
 # 网络 → 系统与安全 → 软件与启动 → 设置）。
 PAGES = ["overview",
+         "hardhub",
          "cputune", "power", "gpu", "performance", "inspect", "oem", "float",
          "syshub",
-         "optimize", "healthcheck", "hub", "cleanup", "regtool", "systool",
-         "policies", "unlock", "deepclean", "snapshot", "undocenter", "sysrepair",
-         "contextmenu", "driveruninstall",
+         "optimize", "healthcheck",
+         "hub", "cleanup", "regtool", "systool", "policies", "unlock",
+         "deepclean", "snapshot", "undocenter", "sysrepair", "contextmenu",
+         "driveruninstall",
+         "nethub",
          "network", "netinfo", "dns", "ports",
+         "safehub",
          "anticheat", "clipboard", "tools", "probe",
+         "apphub",
          "software", "startup", "settings"]
 
 print("=" * 62)

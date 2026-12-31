@@ -1773,15 +1773,16 @@ chk(not hasattr(ct, "gpu_combo") and not hasattr(ct, "gpu_name"),
     "CPU 调试页不再承载显卡控件（已拆为独立大类）")
 _gp = win.pages.get("gpu")
 chk(_gp is not None and _gp.title == "显卡伪装", "存在「显卡伪装」独立大类页面")
-chk(len(win.NAV) == 34
-    and [k for k, _, _ in win.NAV][:10] == ["overview", "cputune", "power", "gpu",
-                                            "performance", "inspect", "oem", "float",
-                                            "syshub", "optimize"],
-    "NAV 共 34 项；顺序：概览 → 硬件与性能（7）→ 系统调试入口 + 维护与修复…")
-chk([k for k, _, _ in win.NAV][23:34] == ["network", "netinfo", "dns", "ports",
-                                          "anticheat", "clipboard", "tools", "probe",
-                                          "software", "startup", "settings"],
-    "NAV 尾部顺序 网络 4 项 → 系统与安全 4 项 → 软件与启动 2 项 → settings（下标 23~33）")
+chk(len(win.NAV) == 38
+    and [k for k, _, _ in win.NAV][:10] == ["overview", "hardhub", "cputune",
+                                            "power", "gpu", "performance", "inspect",
+                                            "oem", "float", "syshub"],
+    "NAV 共 38 项；方案 B 顺序：概览 → 硬件与性能大类 + 7 子页 → 系统调试大类…")
+chk([k for k, _, _ in win.NAV][24:38] == ["nethub", "network", "netinfo", "dns",
+                                          "ports", "safehub", "anticheat", "clipboard",
+                                          "tools", "probe", "apphub", "software",
+                                          "startup", "settings"],
+    "NAV 尾部：网络大类 + 4 → 系统与安全大类 + 4 → 软件与启动大类 + 2 → settings（下标 24~37）")
 # 「清理与诊断」：5 个页收进大类，不再单独占侧栏
 _keys = [k for k, _, _ in win.NAV]
 chk("hub" in _keys, "NAV 里有 hub")
@@ -1873,8 +1874,8 @@ _hub_tools_py = os.path.join(os.path.dirname(A.__file__), "pages", "hub_tools.py
 _ht_tree = ast.parse(io.open(_hub_tools_py, encoding="utf-8").read())
 chk(not [n for n in ast.walk(_ht_tree) if isinstance(n, (ast.Import, ast.ImportFrom))],
     "pages/hub_tools.py 顶层零 import（纯数据，启动期只读它）")
-chk(getattr(A, "HUB_TOOLS", None) is not None and len(A.HUB_TOOLS) == 7,
-    "app 从 hub_tools 取 TOOLS 建搜索索引（不再为了 7 行字面量 import pages.hub）")
+chk(getattr(A, "HUB_TOOLS", None) is not None and len(A.HUB_TOOLS) == 10,
+    "app 从 hub_tools 取 TOOLS 建搜索索引（10 格，不再为几行字面量 import pages.hub）")
 # QSS 缓存：键里必须含 accent，否则换主题色后会复用"指向已删 PNG"的旧 QSS
 _qss_k = T.build_qss(dark=True, scale=1.0, font_base=13, accent="#123456")
 _qss_k2 = T.build_qss(dark=True, scale=1.0, font_base=13, accent="#654321")
@@ -2118,10 +2119,11 @@ chk("inspect" in win.pages, "goto('inspect') 能实例化并切页")
 win.goto("overview")
 
 chk(getattr(win.pages["hub"], "TOOLS", None) is not None and
-    len(win.pages["hub"].TOOLS) == 7, "hub 有 7 个格子")
+    len(win.pages["hub"].TOOLS) == 10, "hub 有 10 个格子（+深度清理/右键菜单/驱动卸载）")
 chk([t[0] for t in win.pages["hub"].TOOLS] ==
-    ["cleanup", "regtool", "systool", "policies", "bsod", "evtlog", "unlock"],
-    "格子顺序固定且完整（蓝屏 / 事件日志是弹窗，文件解锁是第 7 格）")
+    ["cleanup", "regtool", "systool", "policies", "bsod", "evtlog", "unlock",
+     "deepclean", "contextmenu", "driveruninstall"],
+    "格子顺序固定且完整（前 7 格不动，方案 B 的 3 项追加在后：深清 / 右键 / 驱动）")
 # 隐藏页进去后侧栏高亮停在大类上（不出现「整列没高亮」）
 for _hk in ("cleanup", "regtool", "systool", "policies", "unlock"):
     win.goto(_hk)
@@ -5482,8 +5484,8 @@ chk(win.pages.get("unlock") is not None
     and win.pages["unlock"].title == "文件解锁",
     "「文件解锁」页存在且 title 正确")
 _hub = win.pages.get("hub")
-chk(_hub is not None and len(_hub.TOOLS) == 7 and _hub.TOOLS[6][2] == "文件解锁",
-    "TOOLS 第 7 格命名为「文件解锁」")
+chk(_hub is not None and len(_hub.TOOLS) == 10 and _hub.TOOLS[6][2] == "文件解锁",
+    "TOOLS 10 格：第 7 格仍是「文件解锁」（深清/右键/驱动追加在后 3 格）")
 
 print()
 print("=" * 62)
@@ -5547,10 +5549,12 @@ _hubp = win.pages.get("hub")
 chk(_hubp is not None, "工具中心页可用")
 if _hubp is not None:
     _tk = [t[0] for t in _hubp.TOOLS]
-    chk(all(k in _UI2._DRAW for k in _tk),
-        "7 个工具格都有对应自绘图标（%s）" % _tk)
-    chk(all(t[1] == t[0] for t in _hubp.TOOLS),
-        "TOOLS 图标字段已改为自绘 key（不再是 emoji）")
+    _tk_icons = [t[1] for t in _hubp.TOOLS]
+    chk(all(k in _UI2._DRAW for k in _tk_icons),
+        "10 个工具格都有对应自绘图标（%s）" % _tk_icons)
+    chk(all(t[1] == t[0] for t in _hubp.TOOLS[:7])
+        and all(t[1] in _UI2._DRAW for t in _hubp.TOOLS[7:]),
+        "前 7 格图标与 key 同名；后 3 格（深清/右键/驱动）用现有等价图标 key")
     _hic = _hubp.findChildren(QLabel, "HubIcon")
     chk(len(_hic) == len(_tk)
         and all(l.pixmap() and not l.pixmap().isNull() for l in _hic),
@@ -6737,11 +6741,16 @@ try:
         % len(getattr(win, "_nav_groups", {})))
     chk(hasattr(win, "_nav_pin_lb") and win._nav_pin_lb is not None,
         "「常用」置顶区标题存在")
-    _tk = win._nav_btn_by_key.get("tools")
+    # 方案 B：tools/dns 等子页已收进大类（侧栏无按钮），改用大类 nethub 测折叠/置顶
+    _tk = win._nav_btn_by_key.get("nethub")
     _gn = next((g for g in win._nav_groups
-                if "tools" in win._nav_groups[g]["keys"]), "")
-    chk(bool(_tk and _gn), "tools 属于某个分组（%s）" % _gn)
-    # 方案 A 后默认带折叠：先显式清成「全部展开」再测折叠/展开，避免受默认值影响
+                if "nethub" in win._nav_groups[g]["keys"]), "")
+    chk(bool(_tk and _gn), "nethub 属于某个分组（%s）" % _gn)
+    chk(all(k in win._nav_btn_by_key for k in
+            ("hardhub", "syshub", "hub", "nethub", "safehub", "apphub")),
+        "6 个「一摞」大类都有侧栏按钮")
+    # 先清空置顶 + 展开全部，再测折叠/展开（默认全在常用区，组内没有可见项）
+    win.settings["nav_pinned"] = []
     win.settings["nav_collapsed"] = []
     win._apply_nav_state()
     win._nav_toggle_group(_gn)
@@ -6750,11 +6759,11 @@ try:
     win._nav_toggle_group(_gn)
     chk(not _tk.isHidden() and _gn not in (win.settings.get("nav_collapsed") or []),
         "再点展开恢复")
-    win.settings["nav_pinned"] = ["dns"]
+    win.settings["nav_pinned"] = ["nethub"]
     win._apply_nav_state()
     chk(not win._nav_pin_lb.isHidden()
-        and not win._nav_btn_by_key["dns"].isHidden(),
-        "置顶 dns → 常用区显示")
+        and not win._nav_btn_by_key["nethub"].isHidden(),
+        "置顶 nethub → 常用区显示")
     win.settings["nav_pinned"] = []
     win._apply_nav_state()
     chk(win._nav_pin_lb.isHidden(), "置顶清空后 常用区隐藏")
@@ -6762,7 +6771,7 @@ try:
     win.settings.pop("nav_collapsed", None)
     win._apply_nav_state()
     chk(not win._nav_pin_lb.isHidden(),
-        "删掉 nav_pinned 键 → 回到方案 A 默认常用 6 项")
+        "删掉 nav_pinned 键 → 回到默认常用 6 项（6 个一摞大类）")
     chk(hasattr(S, "startup_level")
         and S.startup_level("Steam", "Valve")[0] == "慎关"
         and S.startup_level("Realtek HD Audio", "Realtek")[0] == "别碰"
@@ -8398,48 +8407,47 @@ except Exception as _e103:
 # ---- 106 侧栏方案 A（常用 6 项预置 + 四组默认折叠）---------------------
 print()
 print("=" * 62)
-print("106 侧栏方案 A（常用 6 项预置 + 四组默认折叠 + 组标题带数量）")
+print("106 侧栏方案 B（6 个「一摞」大类全进常用区，隐藏子页不占侧栏）")
 print("=" * 62)
 try:
     win.settings.pop("nav_pinned", None)
     win.settings.pop("nav_collapsed", None)
     win._apply_nav_state()
-    chk(tuple(win.NAV_PINNED) == ("syshub", "hub", "software", "startup", "float")
+    chk(tuple(win.NAV_PINNED) == ("hardhub", "syshub", "hub", "nethub",
+                                  "safehub", "apphub")
         and win.NAV_PIN_MAX == 8,
-        "默认常用 5 项：系统调试 / 清理与诊断 / 软件管理 / 启动与服务 / 桌面悬浮窗；上限 8")
-    chk(tuple(win.NAV_COLLAPSED) == ("硬件与性能", "系统调试", "维护与修复",
-                                     "网络", "系统与安全", "软件与启动")
-        and win._nav_collapsed_groups() == list(win.NAV_COLLAPSED),
-        "默认折叠 6 个组（5 个可见分组 + 软件与启动）")
+        "默认常用 6 项 = 6 个一摞大类（硬件与性能/系统调试/清理与诊断/网络/系统与安全/软件与启动）；上限 8")
+    chk(tuple(win.NAV_COLLAPSED) == () and win._nav_collapsed_groups() == [],
+        "默认不折叠任何组（大类全在常用区，组标题本就不占行）")
     chk(win._nav_pinned_keys() == list(win.NAV_PINNED)
         and not win._nav_pin_lb.isHidden(),
-        "settings 无 nav_pinned → 按默认 5 项置顶，「常用」标题显示")
-    _gb106 = win._nav_groups.get("硬件与性能", {}).get("btn")
-    chk(_gb106 is not None and _gb106.text() == "▸ 硬件与性能 (6)"
-        and not _gb106.isHidden(),
-        "折叠组标题带可见项数：▸ 硬件与性能 (6)（实际 %r）"
-        % (_gb106.text() if _gb106 else None))
-    chk(win._nav_btn_by_key["cputune"].isHidden()
-        and not win._nav_btn_by_key["syshub"].isHidden(),
-        "折叠组内按钮隐藏；常用区按钮保持可见")
+        "settings 无 nav_pinned → 按默认 6 项置顶，「常用」标题显示")
+    _vis106 = [k for k, _b, _n in win._nav_btns if not _b.isHidden()]
+    chk(_vis106 == ["overview", "hardhub", "syshub", "hub", "nethub",
+                    "safehub", "apphub", "settings"],
+        "默认侧栏只剩 8 行：概览 + 6 个大类 + 设置（实际 %s）" % _vis106)
+    chk(all(win._nav_groups[g]["btn"].isHidden() for g in win._nav_groups),
+        "所有分组标题都不占行（组内可见项为 0）")
+    # 取消置顶 apphub → 「软件与启动」组出现并默认展开（不在折叠名单里），带数量
+    win.settings["nav_pinned"] = [k for k in win.NAV_PINNED if k != "apphub"]
+    win._apply_nav_state()
     _sw106 = win._nav_groups.get("软件与启动", {}).get("btn")
-    chk(_sw106 is not None and _sw106.isHidden(),
-        "组内页全在常用区（软件与启动）→ 组标题不占行")
-    win.settings["nav_pinned"] = [k for k in win.NAV_PINNED if k != "startup"]
-    win._apply_nav_state()
-    chk(not _sw106.isHidden() and _sw106.text() == "▸ 软件与启动 (1)",
-        "取消置顶 startup → 软件与启动组出现且计数 1")
-    win.settings["nav_pinned"] = ["dns"]
-    win.settings["nav_collapsed"] = []
-    win._apply_nav_state()
-    chk(win._nav_pinned_keys() == ["dns"]
-        and win._nav_collapsed_groups() == [],
-        "老配置（已写过 nav_pinned / nav_collapsed）不被默认值覆盖")
+    chk(_sw106 is not None and not _sw106.isHidden()
+        and _sw106.text() == "▾ 软件与启动 (1)",
+        "取消置顶 apphub → 软件与启动组出现且计数 1（%r）"
+        % (_sw106.text() if _sw106 else None))
+    # 老配置迁移：置顶里存着隐藏子页 key → 折到所属大类；重复去重
+    win.settings["nav_pinned"] = ["dns", "tools", "software", "hardhub"]
+    chk(win._nav_pinned_keys() == ["nethub", "safehub", "apphub", "hardhub"],
+        "老置顶 [dns, tools, software, hardhub] → [nethub, safehub, apphub, hardhub]（%s）"
+        % win._nav_pinned_keys())
+    win.settings["nav_pinned"] = ["optimize", "healthcheck"]
+    chk(win._nav_pinned_keys() == ["syshub"], "两个旧 key 都折成 syshub 并去重")
     win.settings.pop("nav_pinned", None)
     win.settings.pop("nav_collapsed", None)
     win._apply_nav_state()
     chk(win._nav_pinned_keys() == list(win.NAV_PINNED),
-        "删掉键 → 回到方案 A 默认")
+        "删掉键 → 回到方案 B 默认")
     try:
         import i18n as _I106
         _I106._load_catalog()
@@ -8801,11 +8809,11 @@ try:
     pump(0.6)
     chk(win.pages.get("optimize") is not None,
         "隐藏子页 optimize 仍可直接 goto（搜索跳转不受影响）")
-    # 老配置迁移：置顶里存着 optimize/healthcheck → 折成 syshub，去重
+    # 老配置迁移：置顶里存着 optimize/healthcheck → 折成 syshub；dns → 折成 nethub
     _s_save = dict(win.settings)
     win.settings["nav_pinned"] = ["optimize", "healthcheck", "dns"]
-    chk(win._nav_pinned_keys() == ["syshub", "dns"],
-        "旧置顶列表 [optimize, healthcheck, dns] → [syshub, dns]（%s）"
+    chk(win._nav_pinned_keys() == ["syshub", "nethub"],
+        "旧置顶列表 [optimize, healthcheck, dns] → [syshub, nethub]（%s）"
         % win._nav_pinned_keys())
     win.settings.clear()
     win.settings.update(_s_save)
@@ -8813,6 +8821,84 @@ try:
     win.goto("overview")
 except Exception as _e110:
     chk(False, "110 系统调试大类断言异常：%r" % _e110)
+
+print()
+print("111 侧栏方案 B：另外 4 个「一摞」大类（硬件/网络/安全/软件）+ 清理与诊断扩到 10 格")
+try:
+    _app111 = io.open(os.path.join(_root109, "app.py"), encoding="utf-8").read()
+    chk("import pages.piles" in _app111, "app.py 有 pages.piles 静态 import")
+    _piles111 = io.open(os.path.join(_root109, "pages", "piles.py"),
+                        encoding="utf-8").read()
+    chk("class _PilePage" in _piles111
+        and all(("class %s(" % c) in _piles111 for c in
+                ("HardHubPage", "NetHubPage", "SafeHubPage", "AppHubPage")),
+        "pages/piles.py 有公共基类 + 4 个大类页类")
+    chk("HubCard" in _piles111 and "HubTitle" in _piles111 and "HubFt" in _piles111,
+        "卡片沿用 hub 页 objectName（直接吃现有 QSS，不新增样式）")
+    _want111 = {
+        "hardhub": ["cputune", "power", "gpu", "performance", "inspect", "oem", "float"],
+        "nethub": ["network", "netinfo", "dns", "ports"],
+        "safehub": ["anticheat", "clipboard", "tools", "probe"],
+        "apphub": ["software", "startup"],
+    }
+    _hidden111 = set(win.HIDDEN_NAV)
+    chk(all(k in _hidden111 for k in
+            ("cputune", "power", "gpu", "performance", "inspect", "oem", "float",
+             "deepclean", "contextmenu", "driveruninstall",
+             "network", "netinfo", "dns", "ports",
+             "anticheat", "clipboard", "tools", "probe", "software", "startup")),
+        "20 个子页全部进 HIDDEN_NAV（侧栏只露 6 个大类 + 概览 + 设置）")
+    chk(all(win.HUB_OF.get(k) == hub for hub, ks in _want111.items() for k in ks)
+        and all(win.HUB_OF.get(k) == "hub" for k in
+                ("deepclean", "contextmenu", "driveruninstall")),
+        "HUB_OF：4 个大类的子页与清理诊断新增 3 子页都挂回所属大类")
+    chk(all(win.PIN_ALIAS.get(k) == hub for hub, ks in _want111.items() for k in ks),
+        "PIN_ALIAS：旧置顶子页 key 都能折到所属大类")
+    _vis111 = [k for k, _b, _n in win._nav_btns if not _b.isHidden()]
+    chk(_vis111 == ["overview", "hardhub", "syshub", "hub", "nethub",
+                    "safehub", "apphub", "settings"],
+        "侧栏按钮只剩 8 个（%s）" % _vis111)
+    chk(len(win.group.buttons()) == 8
+        and len(win.NAV) - len(win.HIDDEN_NAV) == 8,
+        "侧栏按钮数 = NAV - HIDDEN_NAV = 8（%d / %d - %d）"
+        % (len(win.group.buttons()), len(win.NAV), len(win.HIDDEN_NAV)))
+    _sh111 = [t for t in win.pages["hub"].TOOLS if t[0] in
+              ("deepclean", "contextmenu", "driveruninstall")]
+    chk([t[0] for t in _sh111] == ["deepclean", "contextmenu", "driveruninstall"]
+        and all(t[3] and t[4] for t in _sh111),
+        "清理与诊断 10 格：深清 / 右键 / 驱动 3 格带说明与底部小字")
+    # 逐个大类实点：goto 大类 → 点第 1 张卡 → 子页 + 返回按钮 + 侧栏高亮 + 面包屑
+    _title111 = {"hardhub": "硬件与性能", "nethub": "网络",
+                 "safehub": "系统与安全", "apphub": "软件与启动"}
+    for _hk111, _child111 in (("hardhub", "cputune"), ("nethub", "network"),
+                              ("safehub", "anticheat"), ("apphub", "software")):
+        win.goto(_hk111)
+        _dl = time.time() + 15
+        while time.time() < _dl:
+            pump(0.05)
+            _pg111 = win.pages.get(_hk111)
+            if _pg111 is not None and getattr(_pg111, "_hub_cards", None):
+                break
+        _pg111 = win.pages.get(_hk111)
+        chk(_pg111 is not None and _pg111.title == _title111[_hk111]
+            and [t[0] for t in getattr(_pg111, "TILES", ())] == _want111[_hk111],
+            "%s：页面可加载（title=%s），卡片顺序 = %s"
+            % (_hk111, _title111[_hk111], _want111[_hk111]))
+        _pg111._hub_cards[0].mousePressEvent(None)
+        pump(0.4)
+        _ki111 = [k for k, _, _ in win.NAV].index(_child111)
+        chk(win.stack.currentIndex() == _ki111
+            and win.btn_back_page.isVisible()
+            and win.crumb_lb.text() == "%s › %s" % (_pg111.title,
+                                                    dict((k, n) for k, n, _ in win.NAV)[_child111]),
+            "%s 点第 1 卡 → %s（顶栏返回 / 面包屑「大类 › 页名」）"
+            % (_hk111, _child111))
+        chk(win.group.button([k for k, _, _ in win.NAV].index(_hk111)).isChecked(),
+            "%s 子页侧栏高亮停在所属大类" % _hk111)
+    win.goto("overview")
+    pump(0.3)
+except Exception as _e111:
+    chk(False, "111 断言异常：%r" % _e111)
 
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:

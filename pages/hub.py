@@ -59,6 +59,9 @@ _TOOL_TINT = {
     "bsod": "ERR",
     "evtlog": "WARN",
     "unlock": "ACCENT_GPU",
+    "deepclean": "OK",
+    "contextmenu": "ACCENT_MEM",
+    "driveruninstall": "ACCENT_GPU",
 }
 
 
@@ -118,7 +121,7 @@ class ToolHubPage(Page):
         rv.addWidget(ops_card, 1)
         tip_card, tipv = card("说明")
         tipv.setContentsMargins(16, 8, 16, 8); tipv.setSpacing(3)
-        _tl = QLabel("四个子功能从本页进入，进入后顶栏面包屑变为「工具 › 垃圾清理」，"
+        _tl = QLabel("子工具从本页进入，进入后顶栏显示「← 返回清理与诊断」，"
                      "侧栏高亮停在本页。所有清理操作先备份后执行。")
         _tl.setObjectName("Muted3"); _tl.setWordWrap(True)
         tipv.addWidget(_tl)

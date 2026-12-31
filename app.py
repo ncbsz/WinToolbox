@@ -150,6 +150,7 @@ def _pi_static_imports():
     import pages.anticheat         # noqa: F401  1.7 反作弊
     import pages.floatpage         # noqa: F401  1.7 桌面悬浮窗设置页
     import pages.syshub            # noqa: F401  1.7 系统调试大类入口
+    import pages.piles             # noqa: F401  1.7 其余 4 个大类入口（硬/网/安/软）
     import pages.settings          # noqa: F401
     import floatwin                # noqa: F401  1.7 悬浮窗（app 里是函数内 import）
 
@@ -239,11 +240,14 @@ class MainWindow(FramelessWindow):
     #      这样 `goto()` 里 `is_first = page is None and key in self._page_cls`
     #      一个字都不用改。
     # ⚠️ NAV 的顺序 = 侧栏分组在页面上的先后顺序（分组必须连续，见下方 NAV_GROUPS）。
-    # 2026-12-30 方案 A：从「按功能历史追加」改为「按 4 个使用域聚拢」——
-    #   概览 → 硬件与性能 → 维护与修复（含 5 个隐藏子页）→ 网络 → 系统与安全 → 软件与启动 → 设置
-    # 每页 key / 标题 / spec 一个字没改，只调了排列；stack 下标与 NAV 下标仍一一对应。
+    # 2026-12-31 方案 B（用户要求「剩下的依次排版」）：侧栏收拢为 **6 个「一摞」大类** ——
+    #   概览 → 硬件与性能 / 系统调试 / 清理与诊断 / 网络 / 系统与安全 / 软件与启动 → 设置
+    # 大类页进 NAV 且不进 HIDDEN_NAV（侧栏可见）；它的子页仍留在 NAV、但加进 HIDDEN_NAV
+    # （侧栏跳过、stack 下标不错位），由 HUB_OF 挂回所属大类。
+    # 每页 key / 标题 / spec 一个字没改，只调了排列与可见性。
     NAV = [("overview", "概览", "pages.overview:OverviewPage"),
-           # ---- 硬件与性能 ----
+           # ---- 硬件与性能（hardhub + 7 个子页）----
+           ("hardhub", "硬件与性能", "pages.piles:HardHubPage"),
            ("cputune", "CPU 调试", "pages.cputune:CpuTunePage"),
            ("power", "电源管理", "pages.power:PowerPage"),
            ("gpu", "显卡伪装", "pages.gpu:GpuPage"),
@@ -251,13 +255,11 @@ class MainWindow(FramelessWindow):
            ("inspect", "一键验机", "pages.inspect:InspectPage"),
            ("oem", "OEM 信息", "pages.oem:OemPage"),
            ("float", "桌面悬浮窗", "pages.floatpage:FloatPage"),
-           # ---- 系统调试（一摞入口）+ 维护与修复 ----
-           # 2026-12-31 用户反馈「调优化时创建快照却在另一个菜单里」：把
-           # 优化 / 快照 / 撤销中心 / 系统修复 / 一键体检收进「系统调试」大类
-           # （下面是它的隐藏子页，侧栏只露 syshub 一项；HUB_OF 负责返回与高亮）。
+           # ---- 系统调试（syshub + 5 个子页）----
            ("syshub", "系统调试", "pages.syshub:SysHubPage"),
            ("optimize", "系统优化", "pages.optimize:OptimizePage"),
            ("healthcheck", "一键体检", "pages.healthcheck:HealthCheckPage"),
+           # ---- 清理与诊断（hub + 10 个子页）----
            ("hub", "清理与诊断", "pages.hub:ToolHubPage"),
            ("cleanup", "垃圾清理", "pages.cleanup:CleanupPage"),
            ("regtool", "注册表清理", "pages.regtool:RegistryToolsPage"),
@@ -270,23 +272,26 @@ class MainWindow(FramelessWindow):
            ("sysrepair", "系统修复", "pages.sysrepair:SysRepairPage"),
            ("contextmenu", "右键菜单", "pages.contextmenu:ContextMenuPage"),
            ("driveruninstall", "驱动卸载", "pages.driveruninstall:DriverUninstallPage"),
-           # ---- 网络 ----
+           # ---- 网络（nethub + 4 个子页）----
+           ("nethub", "网络", "pages.piles:NetHubPage"),
            ("network", "网络修复", "pages.network:NetworkPage"),
            ("netinfo", "网络信息", "pages.netinfo:NetInfoPage"),
            ("dns", "DNS 检测", "pages.dns:DNSPage"),
            ("ports", "端口与连接", "pages.ports:PortsPage"),
-           # ---- 系统与安全 ----
+           # ---- 系统与安全（safehub + 4 个子页）----
+           ("safehub", "系统与安全", "pages.piles:SafeHubPage"),
            ("anticheat", "反作弊", "pages.anticheat:AntiCheatPage"),
            ("clipboard", "剪贴板历史", "pages.clipboard:ClipboardPage"),
            ("tools", "磁盘工具", "pages.tools:DiskToolsPage"),
            ("probe", "功能自检", "pages.probe:FeatureProbePage"),
-           # ---- 软件与启动（默认都在常用区，组标题不占行；取消置顶后回到这里）----
+           # ---- 软件与启动（apphub + 2 个子页）----
+           ("apphub", "软件与启动", "pages.piles:AppHubPage"),
            ("software", "软件管理", "pages.software:SoftwarePage"),
            ("startup", "启动与服务", "pages.startup:StartupPage"),
            ("settings", "设置", "pages.settings:SettingsPage")]
 
 
-    # 这些页**不单独占侧栏一项**，从「清理与诊断」(hub) 进去。
+    # 这些页**不单独占侧栏一项**（侧栏只露它所属的大类页）。
     # ⚠️ 但它们**必须留在 NAV 里**：stack 的下标与 NAV 下标一一对应
     # （侧栏按钮 id → stack 页），`goto(key)` 也是按 NAV 找目标页的。
     # 所以做法是「保留在 NAV、建侧栏按钮时跳过」，而不是从 NAV 删掉。
@@ -294,6 +299,7 @@ class MainWindow(FramelessWindow):
     # 注意：**同一组的 key 必须在 NAV 里连续**，否则同一个标题会重复出现。
     NAV_GROUPS = {
         "overview": "",            # 概览单独置顶，不加标题
+        "hardhub": "硬件与性能",
         "cputune": "硬件与性能", "power": "硬件与性能", "gpu": "硬件与性能",
         "performance": "硬件与性能", "inspect": "硬件与性能", "oem": "硬件与性能",
         "float": "硬件与性能",
@@ -302,39 +308,66 @@ class MainWindow(FramelessWindow):
         "deepclean": "维护与修复", "snapshot": "维护与修复", "undocenter": "维护与修复",
         "sysrepair": "维护与修复", "contextmenu": "维护与修复",
         "driveruninstall": "维护与修复",
+        "nethub": "网络",
         "network": "网络", "netinfo": "网络", "dns": "网络", "ports": "网络",
+        "safehub": "系统与安全",
         "anticheat": "系统与安全", "clipboard": "系统与安全",
         "tools": "系统与安全", "probe": "系统与安全",
+        "apphub": "软件与启动",
         "software": "软件与启动", "startup": "软件与启动",
         "settings": "",            # 设置单独置底
     }
 
-    # 侧栏方案 A'（2026-12-31）：默认 5 项（原「系统优化 / 一键体检」并进「系统调试」大类）；
-    #   · 其余组默认折叠，首屏只露「▸ 组名（N）」，点开才展开；
+    # 侧栏方案 B（2026-12-31）：6 个「一摞」大类全进常用区（概览 + 6 摞 + 设置 = 8 行）：
+    #   · 隐藏子页不再占侧栏；某个大类被取消置顶时才会落回分组（默认展开）；
     #   · 只有 settings 里**没有** nav_pinned / nav_collapsed 两个键时才用这里的默认；
     #     用户改过一次（哪怕改成空列表）就按 settings 走，老配置不会被覆盖。
-    NAV_PINNED = ("syshub", "hub", "software", "startup", "float")
+    NAV_PINNED = ("hardhub", "syshub", "hub", "nethub", "safehub", "apphub")
     NAV_PIN_MAX = 8
-    NAV_COLLAPSED = ("硬件与性能", "系统调试", "维护与修复", "网络",
-                     "系统与安全", "软件与启动")
+    NAV_COLLAPSED = ()
 
-    # 不进侧栏的页：清理与诊断 hub 的 5 个子页 + 系统调试 hub 的 5 个子页
+    # 不进侧栏的页：6 个大类下共 30 个子页（全部仍留在 NAV 里保证 stack 下标对齐）
     HIDDEN_NAV = ("cleanup", "regtool", "systool", "policies", "unlock",
-                  "optimize", "healthcheck", "snapshot", "undocenter", "sysrepair")
+                  "optimize", "healthcheck", "snapshot", "undocenter", "sysrepair",
+                  "cputune", "power", "gpu", "performance", "inspect", "oem",
+                  "float",
+                  "deepclean", "contextmenu", "driveruninstall",
+                  "network", "netinfo", "dns", "ports",
+                  "anticheat", "clipboard", "tools", "probe",
+                  "software", "startup")
     HUB_KEY = "hub"
     # 从隐藏页进去时侧栏高亮停在哪（否则会出现「没有任何一项高亮」的空状态）
     HUB_OF = {"cleanup": "hub", "regtool": "hub",
               "systool": "hub", "policies": "hub", "unlock": "hub",
+              "deepclean": "hub", "contextmenu": "hub", "driveruninstall": "hub",
               "optimize": "syshub", "healthcheck": "syshub",
               "snapshot": "syshub", "undocenter": "syshub",
-              "sysrepair": "syshub"}
+              "sysrepair": "syshub",
+              "cputune": "hardhub", "power": "hardhub", "gpu": "hardhub",
+              "performance": "hardhub", "inspect": "hardhub", "oem": "hardhub",
+              "float": "hardhub",
+              "network": "nethub", "netinfo": "nethub", "dns": "nethub",
+              "ports": "nethub",
+              "anticheat": "safehub", "clipboard": "safehub",
+              "tools": "safehub", "probe": "safehub",
+              "software": "apphub", "startup": "apphub"}
     # 老配置迁移（2026-12-31）：置顶列表里可能还存着已收进大类的 key →
     # 自动折叠到所属大类，免得升级后常用区凭空少几项。
     PIN_ALIAS = {"optimize": "syshub", "healthcheck": "syshub",
                  "snapshot": "syshub", "undocenter": "syshub",
                  "sysrepair": "syshub",
                  "cleanup": "hub", "regtool": "hub", "systool": "hub",
-                 "policies": "hub", "unlock": "hub"}
+                 "policies": "hub", "unlock": "hub",
+                 "deepclean": "hub", "contextmenu": "hub",
+                 "driveruninstall": "hub",
+                 "cputune": "hardhub", "power": "hardhub", "gpu": "hardhub",
+                 "performance": "hardhub", "inspect": "hardhub",
+                 "oem": "hardhub", "float": "hardhub",
+                 "network": "nethub", "netinfo": "nethub", "dns": "nethub",
+                 "ports": "nethub",
+                 "anticheat": "safehub", "clipboard": "safehub",
+                 "tools": "safehub", "probe": "safehub",
+                 "software": "apphub", "startup": "apphub"}
 
     # 窄屏侧栏（<900px）用的 2 字缩写：64px 宽只放得下两个字，全名进 tooltip
     NAV_SHORT = {
@@ -352,6 +385,7 @@ class MainWindow(FramelessWindow):
         "anticheat": "AC",
         "float": "悬浮",
         "syshub": "调试",
+        "hardhub": "硬件", "nethub": "网络", "safehub": "安全", "apphub": "软件",
     }
 
     # 侧栏域色（v1.6 阶段 B）：每项**选中时**左侧竖条与淡底用本域专属色。
@@ -374,6 +408,8 @@ class MainWindow(FramelessWindow):
         "float": "OK",
         "tools": "ACCENT_DISK", "hub": "OK", "probe": "OK",
         "syshub": "OK",
+        "hardhub": "ACCENT_CPU", "nethub": "ACCENT_NET",
+        "safehub": "ERR", "apphub": "ACCENT_MEM",
         "settings": "",
     }
 
@@ -398,6 +434,10 @@ class MainWindow(FramelessWindow):
         "anticheat": "policies",    # 盾牌：反作弊服务
         "float": "performance",     # 悬浮窗 = 实时性能监测
         "syshub": "gear",           # 齿轮：系统调试大类
+        "hardhub": "tools",         # 硬件与性能大类
+        "nethub": "network",        # 网络大类
+        "safehub": "policies",      # 系统与安全大类（盾牌）
+        "apphub": "software",       # 软件与启动大类
     }
 
     def __init__(self, settings=None, admin_mode=False, dark=False, sysinfo=None):
@@ -1817,8 +1857,12 @@ class MainWindow(FramelessWindow):
                 _g = _g or ""
                 _pn_me = self.NAV[i][1]
                 # 大类入口页自身（组名 == 页名，如「系统调试」）不重复成「X › X」
-                self.crumb_lb.setText(("%s › %s" % (_g, _pn_me))
-                                      if (_g and _g != _pn_me) else _pn_me)
+                _cr = ("%s › %s" % (_g, _pn_me)) if (_g and _g != _pn_me) else _pn_me
+                # 顶层页（概览 / 6 个大类 / 设置）：大标题已经是页名，下面不再重复一行小字
+                if k not in self.HUB_OF and (_cr == _pn_me
+                                             or k in self.HUB_OF.values()):
+                    _cr = ""
+                self.crumb_lb.setText(_cr)
                 self._set_foot_src(k)      # 底部状态条按页换数据来源
                 # 二级页：显示「← 返回 <大类名>」
                 _par = self.HUB_OF.get(k)
