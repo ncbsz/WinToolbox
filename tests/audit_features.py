@@ -8640,6 +8640,112 @@ try:
 except Exception as _e108:
     chk(False, "108 隔离区管理断言异常：%r" % _e108)
 
+print()
+print("109 还原点合并 + 系统快照按钮崩溃 + 安全类权限提示（2026-12-31）")
+try:
+    _root109 = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    _pg_dir = os.path.join(_root109, "pages")
+
+    # ① safety_confirm 的参数必须凑齐 5 个（parent/dark/title/summary/items）。
+    #    之前 snapshot.py 只传 3 个，测试把 safety_confirm 桩成 *a 才没拦住 →
+    #    真实点击抛 TypeError（crash.log 里明晃晃的），用户看到「回滚/删除没反应」。
+    _need = ("parent", "dark", "title", "summary", "items")
+    _badcalls = []
+    for _fn in sorted(os.listdir(_pg_dir)):
+        if not _fn.endswith(".py"):
+            continue
+        _p = os.path.join(_pg_dir, _fn)
+        _tree = ast.parse(io.open(_p, encoding="utf-8").read())
+        for _n in ast.walk(_tree):
+            if (isinstance(_n, ast.Call) and isinstance(_n.func, ast.Name)
+                    and _n.func.id == "safety_confirm"):
+                _given = set(_need[:len(_n.args)])
+                _given |= set(k.arg for k in _n.keywords if k.arg)
+                if not set(_need) <= _given:
+                    _badcalls.append("%s:%d" % (_fn, _n.lineno))
+    chk(not _badcalls,
+        "pages 里所有 safety_confirm 调用都传齐 parent/dark/title/summary/items（%s）"
+        % (_badcalls or "无"))
+    _snap109 = io.open(os.path.join(_pg_dir, "snapshot.py"), encoding="utf-8").read()
+    chk("self.win.dark" in _snap109 and "safety_confirm(self, self.win.dark" in _snap109,
+        "snapshot._ask_restore 按真实签名传 self.win.dark 与 items 清单")
+    chk("confirm(self, \"删除快照\"" in _snap109
+        and 'safety_confirm(self, "回滚到快照"' not in _snap109
+        and "safety_confirm(self, self.win.dark" in _snap109,
+        "snapshot._ask_delete 改用普通 confirm（不再错调 safety_confirm）")
+
+    # ② 自动还原点 24 小时合并：自动调用复用、手动 force 新建、过期/被删则新建
+    _bak109 = {k: getattr(S, k) for k in
+               ("_rp_meta_read", "_rp_meta_write", "_rp_exists", "_rp_run",
+                "list_restore_points")}
+    try:
+        _written = []
+        _runs = []
+        _real_exists = S._rp_exists
+        S._rp_meta_write = lambda d: _written.append(dict(d))
+        S._rp_meta_read = lambda: {"seq": "42", "ts": time.time() - 3600,
+                                   "time": "2026-12-31 10:00"}
+        S._rp_exists = lambda seq: True
+        S._rp_run = lambda *a, **k: (_runs.append(1), ("ok", ""))[1]
+        S.list_restore_points = lambda: [{"seq": "43"}]
+        _r1 = S.create_restore_point("自动")
+        chk(_r1.get("ok") and _r1.get("reused") and _r1.get("seq") == "42"
+            and not _runs and "42" in str(_r1.get("msg")),
+            "24 小时内有可用还原点 → 自动调用直接沿用，不调 Checkpoint-Computer")
+        _r2 = S.create_restore_point("手动", force=True)
+        chk(_r2.get("ok") and not _r2.get("reused") and len(_runs) == 1,
+            "手动 force=True 不受合并窗口限制，确实新建")
+        chk(_written and _written[-1].get("seq") == "43"
+            and _written[-1].get("ts"),
+            "新建成功后记下序号与时间，供后续自动调用复用")
+        S._rp_meta_read = lambda: {"seq": "42", "ts": time.time() - 25 * 3600}
+        _r3 = S.create_restore_point("自动")
+        chk(_r3.get("ok") and not _r3.get("reused") and len(_runs) == 2,
+            "超过 24 小时 → 重新新建")
+        S._rp_meta_read = lambda: {"seq": "42", "ts": time.time() - 3600}
+        S._rp_exists = lambda seq: False
+        _r4 = S.create_restore_point("自动")
+        chk(not _r4.get("reused") and len(_runs) == 3,
+            "记录的还原点已被删 → 重新新建（不谎报沿用）")
+        S._rp_run = lambda *a, **k: ("ok", "")
+        chk(_real_exists("5") is True, "_rp_exists: SRP_OK → True")
+        S._rp_run = lambda *a, **k: ("notfound", "")
+        chk(_real_exists("5") is False, "_rp_exists: SRP_NOTFOUND → False")
+        S._rp_run = lambda *a, **k: ("err", "拒绝访问")
+        chk(_real_exists("5") is None, "_rp_exists: 读不到（err）→ None（不确定）")
+    finally:
+        for _k, _v in _bak109.items():
+            setattr(S, _k, _v)
+    chk("reused" in io.open(os.path.join(_pg_dir, "optimize.py"),
+                            encoding="utf-8").read(),
+        "系统优化结果弹窗说明「沿用已有还原点 / 未重复创建」")
+    _rt109 = io.open(os.path.join(_pg_dir, "regtool.py"), encoding="utf-8").read()
+    _dc109 = io.open(os.path.join(_pg_dir, "deepclean.py"), encoding="utf-8").read()
+    chk("create_restore_point(force=True)" in _rt109, "regtool 手动「新建还原点」强制新建")
+    chk("force=True" in _dc109, "深度清理页手动「创建还原点」强制新建")
+
+    # ③ 安全类功能「权限不够」：Defender 主键 ACL 只读 → 不再写必失败的旧值
+    _sys109 = io.open(os.path.join(_root109, "services", "sysctl.py"),
+                      encoding="utf-8").read()
+    _d109 = _sys109[_sys109.find("def set_defender"):
+                    _sys109.find("def set_defender") + 9000]
+    chk("DisableAntiVirus" not in _d109,
+        "set_defender 不再写/删 DisableAntiVirus（旧客户端键，且 ACL 只读必失败）")
+    chk(_d109.count('(_DEF_POL, "DisableAntiSpyware"') == 2
+        and "DisableAntiSpyware" in _d109,
+        "DisableAntiSpyware 只在 Policies 分支写/清各 1 处（%d）"
+        % _d109.count('(_DEF_POL, "DisableAntiSpyware"'))
+    chk("def _denied_text" in _sys109 and "篡改防护" in _sys109
+        and "不是权限不够" in _sys109,
+        "写被拒时区分「没提权」与「已是管理员仍被篡改防护/PPL/ACL 拦」")
+    chk("ServiceStartStates" in _d109 and "ACL 只读" in _d109,
+        "ServiceStartStates 先读后删：本就没有算过，受保护删不掉如实说明")
+    _sv109 = io.open(os.path.join(_root109, "server.py"), encoding="utf-8").read()
+    chk("不是权限不够" in _sv109 and "被系统保护拒绝写入" in _sv109,
+        "apply_op 的 PermissionError 文案不再一律甩「请以管理员身份运行」")
+except Exception as _e109:
+    chk(False, "109 断言异常：%r" % _e109)
+
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
     for f in FAIL:

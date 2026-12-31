@@ -1681,8 +1681,9 @@ class OptimizePage(Page):
                                  "　【谨慎】" if r.get("danger") else "",
                                  r.get("desc", ""))
                  for r in picked]
-        hint = ("建议先关闭其他正在运行的程序。应用前会自动创建系统还原点，"
-                "同时记录改动前的原值，可用「撤销上次优化」回退。")
+        hint = ("建议先关闭其他正在运行的程序。应用前会自动创建系统还原点（24 小时内"
+                "只建一个，重复应用沿用当天那个，不重复刷点），同时记录改动前的原值，"
+                "可用「撤销上次优化」回退。")
         if dgr:
             hint = ("⚠️ 你勾选的项目里含 %d 项【谨慎】项（暂停更新 / 降低安全防护 / 进程劫持式拦截等），"
                     "可能影响系统防护或后续更新，请确认你真的需要。\n\n" % len(dgr)) + hint
@@ -1693,11 +1694,12 @@ class OptimizePage(Page):
                 items, risky=len(pol) + len(dgr),
                 warn_text=hint):
             return
-        self.win.busy("正在创建还原点并应用优化…")
+        self.win.busy("正在准备还原点并应用优化…")
 
         def work():
             # 应用前自动创建系统还原点（对标成熟工具的做法）；
             # 失败**不阻断**——系统保护可能没开，仍按记录原值 + 撤销中心兜底。
+            # 24 小时内已建过 → create_restore_point 直接沿用，不再新建（防刷点）。
             try:
                 rp = S.create_restore_point("win系统工具箱 系统优化前自动还原点")
             except Exception as e:
@@ -1719,10 +1721,16 @@ class OptimizePage(Page):
         bad = [x for x in res if not x["ok"]]
         rp_note = ""
         if rp is not None:
-            rp_note = ("\n\n✅ 已创建系统还原点（可整机回滚）。" if rp.get("ok")
-                       else "\n\n⚠️ 系统还原点未创建（%s）。本次优化已执行，"
-                            "可用「撤销上次优化」逐条回退。"
-                            % (rp.get("msg") or "系统保护未开启"))
+            if rp.get("ok") and rp.get("reused"):
+                rp_note = ("\n\n✅ 沿用 %s 创建的还原点（#%s）：24 小时内只建一个，"
+                           "本次没有重复创建。" % (rp.get("time") or "今天",
+                                              rp.get("seq") or "?"))
+            elif rp.get("ok"):
+                rp_note = "\n\n✅ 已创建系统还原点（可整机回滚）。"
+            else:
+                rp_note = ("\n\n⚠️ 系统还原点未创建（%s）。本次优化已执行，"
+                           "可用「撤销上次优化」逐条回退。"
+                           % (rp.get("msg") or "系统保护未开启"))
         if not bad:
             # 把「需重启才生效」的项**具体列出来** —— 用户不用自己回卡片上挨个找，
             # 否则「勾了一堆、应用完看没变化」就是最常见的「效果不好」来源。

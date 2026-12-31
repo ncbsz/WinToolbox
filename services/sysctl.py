@@ -280,6 +280,24 @@ def _svc_start(name):
     return None
 
 
+def _denied_text(what):
+    """写被拒绝时的人话原因 —— **区分「没提权」与「提了权仍被系统保护拦」**。
+
+    2026-12-31 用户反馈：调某些安全类功能提示「权限不够」。实际本程序启动即提权，
+    是 Defender 篡改防护 / PPL / 注册表键 ACL 只读把写入拒了 —— 旧文案一律写
+    「需要管理员权限」，把人误导成"我没提权"，白折腾。
+    """
+    try:
+        adm = bool(_srv().is_admin())
+    except Exception:
+        adm = False
+    if adm:
+        return ("%s被系统保护拒绝（已是管理员，不是权限不够）：多为「篡改防护 / "
+                "实时保护」开着或该键 ACL 只读 —— 先在安全中心手动关闭「篡改防护」"
+                "「实时保护」，或进安全模式再试" % what)
+    return "%s被拒绝：需要管理员权限（请以管理员身份运行本程序）" % what
+
+
 def _svc_set_start_scm(name, start):
     """经 SCM（`ChangeServiceConfig`）改服务启动类型。返回 (ok, 说明)。
 
@@ -296,16 +314,16 @@ def _svc_set_start_scm(name, start):
     d = _advapi()
     hscm = d.OpenSCManagerW(None, None, _SC_MANAGER_CONNECT)
     if _bad_handle(hscm):
-        return False, "打不开服务控制管理器（需要管理员权限）"
+        return False, "OpenSCManager 失败（WinError %s）" % ctypes.get_last_error()
     try:
         hs = d.OpenServiceW(hscm, str(name), _SERVICE_CHANGE_CONFIG)
         if _bad_handle(hs):
-            return False, "打开服务 %s 失败（需要管理员权限）" % name
+            return False, "OpenService 失败（WinError %s）" % ctypes.get_last_error()
         try:
             if not d.ChangeServiceConfigW(
                     hs, _SERVICE_NO_CHANGE, int(start), _SERVICE_NO_CHANGE,
                     None, None, None, None, None, None, None):
-                return False, "改启动类型被拒绝（WinError %s）" \
+                return False, "ChangeServiceConfig 被拒绝（WinError %s）" \
                               % ctypes.get_last_error()
         finally:
             d.CloseServiceHandle(hs)
@@ -465,7 +483,9 @@ def _svc_set_start(name, start):
     except PermissionError:
         ok, why = _svc_set_start_scm(name, int(start))
         if not ok:
-            return False, why + "；winreg 直写也被拒（需要管理员权限）"
+            # 把底层 WinError 一起带上：是「没提权」还是「篡改防护 / PPL 拦了」一眼可辨
+            return False, "%s（SCM：%s；注册表直写也被拒）" % (
+                _denied_text("服务 %s 的启动类型" % name), why)
         via_scm = True
     except OSError as e:
         return False, "写入失败：%s" % str(e)[:50]
@@ -768,7 +788,7 @@ def set_defender(enabled, progress=None):
     """一键**全开 / 全关** Microsoft Defender。返回逐项结果，**每项都回读复核**。
 
     `progress`（可选回调，签名 `progress(str)`）用于**上报进度**：
-    全关闭要写 8 个服务/驱动 + 4 个策略键 + 4 个计划任务，逐个回读复核要好几秒 ——
+    全关闭要写 8 个服务/驱动 + 2 个策略键 + 4 个计划任务，逐个回读复核要好几秒 ——
     不报进度用户会以为「点了没反应」。它**只上报、绝不影响流程**，
     回调抛异常也被吞掉（进度是附加品，不能让它影响主流程）。
     ⚠️ 回调在**后台线程**里执行，实现方不得直接碰 Qt 控件。
@@ -781,8 +801,11 @@ def set_defender(enabled, progress=None):
 
       · 8 个服务/驱动 → Start=4（含 **SecurityHealthService**、**WaaSMedicSvc**）
       · 策略键 `DisableAntiSpyware=1` + `Real-Time Protection\\DisableRealtimeMonitoring=1`
-      · `HKLM\\SOFTWARE\\Microsoft\\Windows Defender\\DisableAntiSpyware=1`
       · 4 个 Windows Defender 计划任务 → 禁用
+
+    ⚠️ 2026-12-31 起**不再写** `HKLM\\SOFTWARE\\Microsoft\\Windows Defender` 主键下的
+    旧值：该键 ACL 只给管理员读权限（必报拒绝访问，看着像"权限不够"），且客户端
+    SKU 早已忽略它们 —— 只写真正生效的 Policies 分支（2 个策略值）。
 
     两个「前置」必须一起处理，否则关不干净：
       ① **SecurityHealthService**：服务键 ACL 只给管理员 ReadKey，
@@ -797,7 +820,7 @@ def set_defender(enabled, progress=None):
     优先按**关闭前抓的快照**写回 Start（`data/defender_orig.json`）；
     没有快照时退回默认值表，并**在结果里注明是猜的** ——
     `WdBoot`/`WdFilter` 的 Boot 启动值写错会让启动期驱动不加载，不能含糊。
-    同时删策略键、清 `ServiceStartStates`、重新启用 4 个计划任务。
+    同时删策略键、清 `ServiceStartStates`（本就没有算过，有才尝试删）、重新启用 4 个计划任务。
     """
     enabled = bool(enabled)
     results = []
@@ -832,14 +855,16 @@ def set_defender(enabled, progress=None):
             results.append({"name": "%s（%s）" % (name, kind), "want": 4,
                             "ok": ok, "note": note})
 
-        # ③ 策略键 + 反间谍键 + 实时保护策略
+        # ③ 策略键 + 实时保护策略
+        # ⚠️ 不再写 HKLM\SOFTWARE\Microsoft\Windows Defender（_DEF_MAIN_KEY）主键下的
+        #    那两个旧值（Disable*）：该键 ACL 只给 Administrators ReadKey → 管理员写
+        #    也必报「拒绝访问」，界面看着像"权限不够"；而且自 2020 起客户端 SKU
+        #    已忽略它们 —— 写了不生效还徒增失败项。只写真正生效的 Policies 分支（2 个值）。
         for _i, (key, val, typ) in enumerate(
                 ((_DEF_POL, "DisableAntiSpyware", "REG_DWORD"),
-                 (_DEF_RT_KEY, _DEF_RT_VALUE, "REG_DWORD"),
-                 (_DEF_MAIN_KEY, "DisableAntiSpyware", "REG_DWORD"),
-                 (_DEF_MAIN_KEY, "DisableAntiVirus", "REG_DWORD"))):
+                 (_DEF_RT_KEY, _DEF_RT_VALUE, "REG_DWORD"))):
             label = "%s \\ %s" % (key.rsplit("\\", 1)[-1], val)
-            _pg("写入策略键 %d/4：%s…", _i + 1, label)
+            _pg("写入策略键 %d/%d：%s…", _i + 1, 2, label)
             try:
                 reg_write(key, val, typ, 1)
                 back = _srv()._reg_dword(key, val)
@@ -848,7 +873,9 @@ def set_defender(enabled, progress=None):
                                         else "写入后回读=%r" % (back,)})
             except OSError as e:
                 results.append({"name": label, "ok": False,
-                                "note": str(e)[:60]})
+                                "note": (_denied_text("策略键")[:90]
+                                         if isinstance(e, PermissionError)
+                                         else str(e)[:60])})
 
         # ④ 4 个计划任务
         for _i, t in enumerate(_DEF_TASKS):
@@ -892,11 +919,9 @@ def set_defender(enabled, progress=None):
 
         for _i, (key, val) in enumerate(
                 ((_DEF_POL, "DisableAntiSpyware"),
-                 (_DEF_RT_KEY, _DEF_RT_VALUE),
-                 (_DEF_MAIN_KEY, "DisableAntiSpyware"),
-                 (_DEF_MAIN_KEY, "DisableAntiVirus"))):
+                 (_DEF_RT_KEY, _DEF_RT_VALUE))):
             label = "%s \\ %s" % (key.rsplit("\\", 1)[-1], val)
-            _pg("清理策略键 %d/4：%s…", _i + 1, label)
+            _pg("清理策略键 %d/%d：%s…", _i + 1, 2, label)
             try:
                 reg_delete(key, val)
                 left = _srv()._reg_dword(key, val)
@@ -906,15 +931,29 @@ def set_defender(enabled, progress=None):
                                         else "删除后仍读到 %r" % (left,)})
             except OSError as e:
                 results.append({"name": label, "ok": False,
-                                "note": str(e)[:60]})
-        # 更新侧留下的 ServiceStartStates 会让 Defender 干脆不启动
-        try:
-            reg_delete(_DEF_MAIN_KEY, "ServiceStartStates")
-            results.append({"name": "ServiceStartStates", "want": "删除",
-                            "ok": True, "note": "已删除（留着会让 Defender 不启动）"})
-        except OSError as e:
-            results.append({"name": "ServiceStartStates", "ok": False,
-                            "note": str(e)[:60]})
+                                "note": (_denied_text("策略键")[:90]
+                                         if isinstance(e, PermissionError)
+                                         else str(e)[:60])})
+        # 更新侧留下的 ServiceStartStates 会让 Defender 干脆不启动。
+        # ⚠️ 它在 HKLM\SOFTWARE\Microsoft\Windows Defender 下（Administrators ACL 只读）：
+        #    本来就没有 → 直接算过（别每次恢复都报一条"失败"）；真有时再尝试删。
+        if not reg_read(_DEF_MAIN_KEY, "ServiceStartStates")[0]:
+            results.append({"name": "ServiceStartStates", "want": "无需清理",
+                            "ok": True, "note": "系统里本就没有这个值"})
+        else:
+            try:
+                reg_delete(_DEF_MAIN_KEY, "ServiceStartStates")
+                left = _srv()._reg_dword(_DEF_MAIN_KEY, "ServiceStartStates")
+                results.append({"name": "ServiceStartStates", "want": "删除",
+                                "ok": left is None,
+                                "note": "已删除（留着会让 Defender 不启动）"
+                                        if left is None
+                                        else "删除后仍读到 %r" % (left,)})
+            except OSError as e:
+                results.append({"name": "ServiceStartStates", "ok": False,
+                                "note": "该值受系统保护删不掉（%s）；不删也能恢复 "
+                                        "Defender，顽固时可在安全模式下用 regedit 删"
+                                        % (str(e)[:36] or "拒绝访问")})
 
         for _i, t in enumerate(_DEF_TASKS):
             _pg("启用计划任务 %d/%d：%s…", _i + 1, len(_DEF_TASKS),

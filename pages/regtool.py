@@ -797,7 +797,8 @@ footer{color:#9CA3AF;font-size:11px;margin-top:22px;text-align:center}
                        "· 创建前会提示「正在创建还原点，请稍候」", danger=False):
             return
         self.win.busy("正在创建还原点…")
-        Tasks.run(self, S.create_restore_point, self._rp_done,
+        # 手动点「新建还原点」= 用户明确要新建，不受 24 小时合并窗口限制
+        Tasks.run(self, lambda: S.create_restore_point(force=True), self._rp_done,
                   on_fail=lambda m: (self.win.idle(), warn(self, "创建失败：" + m))[1])
 
     def del_rp(self):

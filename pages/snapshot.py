@@ -15,7 +15,7 @@
 from PySide6.QtWidgets import (QHBoxLayout, QLabel, QLineEdit, QVBoxLayout)
 
 import server as S
-from ui_base import Page, Tasks, info, warn, safety_confirm
+from ui_base import Page, Tasks, confirm, info, warn, safety_confirm
 from ui_kit import btn, card, notice
 
 _KIND_CN = {"service": "服务", "task": "计划任务", "startup": "启动项"}
@@ -93,7 +93,7 @@ class SnapshotPage(Page):
         hb = QHBoxLayout()
         hb.setSpacing(8)
         hb.addWidget(btn("回滚", "Danger",
-                         on_click=lambda _c=False, sid=d["id"]: self._ask_restore(sid)))
+                         on_click=lambda _c=False, rec=d: self._ask_restore(rec)))
         hb.addWidget(btn("删除", on_click=lambda _c=False, sid=d["id"]: self._ask_delete(sid)))
         hb.addStretch(1)
         v.addLayout(hb)
@@ -120,10 +120,20 @@ class SnapshotPage(Page):
                   on_fail=lambda m: (self.btn_cap.setEnabled(True),
                                      self.win.idle(), warn(self, m))[2])
 
-    def _ask_restore(self, sid):
-        if not safety_confirm(self, "回滚到快照",
-                              "会把服务 / 启动项 / 计划任务的禁用状态和电源计划，"
-                              "恢复到该快照时刻。确定？"):
+    def _ask_restore(self, rec):
+        # ⚠️ safety_confirm 的签名是 (parent, dark, title, summary, items, ...) ——
+        #    必须 5 个实参。2026-12-31 之前这里只传了 3 个，真实点击必抛
+        #    TypeError（tests 把 safety_confirm 桩成 *a，所以没拦住）→「回滚没反应」。
+        sid = rec.get("id") or ""
+        dis = rec.get("disabled") or {}
+        pw = rec.get("power") or {}
+        items = ["%s：与该时刻的禁用集合双向同步（快照里记着禁用 %d 项）"
+                 % (_KIND_CN.get(k, k), len(dis.get(k) or []))
+                 for k in ("service", "startup", "task")]
+        items.append("电源计划：切回「%s」" % (pw.get("name") or pw.get("guid") or "未记录"))
+        summary = ("会把服务 / 启动项 / 计划任务的禁用状态和电源计划，"
+                   "恢复到该快照时刻（%s）。确定？" % (rec.get("time") or sid))
+        if not safety_confirm(self, self.win.dark, "回滚到快照", summary, items):
             return
         self.win.busy("正在回滚…")
 
@@ -136,14 +146,16 @@ class SnapshotPage(Page):
                 if not x.get("ok"):
                     lines.append("　✘ %s「%s」%s" % (x.get("action"), x.get("name"),
                                                      x.get("note") or ""))
-            info(self, "<br>".join(lines))
+            info(self, "\n".join(lines))
             self.reload()
 
         Tasks.run(self, lambda: S.snapshot_restore(sid), done,
                   on_fail=lambda m: (self.win.idle(), warn(self, m))[1])
 
     def _ask_delete(self, sid):
-        if not safety_confirm(self, "删除快照", "删除后不可恢复。确定？"):
+        # 删除不需要安全清单，用普通 confirm；之前同样错用 safety_confirm(3 实参)
+        # → 点「删除」抛 TypeError 没反应。
+        if not confirm(self, "删除快照", "删除后不可恢复。确定？", danger=True):
             return
 
         def done(r):

@@ -234,7 +234,8 @@ class DeepCleanPage(Page):
                        "将在深度清理前创建一个系统还原点。确认创建？", danger=False):
             return
         self.win.busy("正在创建还原点…")
-        Tasks.run(self, lambda: S.create_restore_point("win系统工具箱 深度清理前还原点"),
+        Tasks.run(self, lambda: S.create_restore_point("win系统工具箱 深度清理前还原点",
+                                                       force=True),
                   lambda r: (self.win.idle(),
                              (info if (r or {}).get("ok") else warn)(
                                  self, (r or {}).get("msg") or ""))[1],

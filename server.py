@@ -1193,7 +1193,13 @@ def apply_op(op, reverse=False):
             return bool(r.get("ok")), r.get("msg") or ""
         return False, "unknown op"
     except PermissionError:
-        return False, "权限不足（请以管理员身份运行）: %s" % op.get("key", op.get("name", ""))
+        # 已是管理员还报 PermissionError = 该键受系统保护（ACL 只读 / 篡改防护），
+        # 别再一律写「请以管理员身份运行」误导用户（2026-12-31 用户反馈）。
+        _t = op.get("key", op.get("name", ""))
+        if is_admin():
+            return False, ("被系统保护拒绝写入（已是管理员，不是权限不够）：%s"
+                           % _t)
+        return False, "权限不足（请以管理员身份运行）: %s" % _t
     except FileNotFoundError:
         return False, "路径不存在: %s" % op.get("key", "")
     except OSError as e:
@@ -7841,8 +7847,75 @@ def list_restore_points():
     return res
 
 
-def create_restore_point(desc="WinToolbox 手动还原点"):
-    """新建还原点（需管理员 + 系统保护已开启）。失败时把原因如实返回。"""
+# ---- 自动还原点合并（2026-12-31）----
+# 问题：系统优化每点一次「应用所选」都调一次 Checkpoint-Computer；本机
+# `SystemRestorePointCreationFrequency=0` 时 Windows 不限制频率 → 调几个
+# 大功能就刷出一串还原点（用户实机反馈）。
+# 规则：**自动调用 24 小时内只建 1 个**，之后的自动调用直接沿用上次那个；
+# 手动「新建还原点」传 force=True 强制新建（并成为新的沿用锚点）。
+_RP_META = os.path.join(DATA, "restore_point_meta.json")
+_RP_REUSE_SEC = 24 * 3600
+
+
+def _rp_meta_read():
+    try:
+        with open(_RP_META, "r", encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _rp_meta_write(d):
+    try:
+        os.makedirs(os.path.dirname(_RP_META), exist_ok=True)
+        with open(_RP_META, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False)
+    except OSError:
+        pass                 # 刻意静默：记录失败只影响下次能否复用，不影响本次
+
+
+def _rp_exists(seq):
+    """还原点 `seq` 是否还在：True / False / None（读不到，不确定）。"""
+    try:
+        n = int(seq)
+    except (TypeError, ValueError):
+        return False
+    st, _why = _rp_run(
+        "$ErrorActionPreference='Stop';"
+        "try {"
+        "  $rp = @(Get-ComputerRestorePoint -ErrorAction Stop |"
+        "         Where-Object { $_.SequenceNumber -eq %d });"
+        "  if ($rp) { '%s' } else { '%s' }"
+        "} catch { '%s' + $_.Exception.Message }"
+        % (n, _SRP_OK, _SRP_NOTFOUND, _SRP_ERR))
+    if st == "ok":
+        return True
+    if st == "notfound":
+        return False
+    return None
+
+
+def create_restore_point(desc="WinToolbox 手动还原点", force=False):
+    """新建还原点（需管理员 + 系统保护已开启）。失败时把原因如实返回。
+
+    `force=False`（自动调用）：若 24 小时内已创建/记录过还原点、且它还在，
+    直接复用、**不再新建**，返回 `{"ok": True, "reused": True, "seq", "time", "msg"}`。
+    手动按钮一律传 `force=True` 强制新建。
+    """
+    if not force:
+        meta = _rp_meta_read()
+        try:
+            age = time.time() - float(meta.get("ts") or 0)
+        except (TypeError, ValueError):
+            age = -1.0
+        seq = str(meta.get("seq") or "")
+        if 0 <= age < _RP_REUSE_SEC and _rp_exists(seq) is not False:
+            when = meta.get("time") or time.strftime("%Y-%m-%d %H:%M",
+                                                     time.localtime(float(meta.get("ts"))))
+            return {"ok": True, "reused": True, "seq": seq, "time": when,
+                    "msg": "沿用 %s 已创建的还原点（#%s），%d 小时内不重复创建"
+                           % (when, seq or "?", _RP_REUSE_SEC // 3600)}
     safe = str(desc).replace("'", "''")        # 描述里带单引号会截断脚本
     st, why = _rp_run(
         "$ErrorActionPreference='Stop';"
@@ -7852,7 +7925,19 @@ def create_restore_point(desc="WinToolbox 手动还原点"):
         "  '%s'"
         "} catch { '%s' + $_.Exception.Message }" % (safe, _SRP_OK, _SRP_ERR))
     if st == "ok":
-        return {"ok": True, "msg": "已创建还原点"}
+        # 记下这次建的序号（列表第一条=最新），供 24 小时内的自动调用复用
+        seq2 = ""
+        try:
+            lst = list_restore_points()
+            if lst:
+                seq2 = str(lst[0].get("seq") or "")
+        except Exception:
+            pass                 # 刻意静默：记不到序号 → 下次按时间窗复用
+        now = time.time()
+        _rp_meta_write({"seq": seq2, "ts": now,
+                        "time": time.strftime("%Y-%m-%d %H:%M", time.localtime(now)),
+                        "desc": str(desc)})
+        return {"ok": True, "msg": "已创建还原点", "seq": seq2}
     return {"ok": False,
             "msg": why or "创建失败（需要管理员权限，且系统保护须已开启）"}
 
