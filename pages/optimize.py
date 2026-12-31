@@ -358,6 +358,37 @@ class OptimizePage(Page):
         v_aw.addLayout(hb_aw)
         self._blk["aw"] = f_aw
 
+        # ---- 新增单项开关（2026-12-31）：通用单值 DWORD，复用 _gpu_switch_* 备份/回读/撤销 ----
+        self._xtra = {}
+        for _name, _title, _btn_label, _note in (
+            ("wer", "关闭 Windows 错误报告", "关闭",
+             "关闭 WER：崩溃不再弹「正在查找解决方案」、也不再收集错误报告。写前备份、可还原。"),
+            ("delopt", "关闭传递优化", "关闭",
+             "关闭 Windows 更新 P2P 上传下载，节省带宽；更新只走官方服务器。写前备份、可还原。"),
+            ("thumb", "禁用缩略图缓存", "禁用",
+             "不再生成 thumbs.db 缩略图缓存，省空间；旧缓存清理后不再重建。写前备份、可还原。"),
+            ("feeds", "关闭任务栏资讯", "关闭",
+             "关闭任务栏「资讯和兴趣」资讯流（Win10/11）。写前备份、可还原。"),
+            ("maint", "关闭自动维护", "关闭",
+             "禁止 Windows 在空闲时自动维护（磁盘整理、诊断等）。写前备份、可还原。"),
+            ("fastboot", "关闭快速启动", "关闭",
+             "关闭快速启动：关机即完全关机（可修复关机/休眠异常），会删 hiberfil.sys。写前备份、可还原。"),
+        ):
+            f_x, v_x = card(_title)
+            v_x.addWidget(notice(_note, "info"))
+            hb_x = QHBoxLayout()
+            _pill_x = pill("读取中…", "")
+            hb_x.addWidget(_pill_x)
+            hb_x.addStretch(1)
+            _b_off = btn(_btn_label, "Primary",
+                         on_click=lambda _c=False, n=_name: self._xtra_set(n, True))
+            _b_restore = btn("还原", on_click=lambda _c=False, n=_name: self._xtra_set(n, False))
+            hb_x.addWidget(_b_off)
+            hb_x.addWidget(_b_restore)
+            v_x.addLayout(hb_x)
+            self._xtra[_name] = {"pill": _pill_x, "off": _b_off, "restore": _b_restore}
+            self._blk["x_" + _name] = f_x
+
         # 二级工具条（包一层 widget 才能整体显隐）
         self.bar2 = QWidget()
         bl2 = QHBoxLayout(self.bar2)
@@ -455,6 +486,8 @@ class OptimizePage(Page):
         vb.addLayout(self._blk["toggles"])      # 更新 / Defender 两张横排
         for _k in ("eco", "mit", "vbs", "mm", "nta", "83", "aw"):
             vb.addWidget(self._blk[_k])
+        for _n in ("wer", "delopt", "thumb", "feeds", "maint", "fastboot"):
+            vb.addWidget(self._blk["x_" + _n])
         self.sw_body.setVisible(self._sw_open)
         root.addWidget(self.sw_body)
 
@@ -511,6 +544,8 @@ class OptimizePage(Page):
         self._ntfs_lastaccess_load()
         self._ntfs_8dot3_load()
         self._audio_wake_load()
+        for _n in ("wer", "delopt", "thumb", "feeds", "maint", "fastboot"):
+            self._xtra_load(_n)
 
     # ---------- 游戏模式（一键预设） ----------
     def _game_mode_load(self):
@@ -812,6 +847,39 @@ class OptimizePage(Page):
             self._audio_wake_load()
         Tasks.run(self, S.audio_wake_restore, done,
                   on_fail=lambda m: (self.win.idle(), warn(self, m))[1])
+
+    # ---------- 新增单项开关（wer/delopt/thumb/feeds/maint/fastboot）----------
+    def _xtra_load(self, name):
+        getter = getattr(S, "%s_get" % name, None)
+        if getter is None:
+            return
+        it = self._xtra.get(name)
+        if it is None:
+            return
+        Tasks.run(self, getter,
+                  lambda r: self._tri_pill_render(it["pill"], r),
+                  on_fail=lambda m: it["pill"].setText("读取失败"))
+
+    def _xtra_set(self, name, on):
+        if not self.win.admin_mode:
+            return self.win._warn_readonly()
+        fn = (getattr(S, "%s_set" % name, None) if on
+              else getattr(S, "%s_restore" % name, None))
+        if fn is None:
+            return
+        it = self._xtra.get(name)
+        verb = ("关闭/禁用" if on else "还原")
+        self.win.busy("正在%s「%s」…" % (verb, name))
+        def done(r):
+            self.win.idle()
+            r = r or {}
+            info(self, "完成" if r.get("ok") else "未完成", r.get("msg") or "")
+            self._xtra_load(name)
+        def fail(m):
+            self.win.idle()
+            warn(self, m)
+            self._xtra_load(name)
+        Tasks.run(self, lambda: fn(on) if on else fn(), done, on_fail=fail)
 
     # ---------- 一键开关：更新 / Defender ----------
     def _load_toggles(self):

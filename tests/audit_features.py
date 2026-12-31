@@ -9079,6 +9079,38 @@ try:
 except Exception as _e113:
     chk(False, "113 断言异常：%r" % _e113)
 
+print()
+print("114 优化页新增 6 个单项开关（错误报告/传递优化/缩略图/资讯/自动维护/快速启动）")
+try:
+    _names114 = ("wer", "delopt", "thumb", "feeds", "maint", "fastboot")
+    for _n114 in _names114:
+        chk(callable(getattr(S, "%s_get" % _n114, None))
+            and callable(getattr(S, "%s_set" % _n114, None))
+            and callable(getattr(S, "%s_restore" % _n114, None)),
+            "%s 有 get / set / restore" % _n114)
+    _lbl114 = getattr(S, "_SWITCH_LABELS", {})
+    chk(all(k in _lbl114 for k in ("WER", "DELOPT", "THUMB", "FEEDS",
+                                   "MAINT", "FBOOT")),
+        "撤销中心标签覆盖 6 个新开关")
+    _op114 = win.pages.get("optimize")
+    chk(_op114 is not None
+        and all(("x_%s" % _n114) in getattr(_op114, "_blk", {})
+                for _n114 in _names114)
+        and set(getattr(_op114, "_xtra", {})) == set(_names114),
+        "优化页已建 6 张新开关卡（_blk + _xtra 均就位）")
+    _svsrc114 = io.open(os.path.join(_root109, "server.py"), encoding="utf-8").read()
+    chk("def wer_get(" in _svsrc114 and "def fastboot_get(" in _svsrc114
+        and "_xtra_switch_set" in _svsrc114,
+        "server 新开关复用通用 _gpu_switch_* 备份 / 回读 / 撤销")
+    _r114 = S.wer_get()
+    chk(isinstance(_r114, dict) and _r114.get("ok") is True,
+        "wer_get 返回可读结果（%r）" % (_r114.get("label"),))
+    _s114 = io.open(os.path.join(_root109, "search.py"), encoding="utf-8").read()
+    chk("错误报告" in _s114 and "传递优化" in _s114 and "快速启动" in _s114,
+        "搜索能命中新开关关键词")
+except Exception as _e114:
+    chk(False, "114 断言异常：%r" % _e114)
+
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
     for f in FAIL:

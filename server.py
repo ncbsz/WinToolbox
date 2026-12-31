@@ -10990,6 +10990,12 @@ _SWITCH_LABELS = {
     "TIMESLICE": "前台时间片",
     "MITIGATION": "CPU 软件缓解",
     "MMCSS": "MMCSS 低延迟音频",
+    "WER": "关闭 Windows 错误报告",
+    "DELOPT": "关闭传递优化",
+    "THUMB": "禁用缩略图缓存",
+    "FEEDS": "关闭资讯和兴趣",
+    "MAINT": "关闭自动维护",
+    "FBOOT": "关闭快速启动",
 }
 
 
@@ -11432,6 +11438,126 @@ def audio_wake_restore():
             pass
     return {"ok": ok, "state": audio_wake_get().get("state"),
             "msg": "" if ok else "；".join(errs)}
+
+
+# ---- 2026-12-31 新增单项开关（通用单值 DWORD，复用 _gpu_switch_* 备份/回读/撤销）----
+_WER_KEY = r"SOFTWARE\Microsoft\Windows\Windows Error Reporting"
+_WER_VALUE = "Disabled"                 # 1=禁用错误报告
+_DELOPT_KEY = r"SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization"
+_DELOPT_VALUE = "DODownloadMode"        # 0=关闭传递优化
+_THUMB_KEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
+_THUMB_VALUE = "DisableThumbnailCache"  # 1=禁用缩略图缓存
+_FEEDS_KEY = r"SOFTWARE\Policies\Microsoft\Windows\Windows Feeds"
+_FEEDS_VALUE = "EnableFeeds"            # 0=关闭资讯和兴趣
+_MAINT_KEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\Maintenance"
+_MAINT_VALUE = "MaintenanceDisabled"    # 1=关闭自动维护
+_FBOOT_KEY = r"SYSTEM\CurrentControlSet\Control\Session Manager\Power"
+_FBOOT_VALUE = "HiberbootEnabled"       # 0=关闭快速启动
+
+
+def _xtra_switch_get(hive, key, value, on_val, off_val, on_label, off_label):
+    st = _gpu_switch_read(hive, key, value, on_val, off_val)
+    if st["state"] is True:
+        return {"ok": True, "state": True, "label": on_label}
+    if st["state"] is False:
+        return {"ok": True, "state": False, "label": off_label}
+    if st["exists"]:
+        return {"ok": True, "state": None, "label": "异常值：%s" % st["raw"]}
+    return {"ok": True, "state": None, "label": "未设置（系统默认）"}
+
+
+def _xtra_switch_set(name, hive, key, value, target, on_val, off_val):
+    return _gpu_switch_set(name, hive, key, value, target, on_val, off_val)
+
+
+def wer_get():
+    return _xtra_switch_get("HKLM", _WER_KEY, _WER_VALUE, 1, 0,
+                            "已关闭 Windows 错误报告", "默认（收集错误报告）")
+
+
+def wer_set(on):
+    if not on:
+        return wer_restore()
+    return _xtra_switch_set("WER", "HKLM", _WER_KEY, _WER_VALUE, 1, 1, 0)
+
+
+def wer_restore():
+    return _gpu_switch_restore("WER")
+
+
+def delopt_get():
+    return _xtra_switch_get("HKLM", _DELOPT_KEY, _DELOPT_VALUE, 0, 1,
+                            "已关闭传递优化", "默认（参与 P2P 分发）")
+
+
+def delopt_set(on):
+    if not on:
+        return delopt_restore()
+    return _xtra_switch_set("DELOPT", "HKLM", _DELOPT_KEY, _DELOPT_VALUE, 0, 0, 1)
+
+
+def delopt_restore():
+    return _gpu_switch_restore("DELOPT")
+
+
+def thumb_get():
+    return _xtra_switch_get("HKCU", _THUMB_KEY, _THUMB_VALUE, 1, 0,
+                            "已禁用缩略图缓存", "默认（生成缩略图缓存）")
+
+
+def thumb_set(on):
+    if not on:
+        return thumb_restore()
+    return _xtra_switch_set("THUMB", "HKCU", _THUMB_KEY, _THUMB_VALUE, 1, 1, 0)
+
+
+def thumb_restore():
+    return _gpu_switch_restore("THUMB")
+
+
+def feeds_get():
+    return _xtra_switch_get("HKLM", _FEEDS_KEY, _FEEDS_VALUE, 0, 1,
+                            "已关闭资讯和兴趣", "默认（显示资讯）")
+
+
+def feeds_set(on):
+    if not on:
+        return feeds_restore()
+    return _xtra_switch_set("FEEDS", "HKLM", _FEEDS_KEY, _FEEDS_VALUE, 0, 0, 1)
+
+
+def feeds_restore():
+    return _gpu_switch_restore("FEEDS")
+
+
+def maint_get():
+    return _xtra_switch_get("HKLM", _MAINT_KEY, _MAINT_VALUE, 1, 0,
+                            "已关闭自动维护", "默认（空闲自动维护）")
+
+
+def maint_set(on):
+    if not on:
+        return maint_restore()
+    return _xtra_switch_set("MAINT", "HKLM", _MAINT_KEY, _MAINT_VALUE, 1, 1, 0)
+
+
+def maint_restore():
+    return _gpu_switch_restore("MAINT")
+
+
+def fastboot_get():
+    return _xtra_switch_get("HKLM", _FBOOT_KEY, _FBOOT_VALUE, 0, 1,
+                            "已关闭快速启动", "默认（启用快速启动）")
+
+
+def fastboot_set(on):
+    if not on:
+        return fastboot_restore()
+    return _xtra_switch_set("FBOOT", "HKLM", _FBOOT_KEY, _FBOOT_VALUE, 0, 0, 1)
+
+
+def fastboot_restore():
+    return _gpu_switch_restore("FBOOT")
 
 
 def mpo_status():

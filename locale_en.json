@@ -1,5 +1,15 @@
 {
 "pairs": {
+  "关闭传递优化": "Disable Delivery Optimization",
+  "禁用缩略图缓存": "Disable Thumbnail Cache",
+  "关闭任务栏资讯": "Disable Taskbar News and Interests",
+  "关闭自动维护": "Disable Automatic Maintenance",
+  "关闭 WER：崩溃不再弹「正在查找解决方案」、也不再收集错误报告。写前备份、可还原。": "Disable WER: no more \"looking for a solution\" popups and no error collection. Backed up before write, restorable.",
+  "关闭 Windows 更新 P2P 上传下载，节省带宽；更新只走官方服务器。写前备份、可还原。": "Disable Windows Update P2P upload/download to save bandwidth; updates come from official servers only. Backed up before write, restorable.",
+  "不再生成 thumbs.db 缩略图缓存，省空间；旧缓存清理后不再重建。写前备份、可还原。": "Stop generating thumbs.db thumbnail cache to save space; old cache won't be rebuilt. Backed up before write, restorable.",
+  "关闭任务栏「资讯和兴趣」资讯流（Win10/11）。写前备份、可还原。": "Disable the News and Interests feed on the taskbar (Win10/11). Backed up before write, restorable.",
+  "禁止 Windows 在空闲时自动维护（磁盘整理、诊断等）。写前备份、可还原。": "Stop Windows automatic maintenance during idle (defrag, diagnostics, etc.). Backed up before write, restorable.",
+  "关闭快速启动：关机即完全关机（可修复关机/休眠异常），会删 hiberfil.sys。写前备份、可还原。": "Disable fast startup: shutdown becomes full shutdown (fixes shutdown/sleep issues) and hiberfil.sys is removed. Backed up before write, restorable.",
   "所选项目已全部生效": "Selected items are already applied",
   "勾选的 %d 项都已经处于目标状态，无需重复应用。\n\n想把某项改回默认，取消勾选后点「还原所选」。": "%d selected item(s) already match the target; no need to re-apply.\n\nTo revert one to default, uncheck it and click Restore Selected.",
   "另有 %d 项已处于目标状态，本次不重复应用。": "%d other item(s) are already at the target and will not be re-applied.",
