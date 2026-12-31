@@ -31,9 +31,8 @@ class SnapshotPage(Page):
         root.setSpacing(12)
 
         root.addWidget(notice(
-            "快照记下当前「服务 / 启动项 / 计划任务的禁用状态 + 电源计划」。"
-            "折腾前存一个，出问题一键回滚。回滚会双向同步禁用集合，"
-            "服务恢复为自动启动。", "info"))
+            "快照记下「服务 / 启动项 / 计划任务禁用状态 + 电源计划 + 优化项注册表值」。"
+            "折腾前存一个，出问题一键回滚。", "info"))
 
         bar = QHBoxLayout()
         bar.setSpacing(8)
@@ -156,11 +155,14 @@ class SnapshotPage(Page):
         sid = rec.get("id") or ""
         dis = rec.get("disabled") or {}
         pw = rec.get("power") or {}
+        opt = rec.get("optimize") or []
         items = ["%s：与该时刻的禁用集合双向同步（快照里记着禁用 %d 项）"
                  % (_KIND_CN.get(k, k), len(dis.get(k) or []))
                  for k in ("service", "startup", "task")]
         items.append("电源计划：切回「%s」" % (pw.get("name") or pw.get("guid") or "未记录"))
-        summary = ("会把服务 / 启动项 / 计划任务的禁用状态和电源计划，"
+        if opt:
+            items.append("优化项：把 %d 个注册表值写回快照时刻" % len(opt))
+        summary = ("会把服务 / 启动项 / 计划任务的禁用状态、电源计划和优化项注册表值，"
                    "恢复到该快照时刻（%s）。确定？" % (rec.get("time") or sid))
         if not safety_confirm(self, self.win.dark, "回滚到快照", summary, items):
             return

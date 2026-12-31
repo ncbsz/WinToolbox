@@ -38,6 +38,8 @@ from services.sysctl import disabled_record_add, disabled_record_del
 
 SNAP_FILE = os.path.join(DATA, "anticheat_snapshot.json")
 QUAR_ROOT = os.path.join(DATA, "anticheat_quarantine")
+RESUME_FILE = os.path.join(DATA, "anticheat_resume.json")
+MANIFEST_NAME = "manifest.json"        # 每个隔离批次里的原始路径映射（供一键还原）
 
 # 「彻底卸载」已知的厂商专属目录与系统目录下的驱动/程序文件名模式。
 # 只删这些明确属于反作弊的位置；游戏本体、共享平台目录（如完美世界竞技平台）
@@ -504,6 +506,42 @@ def _kill_pids(pids):
         return {"ok": [], "fail": [(p, str(e)) for p in pids], "protected": []}
 
 
+def _discover_ace_dynamic():
+    """枚举 `Services` 下 `ACE-` 前缀、且不在内置名单里的服务（只读）。
+
+    ACE 新版会带哈希 / 版本后缀的服务名（如 `ACE-CORE1000` / `ACE-CORE2000`），
+    内置精确名单扫不到。这里按「服务名前缀 + 镜像签名者」识别，签名者必须
+    匹配腾讯 ACE（`VENDOR_SIGNERS`），否则在 `anticheat_scan` 里会被判「身份未
+    核验」只读展示，不会误伤同名其它软件。
+    """
+    if winreg is None:
+        return []
+    out = []
+    base = r"SYSTEM\CurrentControlSet\Services"
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base, 0,
+                            winreg.KEY_READ) as k:
+            i = 0
+            while True:
+                try:
+                    sub = winreg.EnumKey(k, i)
+                except OSError:
+                    break
+                i += 1
+                low = sub.lower()
+                if not low.startswith("ace-"):
+                    continue
+                if sub in _BY_LOW:          # 已在内置名单里，别重复
+                    continue
+                info = _read_service(sub)
+                if info is None:
+                    continue
+                out.append((sub, info))
+    except OSError:
+        pass
+    return out
+
+
 def anticheat_scan():
     """扫描本机已安装名单内的反作弊组件（只读）。
 
@@ -525,6 +563,14 @@ def anticheat_scan():
         p = _resolve_image(info.get("img"))
         if p and os.path.isfile(p):
             paths.append(p)
+    # 动态发现：ACE- 前缀、名单外的服务（vendor 固定腾讯 ACE，靠签名核验兜底）
+    for _dn, _di in _discover_ace_dynamic():
+        _dc = {"name": _dn, "vendor": "腾讯 ACE",
+               "desc": "ACE 动态组件（名单外，按服务名前缀 + 签名核验识别）"}
+        present.append((_dc, _di))
+        _dp = _resolve_image(_di.get("img"))
+        if _dp and os.path.isfile(_dp):
+            paths.append(_dp)
     sigmap = {}
     if paths:
         try:
@@ -953,6 +999,7 @@ def anticheat_uninstall(names, rows=None):
                 "pending": [], "remaining": []}
     stamp = time.strftime("%Y%m%d_%H%M%S")
     qdir = os.path.join(QUAR_ROOT, stamp)
+    manifest = []          # 记录每个移入隔离区的文件的原始路径（供一键还原）
     results, pending = [], []
     svc_ok = svc_pend = svc_fail = 0
     file_ok = file_pend = file_fail = 0
@@ -1039,6 +1086,8 @@ def anticheat_uninstall(names, rows=None):
         if ok:
             file_ok += 1
             moved_bytes += int(it.get("size") or 0)
+            manifest.append({"kind": it["kind"], "orig": target,
+                             "dest": os.path.relpath(dest, qdir)})
             results.append({"ok": True, "kind": it["kind"], "target": target,
                             "note": "已移入隔离区"})
         else:
@@ -1073,7 +1122,22 @@ def anticheat_uninstall(names, rows=None):
     elif svc_pend or file_pend:
         msg += "；重启后再点一次「彻底卸载」清理残余"
     if file_ok:
-        msg += "；隔离区：%s（未永久删除，可手工移回）" % qdir
+        msg += "；隔离区：%s（未永久删除，可一键还原）" % qdir
+    # 落盘原始路径映射（供「一键还原」把文件放回原处）
+    if manifest:
+        try:
+            os.makedirs(qdir, exist_ok=True)
+            with open(os.path.join(qdir, MANIFEST_NAME), "w",
+                      encoding="utf-8") as f:
+                json.dump({"time": time.strftime("%Y-%m-%d %H:%M:%S"),
+                           "items": manifest}, f, ensure_ascii=False, indent=1)
+        except OSError:
+            pass                        # 刻意静默：映射写不进只影响还原，不影响卸载
+    # 有待重启项 → 写续清状态，重启后自动清理（任务4）
+    if svc_pend or file_pend:
+        _resume_save({"time": time.strftime("%Y-%m-%d %H:%M:%S"),
+                      "services": [x for x in pending if not os.path.isabs(str(x))],
+                      "files": [x for x in pending if os.path.isabs(str(x))]})
     return {"ok": ok_all, "msg": msg, "results": results, "quarantine": qdir,
             "pending": pending, "remaining": remaining}
 
@@ -1198,3 +1262,197 @@ def anticheat_quarantine_delete(names):
     if fail_n:
         msg += "，失败 %d 项" % fail_n
     return {"ok": ok_all, "msg": msg, "results": results, "freed": freed}
+
+
+# ------------------------------------------------------------------ 重启后自动续清（任务4）
+def _resume_save(d):
+    """写续清状态文件。失败静默（不阻断卸载主流程）。"""
+    try:
+        os.makedirs(DATA, exist_ok=True)
+        with open(RESUME_FILE, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, indent=1)
+    except OSError:
+        pass
+
+
+def anticheat_resume_check():
+    """读续清状态（只读）。无待续清 / 读失败都返回 None（不谎报）。"""
+    if not os.path.isfile(RESUME_FILE):
+        return None
+    try:
+        with open(RESUME_FILE, "r", encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def anticheat_resume_run():
+    """重启后自动清理上次卸载未完成的服务 / 文件。无待续清返回 None。
+
+    服务：还在就再 `sc delete` 一次（1072 待删除的通常重启后已被 SCM 收尾）；
+    文件：还在就移入隔离区（服务没了，文件不再被占用）。全清完删状态文件。
+    需要管理员；非管理员时返回 ok=False 并保留状态文件（下次管理员启动继续）。
+    """
+    pend = anticheat_resume_check()
+    if not pend:
+        return None
+    if not is_admin():
+        return {"ok": False, "done": 0, "skipped": 0, "results": [],
+                "msg": "有上次未完成的卸载残余，需要管理员权限自动清理"}
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    qdir = os.path.join(QUAR_ROOT, stamp)
+    manifest = []
+    done = skipped = 0
+    results = []
+    for nm in (pend.get("services") or []):
+        nm = str(nm)
+        if _service_key_exists(nm):
+            if _delete_service_key(nm) and not _service_key_exists(nm):
+                done += 1
+                results.append({"ok": True, "kind": "service", "target": nm,
+                                "note": "重启后已删除服务"})
+            else:
+                skipped += 1
+                results.append({"ok": False, "kind": "service", "target": nm,
+                                "note": "服务仍待删除（%s）"
+                                        % (_SVC_DEL_RC.get(nm) or "被占用")})
+        else:
+            done += 1
+            results.append({"ok": True, "kind": "service", "target": nm,
+                            "note": "服务键已不存在（重启后已清）"})
+    for fp in (pend.get("files") or []):
+        fp = str(fp)
+        if os.path.isfile(fp):
+            ok, dest, why = _move_to_quarantine(fp, qdir, "files")
+            if ok:
+                done += 1
+                manifest.append({"kind": "file", "orig": fp,
+                                 "dest": os.path.relpath(dest, qdir)})
+                results.append({"ok": True, "kind": "file", "target": fp,
+                                "note": "重启后已移入隔离区"})
+            else:
+                skipped += 1
+                results.append({"ok": False, "kind": "file", "target": fp,
+                                "note": "移入隔离区失败：%s" % (why or "被占用")})
+        else:
+            done += 1
+            results.append({"ok": True, "kind": "file", "target": fp,
+                            "note": "文件已不存在（重启后已清）"})
+    if manifest:
+        try:
+            os.makedirs(qdir, exist_ok=True)
+            with open(os.path.join(qdir, MANIFEST_NAME), "w",
+                      encoding="utf-8") as f:
+                json.dump({"time": time.strftime("%Y-%m-%d %H:%M:%S"),
+                           "items": manifest}, f, ensure_ascii=False, indent=1)
+        except OSError:
+            pass
+    if skipped == 0:
+        try:
+            os.remove(RESUME_FILE)
+        except OSError:
+            pass
+    else:
+        _resume_save({"time": time.strftime("%Y-%m-%d %H:%M:%S"),
+                      "services": [r["target"] for r in results
+                                   if r["kind"] == "service" and not r["ok"]],
+                      "files": [r["target"] for r in results
+                                if r["kind"] == "file" and not r["ok"]]})
+    return {"ok": skipped == 0, "done": done, "skipped": skipped,
+            "results": results,
+            "msg": "已自动清理 %d 项重启前未完成的卸载残余%s"
+                   % (done, ("，%d 项仍待处理" % skipped) if skipped else "")}
+
+
+# ------------------------------------------------------------------ 隔离区一键还原（任务2）
+def _manifest_load(qdir):
+    try:
+        with open(os.path.join(qdir, MANIFEST_NAME), "r", encoding="utf-8") as f:
+            d = json.load(f)
+        items = d.get("items") if isinstance(d, dict) else None
+        return items if isinstance(items, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def anticheat_quarantine_restore(names):
+    """把所选隔离批次的文件 / 目录放回原始位置（误删退路）。
+
+    只认 QUAR_ROOT 下 <日期_时间> 命名的目录（与删除同款防路径穿越）。
+    逐项：隔离区里还在 → 原位置为空则移回；原位置已有（可能重装回来了）→ 跳过。
+    全部文件成功才删该批次目录；服务键 .reg 备份**保留**（不自动导入 ——
+    服务由游戏 / 平台重装时重建，或可手动双击 .reg 恢复）。
+    返回 {ok, msg, results, restored}。需要管理员（移回系统目录 / 驱动）。
+    """
+    names = [str(n) for n in (names or []) if str(n)]
+    if not names:
+        return {"ok": False, "msg": "没有选中要还原的隔离项", "results": [],
+                "restored": 0}
+    if not is_admin():
+        return {"ok": False, "msg": "需要管理员权限（把文件放回系统目录）",
+                "results": [], "restored": 0}
+    root = os.path.abspath(QUAR_ROOT)
+    results = []
+    restored = fail = 0
+    for nm in names:
+        if not _STAMP_RE.match(nm):
+            results.append({"ok": False, "name": nm,
+                            "note": "名称不符合隔离批次格式，已拒绝"})
+            fail += 1
+            continue
+        qdir = os.path.abspath(os.path.join(QUAR_ROOT, nm))
+        if os.path.dirname(qdir) != root or not os.path.isdir(qdir):
+            results.append({"ok": False, "name": nm,
+                            "note": "批次目录不存在或不在隔离区内"})
+            fail += 1
+            continue
+        items = _manifest_load(qdir)
+        if not items:
+            results.append({"ok": False, "name": nm,
+                            "note": "该批次没有原始路径映射（旧版隔离，无法自动还原）"})
+            fail += 1
+            continue
+        ok_n = skip_n = err_n = 0
+        for it in items:
+            orig = str(it.get("orig") or "")
+            dest = os.path.abspath(os.path.join(qdir, str(it.get("dest") or "")))
+            if not orig:
+                err_n += 1
+                continue
+            if not os.path.exists(dest):
+                skip_n += 1               # 隔离文件已不在（被删 / 已移回）
+                continue
+            if os.path.exists(orig):
+                skip_n += 1               # 原位置已有（重装回来了），别覆盖
+                continue
+            try:
+                os.makedirs(os.path.dirname(orig), exist_ok=True)
+                shutil.move(dest, orig)
+                if os.path.exists(dest) or not os.path.exists(orig):
+                    err_n += 1
+                else:
+                    ok_n += 1
+            except OSError:
+                err_n += 1
+        restored += ok_n
+        note = "已还原 %d 项" % ok_n
+        if skip_n:
+            note += "，跳过 %d 项（原位置已有或隔离文件缺失）" % skip_n
+        if err_n:
+            note += "，失败 %d 项" % err_n
+        if err_n:
+            results.append({"ok": False, "name": nm, "note": note})
+            fail += 1
+            continue
+        # 文件已放回：删掉该批次目录；.reg 服务键备份保留（可手动恢复或游戏重装）
+        try:
+            shutil.rmtree(qdir)
+        except OSError:
+            pass
+        results.append({"ok": True, "name": nm, "note": note + "；服务键备份保留"})
+    ok_all = fail == 0 and restored > 0
+    msg = "已还原 %d 项到原始位置" % restored if restored else "没有还原任何文件"
+    if fail:
+        msg += "，%d 批未完成" % fail
+    return {"ok": ok_all, "msg": msg, "results": results, "restored": restored}

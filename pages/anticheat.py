@@ -92,9 +92,9 @@ class AntiCheatPage(Page):
         # ---- 卸载隔离区（彻底卸载移出来的旧驱动文件，可在此检查并永久删除）----
         qf, qv = card("卸载隔离区")
         _qhint = QLabel(
-            "「彻底卸载」移入这里的旧驱动文件默认保留（不自动销毁）；确认不需要后可在本卡片"
-            "勾选并永久删除（同批次的服务键 .reg 备份一并删除）。删除隔离区不影响以后重装："
-            "下次启动使用 ACE 等反作弊的游戏 / 平台时，会像首次安装一样自动重新安装反作弊组件。")
+            "「彻底卸载」移入这里的旧驱动文件默认保留（不自动销毁）：确认不需要可勾选永久删除；"
+            "误删想找回可点「还原所选」放回原位置。删除隔离区不影响以后重装：下次启动使用 ACE 等"
+            "反作弊的游戏 / 平台时，会像首次安装一样自动重新安装反作弊组件。")
         _qhint.setObjectName("Muted")
         _qhint.setWordWrap(True)
         qv.addWidget(_qhint)
@@ -111,6 +111,10 @@ class AntiCheatPage(Page):
                              tip="永久删除隔离区里的旧驱动文件与同批次服务键备份（不可恢复）；"
                                  "不影响以后重新安装反作弊")
         qb.addWidget(self.btn_q_del)
+        self.btn_q_restore = btn("还原所选隔离项", "Primary", on_click=self.q_restore,
+                                 tip="把所选隔离批次的文件放回原始位置（误删退路）；"
+                                     "服务键由游戏 / 平台重装时重建")
+        qb.addWidget(self.btn_q_restore)
         self.btn_q_open = btn("打开隔离区文件夹", on_click=self.q_open)
         qb.addWidget(self.btn_q_open)
         self.btn_q_all = select_all_button(self.tq)
@@ -602,6 +606,56 @@ class AntiCheatPage(Page):
         self.win.idle()
         self.btn_q_del.setEnabled(True)
         warn(self, "删除隔离项失败", str(m))
+
+    def q_restore(self):
+        names = self._q_checked()
+        if not names:
+            return info(self, "请先勾选要还原的隔离项",
+                        "在隔离区表格左侧勾选要还原的批次（可先点「全选」），"
+                        "再点「还原所选隔离项」。")
+        by = {x.get("name"): x for x in (getattr(self, "q_rows", []) or [])}
+        lines = []
+        for nm in names:
+            x = by.get(nm) or {}
+            fs = "、".join(os.path.basename(f.get("name") or "")
+                          for f in (x.get("files") or [])[:6]) or "（空）"
+            lines.append("· %s —— %d 个文件 %s（%s）"
+                         % (x.get("when") or nm, int(x.get("count") or 0),
+                            fmt_bytes(x.get("bytes") or 0), fs))
+        text = ("将把以下隔离批次的文件放回原始位置（误删退路）：\n\n"
+                + "\n".join(lines[:12])
+                + "\n\n注意：\n· 原位置已有文件时自动跳过（不覆盖）；\n"
+                  "· 服务键 .reg 备份会保留（服务由游戏 / 平台重装时自动重建）；\n"
+                  "· 还原需要管理员权限。\n\n确定还原？")
+        if not confirm(self, "还原隔离项", text):
+            return
+        self.btn_q_restore.setEnabled(False)
+        self.win.busy("正在还原隔离项…")
+        Tasks.run(self, lambda: S.anticheat_quarantine_restore(names),
+                  self._q_restore_done,
+                  on_fail=lambda m: self._q_restore_fail(m))
+
+    def _q_restore_done(self, res):
+        self.win.idle()
+        self.btn_q_restore.setEnabled(True)
+        res = res or {}
+        lines = []
+        for r in res.get("results") or []:
+            lines.append("%s %s —— %s"
+                         % ("✓" if r.get("ok") else "✗",
+                            r.get("name") or "", r.get("note") or ""))
+        body = (res.get("msg") or "已处理") + ("\n\n" + "\n".join(lines[:20])
+                                              if lines else "")
+        if res.get("ok"):
+            info(self, "已还原隔离项", body)
+        else:
+            warn(self, "隔离项未全部还原", body)
+        self._load_quar()
+
+    def _q_restore_fail(self, m):
+        self.win.idle()
+        self.btn_q_restore.setEnabled(True)
+        warn(self, "还原隔离项失败", str(m))
 
     def q_open(self):
         p = getattr(S, "ANTICHEAT_QUAR_ROOT", "") or ""

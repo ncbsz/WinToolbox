@@ -666,6 +666,9 @@ from services.anticheat import (
     anticheat_uninstall_plan,
     anticheat_quarantine_list,
     anticheat_quarantine_delete,
+    anticheat_quarantine_restore,
+    anticheat_resume_check,
+    anticheat_resume_run,
     QUAR_ROOT as ANTICHEAT_QUAR_ROOT,
     ANTICHEAT_CATALOG as ACC_CATALOG,
 )

@@ -1102,6 +1102,32 @@ class MainWindow(FramelessWindow):
         except Exception:
             pass        # 刻意静默：启动提示失败不该影响使用
 
+    def _maybe_anticheat_resume(self):
+        """启动后检查是否有上次「彻底卸载」未完成的残余（1072 待删除 / 文件被占用）。
+
+        管理员时后台自动续清；完成后在状态栏轻提示（不弹窗、不打断用户）。
+        非管理员时静默跳过，状态文件保留到下次管理员启动。
+        """
+        try:
+            if not getattr(self, "admin_mode", False):
+                return
+            if S.anticheat_resume_check() is None:
+                return
+            def _done(r):
+                try:
+                    r = r or {}
+                    if r.get("done"):
+                        self.statusBar().showMessage(
+                            "已自动清理 %d 项上次未完成的卸载残余%s"
+                            % (r["done"],
+                               ("，%d 项仍待处理" % r["skipped"])
+                               if r.get("skipped") else ""), 8000)
+                except Exception:
+                    pass
+            Tasks.run(self, S.anticheat_resume_run, _done, on_fail=lambda _m: None)
+        except Exception:
+            pass        # 刻意静默：启动钩子失败不影响使用
+
     def _maybe_prompt_admin(self):
         """非管理员启动时的首次提示：是否以管理员身份重新启动（UAC 由系统弹出）。
 
@@ -2644,6 +2670,8 @@ def main():
     # 刻意放在 main() 而不是 MainWindow.__init__：回归测试会反复建窗口，
     # 若在构造函数里起预扫，每建一个都会拉起一轮磁盘扫描、拖慢/干扰用例。
     QTimer.singleShot(1500, w._boot_junk_scan)
+    # 启动后自动续清反作弊「彻底卸载」留下的待删除残余（1072 待删除 / 文件被占用）
+    QTimer.singleShot(5000, w._maybe_anticheat_resume)
     # 网络质量连续采样：启动 40s 后第一次，之后每 10 分钟一次（抓间歇性卡顿）。
     # 放 main() 而不是 __init__：回归测试会反复建窗口，不该每次都起网络探测。
     _nq_timer = QTimer(w)

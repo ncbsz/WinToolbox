@@ -18,7 +18,7 @@ import json
 import os
 import time
 
-from services._win import DATA
+from services._win import DATA, reg_read, reg_write, reg_delete
 from services.sysctl import set_service, set_task, set_startup_enabled, \
     disabled_records, _rec_save
 from services.power import cpu_set_plan
@@ -63,6 +63,42 @@ def _power_snapshot():
         return {"guid": "", "name": "", "error": "读不到当前电源计划"}
 
 
+def _optimize_snapshot():
+    """读所有优化规则涉及注册表键的**当前值**（快照时间点，只读）。
+
+    与撤销中心 / journal 同构的 `{key, value, existed, type, data}` 列表，去重。
+    让「系统快照」也能回滚优化页改过的注册表项（解决「回滚没效果」）。
+    读失败的单键跳过（不谎报、也不阻断快照）。
+    """
+    try:
+        import server as _srv
+        rules = _srv.load_rules()
+    except Exception:
+        return []
+    seen = set()
+    items = []
+    _type_cn = {1: "REG_SZ", 2: "REG_EXPAND_SZ", 3: "REG_BINARY",
+                4: "REG_DWORD", 7: "REG_MULTI_SZ"}
+    for r in rules:
+        for op in r.get("optimize", []):
+            if not op.get("op", "").startswith("reg") or not op.get("key"):
+                continue
+            key = op.get("key")
+            val = op.get("value", "")
+            k = (key, val)
+            if k in seen:
+                continue
+            seen.add(k)
+            try:
+                ex, typ, data = reg_read(key, val)
+            except Exception:
+                continue
+            items.append({"key": key, "value": val, "existed": ex,
+                          "type": _type_cn.get(typ, "REG_SZ"),
+                          "data": data if not isinstance(data, bytes) else None})
+    return items
+
+
 def snapshot_capture(name=""):
     """捕获当前状态。返回 (ok, snap_id 或 None, 出错信息)。"""
     _ensure_dir()
@@ -73,6 +109,7 @@ def snapshot_capture(name=""):
         "time": time.strftime("%Y-%m-%d %H:%M:%S"),
         "disabled": disabled_records(),
         "power": _power_snapshot(),
+        "optimize": _optimize_snapshot(),
     }
     try:
         with open(_path(snap_id), "w", encoding="utf-8") as f:
@@ -187,6 +224,39 @@ def snapshot_restore(snap_id):
     elif p.get("error"):
         results.append({"kind": "power", "name": "电源计划", "action": "跳过",
                         "ok": False, "note": p.get("error")})
+
+    # 2.5) 优化项注册表值：写回快照时刻的值（存在的写回原值，不存在的删掉）。
+    #      解决「快照回滚不包含优化页改动」的问题。
+    for it in (snap.get("optimize") or []):
+        key = it.get("key")
+        val = it.get("value")
+        if not key:
+            continue
+        name = "%s\\%s" % (key, val)
+        note = ""
+        ok = False
+        try:
+            if it.get("existed"):
+                reg_write(key, val, it.get("type") or "REG_DWORD", it.get("data"))
+                ex, _t, got = reg_read(key, val)
+                ok = ex and str(got) == str(it.get("data"))
+                if not ok:
+                    note = "回读不一致"
+            else:
+                reg_delete(key, val)
+                ex, _t, _g = reg_read(key, val)
+                ok = not ex
+                if not ok:
+                    note = "删除后仍存在"
+        except Exception as e:
+            ok = False
+            note = str(e).strip()[:60]
+        if ok:
+            done += 1
+        else:
+            failed += 1
+        results.append({"kind": "optimize", "name": name, "action": "恢复",
+                        "ok": ok, "note": note})
 
     # 3) 回滚后把禁用记录重写成「快照集合」= 让记录与现实一致
     for kind, _label_ in _KINDS:

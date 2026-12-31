@@ -8526,7 +8526,7 @@ try:
     _td107 = _tf107.mkdtemp(prefix="wtb_ac107_")
     _bak107 = {k: getattr(_acm107, k) for k in (
         "is_admin", "_stop", "_proc_pids_for", "_service_key_exists",
-        "_backup_service_key", "_delete_service_key", "QUAR_ROOT")}
+        "_backup_service_key", "_delete_service_key", "QUAR_ROOT", "RESUME_FILE")}
     _env107 = {k: os.environ.get(k) for k in (
         "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "SystemRoot")}
     try:
@@ -8535,6 +8535,7 @@ try:
         os.environ["ProgramData"] = os.path.join(_td107, "PD")
         os.environ["SystemRoot"] = os.path.join(_td107, "WIN")
         _acm107.QUAR_ROOT = os.path.join(_td107, "quar")
+        _acm107.RESUME_FILE = os.path.join(_td107, "resume.json")
         _rows107 = [{"name": "EasyAntiCheat", "vendor": "Easy Anti-Cheat",
                      "image_path": os.path.join(_td107, "x", "EasyAntiCheat.exe"),
                      "identity_ok": True, "display": "EAC", "img": "x",
@@ -9147,6 +9148,47 @@ try:
         and "锁屏" in _s115, "搜索能命中 4 个新开关关键词")
 except Exception as _e115:
     chk(False, "115 断言异常：%r" % _e115)
+
+print("116 功能补全：快照纳入优化项 / 隔离一键还原 / ACE 动态服务名 / 重启续清（2026-12-31）")
+try:
+    # 任务1：快照纳入优化项
+    _snap_src = io.open(os.path.join(_root109, "services", "snapshot.py"),
+                        encoding="utf-8").read()
+    chk("def _optimize_snapshot(" in _snap_src
+        and '"optimize": _optimize_snapshot()' in _snap_src,
+        "快照捕获纳入优化项注册表值（_optimize_snapshot）")
+    chk('"kind": "optimize"' in _snap_src and 'snap.get("optimize")' in _snap_src,
+        "快照回滚把优化项写回快照时刻的值")
+    # 任务2：隔离一键还原
+    chk(callable(getattr(S, "anticheat_quarantine_restore", None)),
+        "server 导出 anticheat_quarantine_restore")
+    _ac_src = io.open(os.path.join(_root109, "services", "anticheat.py"),
+                      encoding="utf-8").read()
+    chk("MANIFEST_NAME" in _ac_src
+        and 'manifest.append({"kind": it["kind"], "orig": target' in _ac_src,
+        "卸载时记录原始路径映射（manifest）")
+    _acpg_src = io.open(os.path.join(_root109, "pages", "anticheat.py"),
+                        encoding="utf-8").read()
+    chk("btn_q_restore" in _acpg_src and "def q_restore(" in _acpg_src,
+        "反作弊页有「还原所选隔离项」按钮与处理")
+    # 任务3：ACE 动态服务名
+    chk("def _discover_ace_dynamic(" in _ac_src
+        and "_discover_ace_dynamic()" in _ac_src,
+        "anticheat_scan 动态发现 ACE- 前缀名单外服务")
+    chk('startswith("ace-")' in _ac_src,
+        "动态发现按 ACE- 前缀匹配（签名核验兜底）")
+    # 任务4：重启续清
+    chk(callable(getattr(S, "anticheat_resume_check", None))
+        and callable(getattr(S, "anticheat_resume_run", None)),
+        "server 导出 anticheat_resume_check / run")
+    chk("RESUME_FILE" in _ac_src and "_resume_save(" in _ac_src,
+        "卸载待重启项写续清状态文件")
+    _app_src = io.open(os.path.join(_root109, "app.py"), encoding="utf-8").read()
+    chk("def _maybe_anticheat_resume(" in _app_src
+        and "w._maybe_anticheat_resume" in _app_src,
+        "app 启动钩子自动续清反作弊残余")
+except Exception as _e116:
+    chk(False, "116 断言异常：%r" % _e116)
 
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
