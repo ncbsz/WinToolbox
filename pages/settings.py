@@ -199,8 +199,11 @@ class SettingsPage(Page):
 
         # 界面语言：简体中文 / English（切换后立即生效，无需重启）
         lrow = QHBoxLayout(); lrow.setSpacing(8)
-        lrow.addWidget(QLabel("界面语言："))
+        _llb = QLabel("界面语言：")
+        _llb.setObjectName("LangLb")
+        lrow.addWidget(_llb)
         self.combo_lang = QComboBox()
+        self.combo_lang.setObjectName("LangPick")
         for _lab, _code in (("简体中文", "zh"), ("English", "en")):
             self.combo_lang.addItem(_lab, _code)
         self.combo_lang.setSizeAdjustPolicy(QComboBox.AdjustToContents)

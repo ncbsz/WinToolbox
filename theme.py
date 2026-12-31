@@ -568,6 +568,18 @@ QComboBox#GPUPick, QComboBox#NetPick {{
 QComboBox#GPUPick::drop-down, QComboBox#NetPick::drop-down {{
     border: none; width: {s(16)};
 }}
+QComboBox#LangPick {{
+    /* 界面语言选择：accent 主色底 + 反色字，让「语言切换」一眼可见 */
+    font-size: {f(12)}; font-weight: 600;
+    color: {P["ON_ACCENT"]}; background: {P["BLUE"]};
+    border: {s(1)} solid {P["BLUE"]}; border-radius: {s(R_CTL)};
+    padding: {s(1)} {s(8)}; min-height: {s(22)};
+}}
+QComboBox#LangPick::drop-down {{ border: none; width: {s(16)}; }}
+QComboBox#LangPick QAbstractItemView {{
+    background: {bg("PANEL")}; color: {P["TEXT"]};
+    selection-background-color: {bg("BLUE_SOFT")}; selection-color: {P["TEXT"]};
+}}
 QLabel#DiskLines {{
     /* 多盘容量明细（每块物理盘的「已用 / 总」）。
        ⚠️ 用户反馈过「两行贴在一起、字挤在一起」。根因有三条，对应三处改动：
@@ -1002,7 +1014,7 @@ QTabBar::tab {{
     background: transparent; padding: {s(7)} {s(10)}; border: {s(1)} solid transparent;
     border-top-left-radius: {s(R_CTL)}; border-top-right-radius: {s(R_CTL)}; color: {P["TEXT2"]};
 }}
-QTabBar::tab:selected {{ background: {bg("PANEL")}; border-color: {bgl("LINE")}; border-bottom-color: {bg("PANEL")}; color: {P["BLUE"]}; font-weight: 600; }}
+QTabBar::tab:selected {{ background: {bg("BLUE_SOFT")}; border: {s(1)} solid {P["BLUE"]}; border-bottom: {s(2)} solid {P["BLUE"]}; color: {P["BLUE"]}; font-weight: 700; }}
 QListWidget {{ background: {bg("PANEL")}; border: {s(1)} solid {bgl("LINE")}; border-radius: {s(R_CARD)}; outline: none; }}
 QListWidget::item {{ padding: {s(7)} {s(6)}; border-radius: {s(R_CTL)}; }}
 QListWidget::item:selected {{ background: {bg("BLUE_SOFT")}; color: {P["TEXT"]}; }}

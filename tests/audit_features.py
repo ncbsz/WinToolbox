@@ -9210,6 +9210,21 @@ try:
 except Exception as _e118:
     chk(False, "118 断言异常：%r" % _e118)
 
+print("119 语言切换醒目 + 选中项 accent 着重（2026-12-31）")
+try:
+    _th_src = io.open(os.path.join(_root109, "theme.py"), encoding="utf-8").read()
+    chk("QComboBox#LangPick" in _th_src and "ON_ACCENT" in _th_src,
+        "theme：语言下拉框 LangPick 用 accent 主色底 + 反色字")
+    chk('QTabBar::tab:selected' in _th_src and 'BLUE_SOFT' in _th_src
+        and 'border-bottom: {s(2)} solid {P["BLUE"]}' in _th_src,
+        "theme：选中页签 accent 浅底 + accent 边框/下划线 + 加粗")
+    _st_src = io.open(os.path.join(_root109, "pages", "settings.py"),
+                      encoding="utf-8").read()
+    chk('self.combo_lang.setObjectName("LangPick")' in _st_src,
+        "settings：语言下拉框挂 LangPick objectName")
+except Exception as _e119:
+    chk(False, "119 断言异常：%r" % _e119)
+
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
     for f in FAIL:
