@@ -1,5 +1,10 @@
 {
 "pairs": {
+  "所选项目已全部生效": "Selected items are already applied",
+  "勾选的 %d 项都已经处于目标状态，无需重复应用。\n\n想把某项改回默认，取消勾选后点「还原所选」。": "%d selected item(s) already match the target; no need to re-apply.\n\nTo revert one to default, uncheck it and click Restore Selected.",
+  "另有 %d 项已处于目标状态，本次不重复应用。": "%d other item(s) are already at the target and will not be re-applied.",
+  "没有可还原的项目": "Nothing to restore",
+  "选中的项当前都不是「已配置」状态，无需还原为默认值。": "None of the selected items are currently configured; nothing to restore to default.",
   "Windows 系统还原点": "Windows System Restore Points",
   "清理多余还原点": "Clean Extra Restore Points",
   "清理还原点完成": "Restore point cleanup finished",

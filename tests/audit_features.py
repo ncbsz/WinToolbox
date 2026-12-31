@@ -9038,6 +9038,47 @@ try:
 except Exception as _e112:
     chk(False, "112 断言异常：%r" % _e112)
 
+print()
+print("113 优化页：已配置项自动打勾 + 应用/还原按真实状态过滤（2026-12-31）")
+try:
+    _op113 = win.pages.get("optimize")
+    chk(_op113 is not None and callable(getattr(_op113, "_effective_checked", None)),
+        "优化页有 _effective_checked")
+    _sv_r113 = (_op113.rules, _op113.current_cat, dict(_op113.sel))
+    try:
+        _op113.rules = [
+            {"id": "a_on", "category": "system", "name": "已配置项", "desc": "d",
+             "state": True, "readonly": False},
+            {"id": "b_off", "category": "system", "name": "未配置项", "desc": "d",
+             "state": False, "readonly": False},
+            {"id": "c_none", "category": "system", "name": "读不到", "desc": "d",
+             "state": None, "readonly": False},
+            {"id": "d_ro", "category": "system", "name": "只读", "desc": "d",
+             "state": True, "readonly": True, "hint": "只说明"},
+        ]
+        _op113.sel = {}
+        _eff113 = _op113._effective_checked()
+        chk(_eff113.get("a_on") is True and _eff113.get("b_off") is False
+            and _eff113.get("c_none") is False and "d_ro" not in _eff113,
+            "有效勾选：已配置→打勾、未配置/读不到→不勾、只读项不参与")
+        _op113.sel = {"a_on": False}
+        chk(_op113._effective_checked().get("a_on") is False,
+            "用户显式取消勾选 → 尊重用户，不因 state=True 强打勾")
+        chk(_op113._ids() == [],
+            "全部取消后 _ids 为空（b_off/c_none 默认不勾，d_ro 只读不参与）")
+    finally:
+        _op113.rules, _op113.current_cat, _op113.sel = _sv_r113
+        if hasattr(_op113, "build_root"):
+            _op113.build_root()
+    _opt113 = io.open(os.path.join(_root109, "pages", "optimize.py"),
+                      encoding="utf-8").read()
+    chk("def _effective_checked" in _opt113 and 'is True' in _opt113
+        and "无需重复应用" in _opt113 and "没有可还原的项目" in _opt113
+        and "本次不重复应用" in _opt113,
+        "apply 跳过已配置项（提示「无需重复应用/本次不重复应用」），restore 只还原已配置项")
+except Exception as _e113:
+    chk(False, "113 断言异常：%r" % _e113)
+
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
     for f in FAIL:

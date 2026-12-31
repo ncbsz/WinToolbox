@@ -1316,13 +1316,14 @@ class OptimizePage(Page):
         for r in self.rules:
             if r["category"] not in cats:
                 cats.append(r["category"])
+        _eff_root = self._effective_checked()
         # 一行三个横排 —— 与「清理与诊断」hub 页同一套卡片写法：
         # 顶行放 图标 + 名称 + ›（一眼扫完），下面放「N 项 · 已生效 M」，
         # 有勾选时再加一枚 pill。竖排卡片比长条更适合三列并排。
         for i, cat in enumerate(cats):
             lst = [r for r in self.rules if r["category"] == cat]
             done = len([r for r in lst if r.get("state") is True])
-            picked = len([r for r in lst if self.sel.get(r["id"])])
+            picked = len([r for r in lst if _eff_root.get(r["id"])])
             f = QFrame()
             f.setObjectName("CatCard")
             f.setCursor(Qt.PointingHandCursor)
@@ -1420,14 +1421,15 @@ class OptimizePage(Page):
             return
 
         sel_lst = [r for r in lst if not r.get("readonly")]
-        cnt = QLabel("已勾选 %d / %d" % (len([r for r in sel_lst if self.sel.get(r["id"])]), len(sel_lst)))
+        _eff = self._effective_checked()
+        cnt = QLabel("已勾选 %d / %d" % (len([r for r in sel_lst if _eff.get(r["id"])]), len(sel_lst)))
         cnt.setObjectName("Pill")
         f, v = card(CAT_NAME.get(cat, cat), cnt)
         for r in lst:
             row = QWidget()
             rl = QHBoxLayout(row); rl.setContentsMargins(0, 4, 0, 4); rl.setSpacing(10)
             cb = QCheckBox()
-            cb.setChecked(bool(self.sel.get(r["id"])))
+            cb.setChecked(bool(_eff.get(r["id"])))
             cb.toggled.connect(lambda chk, rid=r["id"]: self.toggle(rid, chk))
             # readonly 提示规则：**不出现复选框**（禁选 + tooltip 写清为什么不能点）
             if r.get("readonly"):
@@ -1617,10 +1619,25 @@ class OptimizePage(Page):
         self.sel[rid] = chk
         self.save_state()
 
+    def _effective_checked(self):
+        """有效勾选集合：显式勾过按显式，没勾过的「已配置（state=True）」默认打勾。
+
+        2026-12-31 用户要求：显示「已配置」的项直接把勾打上，让人一眼看出
+        这东西已经开了。readonly 提示项不参与（没有 optimize，勾了 apply 会报 0 项）。
+        """
+        eff = {}
+        for r in self.rules:
+            if r.get("readonly"):
+                continue
+            if r["id"] in self.sel:
+                eff[r["id"]] = bool(self.sel[r["id"]])
+            else:
+                eff[r["id"]] = (r.get("state") is True)
+        return eff
+
     def _ids(self):
         # readonly 提示规则**不参与应用**：它们没有 optimize，勾了 apply 会报「成功 0 项」。
-        return [k for k, v in self.sel.items() if v
-                if not any(r["id"] == k and r.get("readonly") for r in self.rules)]
+        return [k for k, v in self._effective_checked().items() if v]
 
     def verify_applied(self):
         """一键验证：重新读回勾选项的实时注册表值，列出「没生效」的项。
@@ -1639,7 +1656,8 @@ class OptimizePage(Page):
             rules = rules or []
             self.rules = rules          # 顺便刷新页面各分类的「已配置 N」
             self.build_root()
-            picked = [r for r in rules if self.sel.get(r["id"])]
+            _eff_v = self._effective_checked()
+            picked = [r for r in rules if _eff_v.get(r["id"])]
             if not picked:
                 return info(self, "还没勾选任何项", "先在优化页勾选要验证的设置项。")
             not_effective = [r for r in picked if r.get("state") is not True]
@@ -1674,6 +1692,14 @@ class OptimizePage(Page):
         if not ids:
             return info(self, "还没有勾选任何项。")
         picked = [r for r in self.rules if r["id"] in ids]
+        already = [r for r in picked if r.get("state") is True]
+        picked = [r for r in picked if r.get("state") is not True]
+        if not picked:
+            return info(self, "所选项目已全部生效",
+                        "勾选的 %d 项都已经处于目标状态，无需重复应用。\n\n"
+                        "想把某项改回默认，取消勾选后点「还原所选」。"
+                        % len(already or ids))
+        ids = [r["id"] for r in picked]
         pol = [r for r in picked if r.get("risk") == "policy"]
         dgr = [r for r in picked if r.get("danger")]
         items = ["%s%s%s  —  %s" % (r["name"],
@@ -1687,12 +1713,14 @@ class OptimizePage(Page):
         if dgr:
             hint = ("⚠️ 你勾选的项目里含 %d 项【谨慎】项（暂停更新 / 降低安全防护 / 进程劫持式拦截等），"
                     "可能影响系统防护或后续更新，请确认你真的需要。\n\n" % len(dgr)) + hint
+        _already_note = ("\n\n另有 %d 项已处于目标状态，本次不重复应用。"
+                         % len(already)) if already else ""
         if not safety_confirm(
                 self, self.win.dark, "确认修改系统设置",
                 "即将对以下 %d 项写入注册表/系统服务。修改后可能需要重启才能生效。"
                 % len(picked),
                 items, risky=len(pol) + len(dgr),
-                warn_text=hint):
+                warn_text=hint + _already_note):
             return
         self.win.busy("正在准备还原点并应用优化…")
 
@@ -1770,6 +1798,11 @@ class OptimizePage(Page):
         if not ids:
             return info(self, "还没有勾选任何项。")
         picked = [r for r in self.rules if r["id"] in ids]
+        picked = [r for r in picked if r.get("state") is True]
+        if not picked:
+            return info(self, "没有可还原的项目",
+                        "选中的项当前都不是「已配置」状态，无需还原为默认值。")
+        ids = [r["id"] for r in picked]
         items = ["%s  —  恢复为 Windows 默认值" % r["name"] for r in picked]
         if not safety_confirm(
                 self, self.win.dark, "确认还原为默认值",
