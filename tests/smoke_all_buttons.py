@@ -38,6 +38,11 @@ from PySide6.QtWidgets import (QApplication, QPushButton, QToolButton,
                                QColorDialog, QDialog, QFileDialog, QInputDialog,
                                QMessageBox)
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QDesktopServices
+# 点「打开 GitHub 项目主页」这类按钮时别真弹浏览器（2026-12-31 用户反馈：
+# 测试/交付完浏览器被自动打开）。WTB_NO_BROWSER 只管 server.open_url，
+# 这个按钮走的是 QDesktopServices.openUrl，必须单独桩掉。
+QDesktopServices.openUrl = staticmethod(lambda *a, **k: True)
 
 # ---------------------------------------------------------------- 打桩
 DIALOG = []

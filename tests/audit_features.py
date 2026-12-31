@@ -20,6 +20,9 @@ import tempfile
 import time
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+# 全程禁止真弹浏览器 / 资源管理器：审计里的「打开类」断言靠 WTB_NO_BROWSER=1
+# （下面 ⑫ 段会临时设/还原；这里先设好默认，免得中途还原成未设置后别的调用真开浏览器）
+os.environ.setdefault("WTB_NO_BROWSER", "1")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 # 段错误定位：默认日志只能看到崩溃前最后一行 [OK]，看不出崩在哪一层 C++。
@@ -8977,6 +8980,19 @@ try:
     chk([k for k in _keys112("性能") if k in _SE112.HUB_KEYS] == ["hardhub"]
         and [k for k in _keys112("软件") if k in _SE112.HUB_KEYS] == ["apphub"],
         "同一个大类只出一条快捷入口（搜「性能」不会刷 3 行 hardhub）")
+    # 测试/交付流程不能真弹浏览器（2026-12-31 用户反馈：点 GitHub 按钮把默认浏览器拉起来）：
+    # 设置页 open_github 直调 QDesktopServices.openUrl，WTB_NO_BROWSER 只管 server.open_url，
+    # 所以 smoke/regress 必须单独桩掉它；audit 全程默认 WTB_NO_BROWSER=1。
+    for _tf112 in ("smoke_all_buttons.py", "regress_all.py"):
+        _t112 = io.open(os.path.join(_root109, "tests", _tf112),
+                        encoding="utf-8").read()
+        chk("QDesktopServices.openUrl = staticmethod(" in _t112
+            and 'os.environ["WTB_NO_BROWSER"] = "1"' in _t112,
+            "%s：桩掉 QDesktopServices.openUrl + WTB_NO_BROWSER=1（点 GitHub 按钮不弹浏览器）"
+            % _tf112)
+    chk('os.environ.setdefault("WTB_NO_BROWSER", "1")' in io.open(
+        os.path.join(_root109, "tests", "audit_features.py"), encoding="utf-8").read(),
+        "audit 全程默认 WTB_NO_BROWSER=1（中途还原 env 后也不会真开浏览器）")
 except Exception as _e112:
     chk(False, "112 断言异常：%r" % _e112)
 

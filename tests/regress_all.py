@@ -43,6 +43,9 @@ import app as A
 import ui_kit as _K
 from PySide6.QtWidgets import QApplication, QHeaderView
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QDesktopServices
+# 同 smoke：按钮里直接调 QDesktopServices.openUrl 的（GitHub 主页）不许真开浏览器
+QDesktopServices.openUrl = staticmethod(lambda *a, **k: True)
 
 # ---------------------------------------------------------------- 打桩
 DIALOG = []
