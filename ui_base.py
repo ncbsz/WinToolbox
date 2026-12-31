@@ -489,7 +489,9 @@ class SafetyConfirmDialog(QDialog):
             for it in items:
                 lst.addItem(it)
             rows = min(len(items), 7)
-            lst.setFixedHeight(min(210, 26 * rows + 12))
+            # 行高约 30px（padding 6+6 + 字体行高）：旧公式 26*rows+12 在 4 项时只给
+            # 116px → 第 4 项被挤出可视区出现滚动条（2026-12-31 快照回滚确认框实测）。
+            lst.setFixedHeight(min(232, 32 * rows + 8))
             v.addWidget(lst)
 
         if risky:
