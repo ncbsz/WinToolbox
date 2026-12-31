@@ -11586,7 +11586,7 @@ def dump_get():
         return {"ok": True, "state": True, "label": "已关闭蓝屏转储"}
     lv = {1: "完整转储", 2: "内核转储", 3: "小内存转储", 7: "自动转储"}.get(raw)
     return {"ok": True, "state": False,
-            "label": "启用%s（值 %d）" % (lv or "转储", raw)}
+            "label": "已启用：%s（数值 %d）" % (lv or "转储", raw)}
 
 
 def dump_set(on):

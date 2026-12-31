@@ -172,8 +172,12 @@ def translate(text, loose=True):
     if "\n" in text:
         return "\n".join(translate(line, loose=loose) for line in text.split("\n"))
     if loose:
-        # 文件路径不做模糊子串替换（只认精确/模板），避免把路径里的中文词翻坏
-        if ("\\" in text or ("/" in text and "<" not in text)):
+        # 只跳过真正的文件路径（含反斜杠 / 盘符开头 / 以斜杠开头的绝对路径），
+        # 普通文案里的 "/"（如「系统 / 商店」「局域网/ARP 冲突」）照常模糊替换。
+        _is_path = ("\\" in text
+                    or bool(re.match(r"^[A-Za-z]:[\\/]", text))
+                    or text.startswith("/"))
+        if _is_path:
             return text
         return _loose_sub(text)
     return text
@@ -295,6 +299,14 @@ def _install_setters():
     _set_text_hook(QLineEdit, "setPlaceholderText", "placeholder")
     _set_text_hook(QTextEdit, "setPlaceholderText", "placeholder")
     _set_text_hook(QPlainTextEdit, "setPlaceholderText", "placeholder")
+    try:
+        from PySide6.QtWidgets import QSpinBox, QDoubleSpinBox
+        _set_text_hook(QSpinBox, "setSuffix", "suffix")
+        _set_text_hook(QSpinBox, "setPrefix", "prefix")
+        _set_text_hook(QDoubleSpinBox, "setSuffix", "suffix")
+        _set_text_hook(QDoubleSpinBox, "setPrefix", "prefix")
+    except Exception:
+        pass
     try:
         _set_text_hook(QTextBrowser, "setHtml", "html")
         _set_text_hook(QTextEdit, "setHtml", "html")

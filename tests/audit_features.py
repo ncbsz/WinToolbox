@@ -9199,6 +9199,17 @@ try:
 except Exception as _e117:
     chk(False, "117 断言异常：%r" % _e117)
 
+print("118 英文界面修复（含 / 文案 loose / setSuffix 钩子 / 词库修正）")
+try:
+    _i18n_src = io.open(os.path.join(_root109, "i18n.py"), encoding="utf-8").read()
+    chk('re.match(r"^[A-Za-z]:[\\\\/]", text)' in _i18n_src
+        and '"setSuffix"' in _i18n_src,
+        "i18n：只跳过真路径（含 / 文案照常 loose）+ setSuffix 钩子")
+    _loc = io.open(os.path.join(_root109, "locale_en.json"), encoding="utf-8").read()
+    chk('"已{0}"' not in _loc, "词库已删除宽泛错误模板「已{0}→Already{0}」")
+except Exception as _e118:
+    chk(False, "118 断言异常：%r" % _e118)
+
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
     for f in FAIL:
