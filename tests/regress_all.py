@@ -339,6 +339,7 @@ pump(0.5)
 # 网络 → 系统与安全 → 软件与启动 → 设置）。
 PAGES = ["overview",
          "cputune", "power", "gpu", "performance", "inspect", "oem", "float",
+         "syshub",
          "optimize", "healthcheck", "hub", "cleanup", "regtool", "systool",
          "policies", "unlock", "deepclean", "snapshot", "undocenter", "sysrepair",
          "contextmenu", "driveruninstall",

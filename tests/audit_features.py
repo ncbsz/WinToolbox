@@ -1773,15 +1773,15 @@ chk(not hasattr(ct, "gpu_combo") and not hasattr(ct, "gpu_name"),
     "CPU 调试页不再承载显卡控件（已拆为独立大类）")
 _gp = win.pages.get("gpu")
 chk(_gp is not None and _gp.title == "显卡伪装", "存在「显卡伪装」独立大类页面")
-chk(len(win.NAV) == 33
-    and [k for k, _, _ in win.NAV][:9] == ["overview", "cputune", "power", "gpu",
-                                           "performance", "inspect", "oem", "float",
-                                           "optimize"],
-    "NAV 共 33 项；方案 A 顺序：概览 → 硬件与性能（CPU/电源/显卡/内存/验机/OEM/悬浮窗）→ 维护与修复…")
-chk([k for k, _, _ in win.NAV][22:33] == ["network", "netinfo", "dns", "ports",
+chk(len(win.NAV) == 34
+    and [k for k, _, _ in win.NAV][:10] == ["overview", "cputune", "power", "gpu",
+                                            "performance", "inspect", "oem", "float",
+                                            "syshub", "optimize"],
+    "NAV 共 34 项；顺序：概览 → 硬件与性能（7）→ 系统调试入口 + 维护与修复…")
+chk([k for k, _, _ in win.NAV][23:34] == ["network", "netinfo", "dns", "ports",
                                           "anticheat", "clipboard", "tools", "probe",
                                           "software", "startup", "settings"],
-    "NAV 尾部顺序 网络 4 项 → 系统与安全 4 项 → 软件与启动 2 项 → settings（下标 22~32）")
+    "NAV 尾部顺序 网络 4 项 → 系统与安全 4 项 → 软件与启动 2 项 → settings（下标 23~33）")
 # 「清理与诊断」：5 个页收进大类，不再单独占侧栏
 _keys = [k for k, _, _ in win.NAV]
 chk("hub" in _keys, "NAV 里有 hub")
@@ -8404,24 +8404,23 @@ try:
     win.settings.pop("nav_pinned", None)
     win.settings.pop("nav_collapsed", None)
     win._apply_nav_state()
-    chk(tuple(win.NAV_PINNED) == ("optimize", "hub", "software", "startup",
-                                   "healthcheck", "float")
+    chk(tuple(win.NAV_PINNED) == ("syshub", "hub", "software", "startup", "float")
         and win.NAV_PIN_MAX == 8,
-        "默认常用 6 项：系统优化 / 清理与诊断 / 软件管理 / 启动与服务 / 一键体检 / 桌面悬浮窗；上限 8")
-    chk(tuple(win.NAV_COLLAPSED) == ("硬件与性能", "维护与修复", "网络",
-                                     "系统与安全", "软件与启动")
+        "默认常用 5 项：系统调试 / 清理与诊断 / 软件管理 / 启动与服务 / 桌面悬浮窗；上限 8")
+    chk(tuple(win.NAV_COLLAPSED) == ("硬件与性能", "系统调试", "维护与修复",
+                                     "网络", "系统与安全", "软件与启动")
         and win._nav_collapsed_groups() == list(win.NAV_COLLAPSED),
-        "默认折叠 5 个组（四个可见组 + 软件与启动）")
+        "默认折叠 6 个组（5 个可见分组 + 软件与启动）")
     chk(win._nav_pinned_keys() == list(win.NAV_PINNED)
         and not win._nav_pin_lb.isHidden(),
-        "settings 无 nav_pinned → 按默认 6 项置顶，「常用」标题显示")
+        "settings 无 nav_pinned → 按默认 5 项置顶，「常用」标题显示")
     _gb106 = win._nav_groups.get("硬件与性能", {}).get("btn")
     chk(_gb106 is not None and _gb106.text() == "▸ 硬件与性能 (6)"
         and not _gb106.isHidden(),
         "折叠组标题带可见项数：▸ 硬件与性能 (6)（实际 %r）"
         % (_gb106.text() if _gb106 else None))
     chk(win._nav_btn_by_key["cputune"].isHidden()
-        and not win._nav_btn_by_key["optimize"].isHidden(),
+        and not win._nav_btn_by_key["syshub"].isHidden(),
         "折叠组内按钮隐藏；常用区按钮保持可见")
     _sw106 = win._nav_groups.get("软件与启动", {}).get("btn")
     chk(_sw106 is not None and _sw106.isHidden(),
@@ -8745,6 +8744,75 @@ try:
         "apply_op 的 PermissionError 文案不再一律甩「请以管理员身份运行」")
 except Exception as _e109:
     chk(False, "109 断言异常：%r" % _e109)
+
+print()
+print("110 系统调试大类（一摞入口：优化 / 快照 / 撤销 / 修复 / 体检）")
+try:
+    _keys110 = [k for k, _, _ in win.NAV]
+    chk("syshub" in _keys110 and _keys110.index("syshub") < _keys110.index("optimize"),
+        "NAV 有「系统调试」入口且在优化等子页之前")
+    chk(all(k in win.HIDDEN_NAV for k in
+            ("optimize", "healthcheck", "snapshot", "undocenter", "sysrepair")),
+        "5 个子页都进了 HIDDEN_NAV（不再单独占侧栏）")
+    chk(all(win.HUB_OF.get(k) == "syshub" for k in
+            ("optimize", "healthcheck", "snapshot", "undocenter", "sysrepair")),
+        "HUB_OF 把 5 个子页都挂回 syshub（返回按钮 / 侧栏高亮 / 面包屑）")
+    chk(not any(k in win._nav_btn_by_key for k in
+                ("optimize", "healthcheck", "snapshot", "undocenter", "sysrepair")),
+        "侧栏没有这 5 个子页的按钮（只露「系统调试」一项）")
+    _app110 = io.open(os.path.join(_root109, "app.py"), encoding="utf-8").read()
+    chk("import pages.syshub" in _app110,
+        "app.py 有 pages.syshub 静态 import（打包版不缺页）")
+    chk("PIN_ALIAS" in _app110 and '"optimize": "syshub"' in _app110,
+        "老配置置顶列表里的隐藏页 key 会折到 syshub（升级不丢常用项）")
+
+    win.goto("syshub")
+    _dead110 = time.time() + 20
+    while time.time() < _dead110:
+        pump(0.05)
+        _sh = win.pages.get("syshub")
+        if _sh is not None and len(getattr(_sh, "_hub_cards", [])) >= 5:
+            break
+    _sh = win.pages.get("syshub")
+    chk(_sh is not None and _sh.title == "系统调试",
+        "系统调试页可加载（title=系统调试）")
+    _tiles110 = getattr(_sh, "TILES", ())
+    chk([t[0] for t in _tiles110] == ["optimize", "snapshot", "undocenter",
+                                      "sysrepair", "healthcheck"],
+        "5 个格子按调用顺序排：优化 / 快照 / 撤销中心 / 系统修复 / 一键体检")
+    chk(len(getattr(_sh, "_hub_cards", [])) == 5,
+        "5 张卡片已建（实际 %d）" % len(getattr(_sh, "_hub_cards", [])))
+    chk(all(t[2] and t[3] for t in _tiles110), "每张卡片都有名称与一句话说明")
+    # 点第 2 张（系统快照）→ 应进 snapshot 页，且「返回系统调试」出现、侧栏高亮停在 syshub
+    _cards110 = _sh._hub_cards
+    _cards110[1].mousePressEvent(None)
+    pump(0.5)
+    _idx110 = _keys110.index("snapshot")
+    chk(win.stack.currentIndex() == _idx110,
+        "点「系统快照」卡片 → 切到 snapshot 页")
+    chk(win.btn_back_page.isVisible() and "系统调试" in win.btn_back_page.text(),
+        "二级页顶栏出现「← 返回系统调试」（%r）" % win.btn_back_page.text())
+    chk(win.group.button(_keys110.index("syshub")).isChecked(),
+        "侧栏高亮停在「系统调试」（隐藏子页没有按钮也不会失焦）")
+    chk(win.crumb_lb.text().startswith("系统调试"), "面包屑前缀是所属大类「系统调试」（%r）"
+        % win.crumb_lb.text())
+    # 隐藏子页仍可从 goto 直达（搜索 / 旧配置 / 代码里 goto 都靠它）
+    win.goto("optimize")
+    pump(0.6)
+    chk(win.pages.get("optimize") is not None,
+        "隐藏子页 optimize 仍可直接 goto（搜索跳转不受影响）")
+    # 老配置迁移：置顶里存着 optimize/healthcheck → 折成 syshub，去重
+    _s_save = dict(win.settings)
+    win.settings["nav_pinned"] = ["optimize", "healthcheck", "dns"]
+    chk(win._nav_pinned_keys() == ["syshub", "dns"],
+        "旧置顶列表 [optimize, healthcheck, dns] → [syshub, dns]（%s）"
+        % win._nav_pinned_keys())
+    win.settings.clear()
+    win.settings.update(_s_save)
+    win._apply_nav_state()
+    win.goto("overview")
+except Exception as _e110:
+    chk(False, "110 系统调试大类断言异常：%r" % _e110)
 
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:

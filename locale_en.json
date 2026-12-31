@@ -1,5 +1,18 @@
 {
 "pairs": {
+  "系统调试": "System Tuning",
+  "系统调试：系统优化 / 系统快照 / 撤销中心 / 系统修复 / 一键体检 一页入口": "System Tuning: Optimize / Snapshot / Undo Center / Repair / Checkup in one page",
+  "146 项注册表 / 服务开关，按大类勾选后应用": "146 registry/service switches, pick by category and apply",
+  "把服务 / 启动项 / 计划任务的禁用状态 + 电源计划存成时间点": "Save disabled states of services / startup items / tasks + power plan as a snapshot",
+  "按批次查看并回退历史写操作（优化 / 清理 / 改名 / 卸载…）": "Review and undo past write operations by batch (optimize / clean / rename / uninstall...)",
+  "更新修复 / DISM→SFC / 打印·音频·网络·字体·文件关联修复": "Update repair / DISM→SFC / printer, audio, network, font and file association repair",
+  "系统健康度评分与问题清单（磁盘 / 启动 / 垃圾 / 网络 / 安全）": "Health score and issue list (disk / startup / junk / network / security)",
+  "应用前自动还原点（24 小时内只建一个）· 可按项还原默认": "Auto restore point before apply (max 1 per 24h) · restore defaults per item",
+  "回滚前二次确认 · 逐项回读复核": "Confirm before rollback · read-back verify each item",
+  "一次应用 = 一个批次 · 不可还原的如实标出": "One apply = one batch · non-undoable items are marked",
+  "逐项回读复核 · 需要重启的会注明": "Read-back verify each item · reboot-required notes shown",
+  "只读检查 · 修复前二次确认": "Read-only check · confirm before fixing",
+  "系统调优、留后路、回退、修复都在这一页：点格子进入。改系统前先到「系统快照」存一个时间点；优化项写错了用「撤销中心」按批次退回。": "Tuning, snapshots, undo and repair are all on this page: click a tile to enter. Save a snapshot before tuning; roll back optimize changes by batch in Undo Center.",
 "\n\n⚠️ 其中包含谨慎项：\n  · ": "It contains caution:\n ·",
 "\n\n⚠️ 请先点本页的「此处」链接打开「病毒和威胁防护 → 设置」，**手动关闭「实时保护」和「篡改防护」**，否则关不干净。\n关闭后本机将**完全没有杀毒防护**，请确认你清楚风险。\n随时可点「恢复 Defender」还原。\n⚠️ 普通模式下 WinDefend 有 PPL 自我保护，**要重启才生效**；若写入被拒或重启后复活，需进**安全模式**再执行一次。": "Please click on the \" Here\" link on this page to open the \"Virus and Threat Protection Settings\" ** Manually close the \"Timetime Protection\" and \"Modified Protection\" **, otherwise it will not be clean.\nWhen this is closed, ** there will be no anti-drug protection**. Please confirm that you are aware of the risks.\nIf you want to go back, you can \"restore\" any time you want.\nUnder normal mode WinDefend has a PPL self-protection ** Restart is required to enter into force**; if it is rejected or when Restart is resurrected, it is required to enter** security mode ** again.",
 "\n\n✅ 已创建系统还原点（可整机回滚）。": "Systems have been created to restore points (roll-backable).",

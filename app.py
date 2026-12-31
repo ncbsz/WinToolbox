@@ -149,6 +149,7 @@ def _pi_static_imports():
     import pages.sysrepair         # noqa: F401  1.7 系统修复
     import pages.anticheat         # noqa: F401  1.7 反作弊
     import pages.floatpage         # noqa: F401  1.7 桌面悬浮窗设置页
+    import pages.syshub            # noqa: F401  1.7 系统调试大类入口
     import pages.settings          # noqa: F401
     import floatwin                # noqa: F401  1.7 悬浮窗（app 里是函数内 import）
 
@@ -250,7 +251,11 @@ class MainWindow(FramelessWindow):
            ("inspect", "一键验机", "pages.inspect:InspectPage"),
            ("oem", "OEM 信息", "pages.oem:OemPage"),
            ("float", "桌面悬浮窗", "pages.floatpage:FloatPage"),
-           # ---- 维护与修复（隐藏子页放在 hub 旁边，保持页组连续）----
+           # ---- 系统调试（一摞入口）+ 维护与修复 ----
+           # 2026-12-31 用户反馈「调优化时创建快照却在另一个菜单里」：把
+           # 优化 / 快照 / 撤销中心 / 系统修复 / 一键体检收进「系统调试」大类
+           # （下面是它的隐藏子页，侧栏只露 syshub 一项；HUB_OF 负责返回与高亮）。
+           ("syshub", "系统调试", "pages.syshub:SysHubPage"),
            ("optimize", "系统优化", "pages.optimize:OptimizePage"),
            ("healthcheck", "一键体检", "pages.healthcheck:HealthCheckPage"),
            ("hub", "清理与诊断", "pages.hub:ToolHubPage"),
@@ -292,6 +297,7 @@ class MainWindow(FramelessWindow):
         "cputune": "硬件与性能", "power": "硬件与性能", "gpu": "硬件与性能",
         "performance": "硬件与性能", "inspect": "硬件与性能", "oem": "硬件与性能",
         "float": "硬件与性能",
+        "syshub": "系统调试",
         "optimize": "维护与修复", "healthcheck": "维护与修复", "hub": "维护与修复",
         "deepclean": "维护与修复", "snapshot": "维护与修复", "undocenter": "维护与修复",
         "sysrepair": "维护与修复", "contextmenu": "维护与修复",
@@ -303,20 +309,32 @@ class MainWindow(FramelessWindow):
         "settings": "",            # 设置单独置底
     }
 
-    # 侧栏方案 A（2026-12-30）的默认状态：
-    #   · 常用区预置 6 项高频页（右键可换，最多 NAV_PIN_MAX 项）；
-    #   · 其余四组默认折叠，首屏只露「▸ 组名（N）」，点开才展开；
+    # 侧栏方案 A'（2026-12-31）：默认 5 项（原「系统优化 / 一键体检」并进「系统调试」大类）；
+    #   · 其余组默认折叠，首屏只露「▸ 组名（N）」，点开才展开；
     #   · 只有 settings 里**没有** nav_pinned / nav_collapsed 两个键时才用这里的默认；
     #     用户改过一次（哪怕改成空列表）就按 settings 走，老配置不会被覆盖。
-    NAV_PINNED = ("optimize", "hub", "software", "startup", "healthcheck", "float")
+    NAV_PINNED = ("syshub", "hub", "software", "startup", "float")
     NAV_PIN_MAX = 8
-    NAV_COLLAPSED = ("硬件与性能", "维护与修复", "网络", "系统与安全", "软件与启动")
+    NAV_COLLAPSED = ("硬件与性能", "系统调试", "维护与修复", "网络",
+                     "系统与安全", "软件与启动")
 
-    HIDDEN_NAV = ("cleanup", "regtool", "systool", "policies", "unlock")
+    # 不进侧栏的页：清理与诊断 hub 的 5 个子页 + 系统调试 hub 的 5 个子页
+    HIDDEN_NAV = ("cleanup", "regtool", "systool", "policies", "unlock",
+                  "optimize", "healthcheck", "snapshot", "undocenter", "sysrepair")
     HUB_KEY = "hub"
     # 从隐藏页进去时侧栏高亮停在哪（否则会出现「没有任何一项高亮」的空状态）
     HUB_OF = {"cleanup": "hub", "regtool": "hub",
-              "systool": "hub", "policies": "hub", "unlock": "hub"}
+              "systool": "hub", "policies": "hub", "unlock": "hub",
+              "optimize": "syshub", "healthcheck": "syshub",
+              "snapshot": "syshub", "undocenter": "syshub",
+              "sysrepair": "syshub"}
+    # 老配置迁移（2026-12-31）：置顶列表里可能还存着已收进大类的 key →
+    # 自动折叠到所属大类，免得升级后常用区凭空少几项。
+    PIN_ALIAS = {"optimize": "syshub", "healthcheck": "syshub",
+                 "snapshot": "syshub", "undocenter": "syshub",
+                 "sysrepair": "syshub",
+                 "cleanup": "hub", "regtool": "hub", "systool": "hub",
+                 "policies": "hub", "unlock": "hub"}
 
     # 窄屏侧栏（<900px）用的 2 字缩写：64px 宽只放得下两个字，全名进 tooltip
     NAV_SHORT = {
@@ -333,6 +351,7 @@ class MainWindow(FramelessWindow):
         "sysrepair": "修复",
         "anticheat": "AC",
         "float": "悬浮",
+        "syshub": "调试",
     }
 
     # 侧栏域色（v1.6 阶段 B）：每项**选中时**左侧竖条与淡底用本域专属色。
@@ -354,6 +373,7 @@ class MainWindow(FramelessWindow):
         "anticheat": "ERR",
         "float": "OK",
         "tools": "ACCENT_DISK", "hub": "OK", "probe": "OK",
+        "syshub": "OK",
         "settings": "",
     }
 
@@ -377,6 +397,7 @@ class MainWindow(FramelessWindow):
         "sysrepair": "update",      # 环形箭头：修复/更新语义
         "anticheat": "policies",    # 盾牌：反作弊服务
         "float": "performance",     # 悬浮窗 = 实时性能监测
+        "syshub": "gear",           # 齿轮：系统调试大类
     }
 
     def __init__(self, settings=None, admin_mode=False, dark=False, sysinfo=None):
@@ -1494,7 +1515,13 @@ class MainWindow(FramelessWindow):
         s = self.settings
         raw = s["nav_pinned"] if isinstance(s.get("nav_pinned"), list) \
             else list(self.NAV_PINNED)
-        return [k for k in raw if k in self._nav_btn_by_key][:self.NAV_PIN_MAX]
+        # 老配置里的隐藏页 key（已收进大类）→ 折到所属大类；去重后限长
+        out = []
+        for k in raw:
+            k = self.PIN_ALIAS.get(k, k)
+            if k in self._nav_btn_by_key and k not in out:
+                out.append(k)
+        return out[:self.NAV_PIN_MAX]
 
     def _nav_collapsed_groups(self):
         """当前折叠的组名列表：settings 没写过 nav_collapsed 时用方案 A 默认（全折叠）。"""
@@ -1781,14 +1808,17 @@ class MainWindow(FramelessWindow):
                 self.title_lb.setText(self.NAV[i][1])
                 if not is_first:
                     self._fade_page(self.scrolls[k])   # 已建页才播翻页动画
-                # 面包屑：分组 › 页名。隐藏页（regtool 等）不在 NAV_GROUPS 里，
-                # 组名回退到所属大类（HUB_OF）的组 —— 「工具 › 注册表清理」。
+                # 面包屑：大类 › 页名。从大类进去的隐藏页统一用**所属大类**作前缀
+                # （「系统调试 › 系统优化」「清理与诊断 › 垃圾清理」）—— 2026-12-31
+                # 起不再读隐藏页自己的 NAV_GROUPS（那样会串成「维护与修复 › 系统优化」）。
                 _g = self.NAV_GROUPS.get(k)
-                if _g is None and k in self.HUB_OF:
+                if k in self.HUB_OF:
                     _g = self.NAV_GROUPS.get(self.HUB_OF[k]) or ""
                 _g = _g or ""
-                self.crumb_lb.setText(("%s › %s" % (_g, self.NAV[i][1])) if _g
-                                      else self.NAV[i][1])
+                _pn_me = self.NAV[i][1]
+                # 大类入口页自身（组名 == 页名，如「系统调试」）不重复成「X › X」
+                self.crumb_lb.setText(("%s › %s" % (_g, _pn_me))
+                                      if (_g and _g != _pn_me) else _pn_me)
                 self._set_foot_src(k)      # 底部状态条按页换数据来源
                 # 二级页：显示「← 返回 <大类名>」
                 _par = self.HUB_OF.get(k)
