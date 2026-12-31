@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QHBoxLayout, QLabel, QLineEdit, QVBoxLayout)
 
 import server as S
 from ui_base import Page, Tasks, confirm, info, warn, safety_confirm
-from ui_kit import btn, card, notice, pill
+from ui_kit import btn, card, notice, pill, make_table, fill_table
 
 _KIND_CN = {"service": "服务", "task": "计划任务", "startup": "启动项"}
 
@@ -67,6 +67,14 @@ class SnapshotPage(Page):
         self.btn_rp_clean.setEnabled(False)
         rpb.addWidget(self.btn_rp_clean)
         v_rp.addLayout(rpb)
+        # 具体清单：只显示「N 个还原点 + 最新一条」用户看不到每个点（2026-12-31 反馈）
+        self.tb_rp = make_table(["#", "描述", "类型", "创建时间"],
+                                stretch_first=False, wrap=False)
+        self.tb_rp.setColumnWidth(0, 56)
+        self.tb_rp.setColumnWidth(1, 340)
+        self.tb_rp.setColumnWidth(2, 84)
+        self.tb_rp.setVisible(False)          # 还没读过 → 先不占位
+        v_rp.addWidget(self.tb_rp)
         root.addWidget(f_rp)
         root.addStretch(1)
 
@@ -208,11 +216,19 @@ class SnapshotPage(Page):
             top = rows[0]
             self.pill_rp.setText("%d 个还原点" % len(rows))
             self.lb_rp.setText("最新：#%s  %s  %s" % (top.get("seq") or "?",
-                                                   top.get("raw_date") or "",
+                                                   top.get("when") or top.get("raw_date") or "",
                                                    top.get("desc") or ""))
+            fill_table(self.tb_rp, [
+                ["#%s" % (p.get("seq") or "?"), p.get("desc") or "",
+                 p.get("type") or "", p.get("when") or p.get("raw_date") or ""]
+                for p in rows])
+            self.tb_rp.setFixedHeight(min(240, 52 + 28 * len(rows)))
+            self.tb_rp.setVisible(True)
         else:
             self.pill_rp.setText("没有还原点（或系统保护未开启）")
             self.lb_rp.setText("")
+            self.tb_rp.setRowCount(0)
+            self.tb_rp.setVisible(False)
         self.btn_rp_clean.setEnabled(len(rows) > 1)
 
     def _ask_clean_rp(self):

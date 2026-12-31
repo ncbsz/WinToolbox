@@ -7826,8 +7826,23 @@ def _firefox_addons(base, label):
 
 
 
+def _rp_fmt_when(raw):
+    """WMI 的 CreationTime（`20261231103125.288092-000`）→ `2026-12-31 10:31:25`。
+    解析不了就原样返回（不编时间）。"""
+    s = str(raw or "").strip()
+    m = re.match(r"^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})", s)
+    if m:
+        return "%s-%s-%s %s:%s:%s" % m.groups()
+    return s
+
+
 def list_restore_points():
-    """列出系统还原点（只读）。失败返回 []。"""
+    """列出系统还原点（只读）。失败返回 []。
+
+    · `when`：给人看的时间（由 WMI 的 `YYYYMMDDHHMMSS.mmmmmm-000` 解析而来）；
+    · 排序按**数值序号倒序**（最新在前）—— 早先按字符串排，`"9" > "247"`，
+      两位/三位序号混着时会把旧点当「最新」（2026-12-31 截图里 #247 才是最新）。
+    """
     rc, out = ps("Get-ComputerRestorePoint | ForEach-Object { "
                  "'{0}|||{1}|||{2}|||{3}' -f $_.SequenceNumber,$_.Description,"
                  "$_.RestorePointType,$_.CreationTime }", timeout=90)
@@ -7836,14 +7851,20 @@ def list_restore_points():
         p = line.strip().split("|||")
         if len(p) < 4 or not p[0]:
             continue
-        m = re.search(r"(\d{4})[年/-](\d{1,2})[月/-](\d{1,2})", p[3].strip())
-        stamp = ("%04d%02d%02d" % (int(m.group(1)), int(m.group(2)),
-                                  int(m.group(3)))) if m else ""
+        raw = p[3].strip()
+        m = re.search(r"(\d{4})[年/-](\d{1,2})[月/-](\d{1,2})", raw)
+        if m:
+            stamp = "%04d%02d%02d" % (int(m.group(1)), int(m.group(2)),
+                                      int(m.group(3)))
+        else:
+            m2 = re.match(r"^(\d{4})(\d{2})(\d{2})", raw)
+            stamp = ("%s%s%s" % m2.groups()) if m2 else ""
         res.append({"seq": p[0], "desc": p[1] or "(无描述)",
                     "type": {"0": "安装", "1": "系统", "2": "应用",
                              "12": "安装"}.get(p[2].strip(), p[2]),
-                    "date": stamp, "raw_date": p[3].strip()})
-    res.sort(key=lambda x: x["seq"], reverse=True)
+                    "date": stamp, "raw_date": raw, "when": _rp_fmt_when(raw)})
+    res.sort(key=lambda x: int(x["seq"]) if str(x["seq"]).isdigit() else -1,
+             reverse=True)
     return res
 
 

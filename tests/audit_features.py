@@ -8959,6 +8959,44 @@ try:
     chk(_sp112 is not None and hasattr(_sp112, "btn_rp_clean")
         and hasattr(_sp112, "btn_rp_scan") and _sp112.pill_rp.text() == "未读取",
         "快照页初始 pill=未读取（进页不跑 PowerShell），按钮就位")
+    # 2026-12-31 用户反馈「还原点都看不到具体的」→ 卡片里要有逐条表格
+    _bak_ps112 = S.ps
+    try:
+        S.ps = lambda *a, **k: (0, "9|||旧点|||1|||20261201080405.000000-000\n"
+                                   "247|||Windows 模块安装程序|||0|||20261231103125.288092-000\n")
+        _rp112 = S.list_restore_points()
+        chk([x["seq"] for x in _rp112] == ["247", "9"]
+            and _rp112[0]["when"] == "2026-12-31 10:31:25"
+            and _rp112[0]["desc"] == "Windows 模块安装程序"
+            and _rp112[0]["date"] == "20261231" and _rp112[1]["type"] == "系统",
+            "list_restore_points：数值序号倒序（247 在 9 前）+ when 解析成 2026-12-31 10:31:25")
+    finally:
+        S.ps = _bak_ps112
+    chk(S._rp_fmt_when("20261231103125.288092-000") == "2026-12-31 10:31:25"
+        and S._rp_fmt_when("bad") == "bad", "_rp_fmt_when 解析 WMI 时间，解析不了原样返回")
+    _rp_fetch112 = None
+    chk(hasattr(_sp112, "tb_rp") and _sp112.tb_rp.columnCount() == 4
+        and _sp112.tb_rp.isHidden(),
+        "快照页有还原点表格（# / 描述 / 类型 / 创建时间）；未读时隐藏不占位")
+    _sp112._rp_got([
+        {"seq": "247", "desc": "Windows 模块安装程序", "type": "安装",
+         "when": "2026-12-31 10:31:25", "raw_date": "20261231103125.288092-000"},
+        {"seq": "9", "desc": "旧点", "type": "系统",
+         "when": "2026-12-01 08:04:05", "raw_date": "20261201080405.000000-000"}])
+    chk(not _sp112.tb_rp.isHidden() and _sp112.tb_rp.rowCount() == 2
+        and _sp112.tb_rp.item(0, 0).text() == "#247"
+        and _sp112.tb_rp.item(0, 1).text() == "Windows 模块安装程序"
+        and _sp112.tb_rp.item(0, 2).text() == "安装"
+        and _sp112.tb_rp.item(0, 3).text() == "2026-12-31 10:31:25"
+        and _sp112.tb_rp.item(1, 0).text() == "#9"
+        and _sp112.btn_rp_clean.isEnabled(),
+        "还原点表格逐条列出（# / 描述 / 类型 / 创建时间），>1 个时清理按钮启用")
+    _sp112._rp_got([{"seq": "5", "desc": "x", "type": "系统",
+                     "when": "2026-12-01 00:00:00"}])
+    chk(_sp112.tb_rp.rowCount() == 1 and not _sp112.btn_rp_clean.isEnabled(),
+        "只有 1 个 → 表格仍显示 1 行，清理按钮禁用")
+    _sp112._rp_got([])
+    chk(_sp112.tb_rp.isHidden(), "空列表 → 表格隐藏")
     # 搜索：大类快捷入口排在同权重子页前
     import search as _SE112
     chk(tuple(_SE112.HUB_KEYS) == ("hardhub", "syshub", "hub", "nethub",
