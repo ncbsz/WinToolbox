@@ -226,9 +226,8 @@ def clean_junk(ids, age_scale=1.0, recycle=False):
                     if entry.startswith(_srv()._TRASH_PREFIX):
                         continue
                     full = os.path.join(base, entry)
-                    if t["kind"] == "files" and entry.lower() not in (
-                            "thumbcache_256.db", "thumbcache_1024.db",
-                            "iconcache_256.db", "iconcache_1024.db"):
+                    if t["kind"] == "files" and not entry.lower().startswith(
+                            ("thumbcache_", "iconcache_")):
                         continue
                     if os.path.isdir(full):
                         s, _e = _srv()._prune_dir(full, cutoff, collect=pend)
@@ -270,9 +269,8 @@ def clean_junk(ids, age_scale=1.0, recycle=False):
                         _srv()._schedule_trash_delete(os.path.join(base, entry))
                         continue
                     full = os.path.join(base, entry)
-                    if t["kind"] == "files" and entry.lower() not in (
-                            "thumbcache_256.db", "thumbcache_1024.db",
-                            "iconcache_256.db", "iconcache_1024.db"):
+                    if t["kind"] == "files" and not entry.lower().startswith(
+                            ("thumbcache_", "iconcache_")):
                         continue
                     try:
                         if os.path.isdir(full):

@@ -2949,7 +2949,7 @@ _rt_scan = _rt_scan[:_rt_scan.find("\nclass ")]
 chk(bool(_rt_scan), "切到注册表工具页源码段")
 chk("lb_issue_trunc" in _rt_scan, "结果区有「读没读全」提示位")
 chk("per_cat=0" in _rt_scan, "一键扫描不截断（per_cat=0，不再有「每类最多列出」下拉）")
-chk("REG_CAT_DEFAULT" in _rt_scan, "一键扫描固定用常用分类（市面「标准扫描」口径）")
+chk("REG_CAT_NAMES" in _rt_scan, "一键扫描扫全 18 类（含低置信类别，weak 默认不勾）")
 _st2 = S.registry_issue_stats(_r_cat)
 chk(_st2 and _st2[0][0] == "com_ref" and _st2[0][2] == len(_r_cat),
     "分类汇总条数正确：%s" % (_st2[:1],))
@@ -2997,8 +2997,8 @@ for _frag, _why in (("_render_issues", "有渲染结果表"),
 chk("issue_cats" not in _rt_seg and "cb_fold" not in _rt_seg
     and "mp_issue_cat" not in _rt_seg,
     "注册表清理已简化为「一键扫描 / 一键清理」（去掉 18 类勾选 / 折叠 / 分类过滤）")
-chk("REG_CAT_DEFAULT" in _rt_seg,
-    "扫描固定用常用分类（REG_CAT_DEFAULT，市面「标准扫描」口径）")
+chk("REG_CAT_NAMES" in _rt_seg,
+    "扫描扫全 18 类（REG_CAT_NAMES；weak 类别也扫、默认不勾）")
 chk("_checked" in _rt_seg and "item.data(Qt.UserRole)" in _rt_seg,
     "勾选状态存在原列表（表格重建/排序后不丢）")
 _kc = _cx_src[_cx_src.find("KIND_CN = {"):_cx_src.find("KIND_CN = {") + 900]
@@ -3445,8 +3445,8 @@ for _frag, _why in (("set_items", "能重建选项"),
 chk("MultiPick" in _cx_src, "MultiPick 控件仍在（其它页使用）")
 chk("issue_cat_preset" not in _rt_seg and "_fill_issue_cat" not in _rt_seg,
     "注册表清理不再有分类勾选 / 过滤下拉（已简化为市面式一键扫描+清理）")
-chk("REG_CAT_DEFAULT" in _rt_seg and "per_cat=0" in _rt_seg,
-    "一键扫描：常用分类 + 不截断")
+chk("REG_CAT_NAMES" in _rt_seg and "per_cat=0" in _rt_seg,
+    "一键扫描：扫全 18 类 + 不截断")
 
 print()
 print("㉛ Defender：**全关闭**（8 服务/驱动 + 策略 + 4 计划任务）")

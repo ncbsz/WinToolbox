@@ -157,8 +157,8 @@ class RegistryToolsPage(Page):
         self.lb_issue_trunc.setVisible(False)
         v.addWidget(self.lb_issue_trunc)
         v.addWidget(notice(
-            "一键扫描常见无效注册表项（COM / 文件关联 / 启动项 / 右键扩展等）；"
-            "清理前自动备份 .reg，备份失败不删。", "info"))
+            "一键扫描全部 18 类无效注册表项（COM / 文件关联 / 启动项 / 服务 / 防火墙 / 历史等）；"
+            "低置信项默认不勾，清理前自动备份 .reg。", "info"))
         f, box = card("无效注册表项")
         self.tb_issue = make_table(["", "分类", "类型", "位置", "值", "说明"],
                                    sortable=True)
@@ -186,9 +186,11 @@ class RegistryToolsPage(Page):
         return w
 
     def scan_issues(self):
-        # 一键扫描：固定扫常用类别（与市面注册表清理的「标准扫描」一致），
-        # 不再让用户先勾 18 个小类。
-        picks = list(S.REG_CAT_DEFAULT)
+        # 一键扫描：扫全部 18 类（含低置信类别，weak 项默认不勾）。
+        # 用户反馈「扫不干净、少了很多东西」—— 之前只扫 12 个默认类，
+        # 「无效安装信息 / 无效服务驱动 / 无效防火墙规则 / MUI 缓存 / 历史记录 / COM 接口」
+        # 这 6 类根本没扫到。
+        picks = list(S.REG_CAT_NAMES)
         self._issue_stats = {}
         lb_t = getattr(self, "lb_issue_trunc", None)
         if lb_t is not None:

@@ -4622,6 +4622,16 @@ def junk_targets(age_scale=1.0):
          "kind": "glob", "group": "浏览器缓存", "level": "ok",
          "what": "Edge 缓存的 JavaScript / WebAssembly 编译结果（各配置文件）。"
                  "删除后重开网站会重新编译（首次略慢）；不影响收藏夹与登录状态。"},
+        {"id": "chrome_gpu", "name": "Chrome GPU 缓存 (GPUCache)",
+         "path": os.path.join(lad, "Google", "Chrome", "User Data", "*", "GPUCache"),
+         "kind": "glob", "group": "浏览器缓存", "level": "ok",
+         "what": "Chrome 的 GPU 着色器缓存。删除后重开网页会重新编译（首次略慢）；"
+                 "不影响书签与登录状态。"},
+        {"id": "edge_gpu", "name": "Edge GPU 缓存 (GPUCache)",
+         "path": os.path.join(lad, "Microsoft", "Edge", "User Data", "*", "GPUCache"),
+         "kind": "glob", "group": "浏览器缓存", "level": "ok",
+         "what": "Edge 的 GPU 着色器缓存。删除后重开网页会重新编译（首次略慢）；"
+                 "不影响收藏夹与登录状态。"},
         {"id": "firefox", "name": "Firefox 缓存",
          "path": os.path.join(lad, "Mozilla", "Firefox", "Profiles", "*", "cache2"),
          "kind": "glob", "group": "浏览器缓存", "level": "ok",
@@ -4693,6 +4703,11 @@ def junk_targets(age_scale=1.0):
          "path": os.path.join(lad, "D3DSCache"), "kind": "clear",
          "group": "系统缓存", "level": "ok",
          "what": "Direct3D 应用的着色器缓存，删除后游戏/应用首次加载会重新编译（略慢一次）。"},
+        {"id": "webcache", "name": "系统 Web 缓存 (WebCache)",
+         "path": os.path.join(lad, "Microsoft", "Windows", "WebCache"), "kind": "clear",
+         "group": "系统缓存", "level": "ok",
+         "what": "Windows 系统组件 / UWP 的网页与数据库缓存。删除后系统会按需重建；"
+                 "正被占用的文件会自动跳过。"},
         # ---- 应用缓存：第三方软件自己建的缓存目录，性质都是「删了会重建」。
         # 只收**明确的缓存子目录**，绝不碰聊天记录/文档/已下载内容所在目录。
         {"id": "wechat_cache", "name": "微信缓存 (FileStorage\\Cache)",
@@ -4763,6 +4778,11 @@ def junk_targets(age_scale=1.0):
          "path": os.path.join(lad, "Netease", "CloudMusic", "Cache"), "kind": "clear",
          "group": "应用缓存", "level": "ok",
          "what": "试听与封面缓存（已下载的歌曲不在这里）。"},
+        {"id": "steam_htmlcache", "name": "Steam 浏览器缓存 (htmlcache)",
+         "path": os.path.join(lad, "Steam", "htmlcache"), "kind": "clear",
+         "group": "应用缓存", "level": "ok",
+         "what": "Steam 内置浏览器（商店 / 社区页面）的缓存。删除后首次打开商店会重新加载；"
+                 "不影响游戏、登录与聊天记录。"},
         # ---- 仅报告：占空间但**不是垃圾**的东西。只统计体积 + 给处理建议，不删除。
         {"id": "esupport", "name": "华硕出厂备份 (C:\\eSupport)",
          "path": os.path.join(os.path.splitdrive(win)[0] + os.sep, "eSupport"),
@@ -6306,6 +6326,30 @@ def junk_item_size(tid, age_scale=1.0):
                 size += s
                 n += m
             return dict(t, size=size, files=n)
+        if t["kind"] == "files":
+            # 只统计 thumbcache_*.db / iconcache_*.db（与清理白名单一致，
+            # 否则预览是整个 Explorer 目录、实际只删其中几项 → 用户觉得「扫不干净」）
+            _size, _n = 0, 0
+            _p = t["path"]
+            if os.path.isdir(_p):
+                _cut = _age_cutoff(age)
+                try:
+                    for _e in os.listdir(_p):
+                        if not _e.lower().startswith(("thumbcache_", "iconcache_")):
+                            continue
+                        _fp = os.path.join(_p, _e)
+                        try:
+                            if not os.path.isfile(_fp):
+                                continue
+                            if _cut is not None and os.path.getmtime(_fp) > _cut:
+                                continue
+                            _size += os.path.getsize(_fp)
+                            _n += 1
+                        except OSError:
+                            pass
+                except OSError:
+                    pass
+            return dict(t, size=_size, files=_n)
         size, n = _junk_dir_size_cached(tid, t["path"], age)
         return dict(t, size=size, files=n)
     return None
