@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QHBoxLayout, QLabel, QLineEdit, QVBoxLayout)
 
 import server as S
 from ui_base import Page, Tasks, confirm, info, warn, safety_confirm
-from ui_kit import btn, card, notice
+from ui_kit import btn, card, notice, pill
 
 _KIND_CN = {"service": "服务", "task": "计划任务", "startup": "启动项"}
 
@@ -47,6 +47,27 @@ class SnapshotPage(Page):
         self.box = QVBoxLayout()
         self.box.setSpacing(8)
         root.addLayout(self.box)
+
+        # ---- Windows 系统还原点（和上面的 JSON「系统状态快照」不是一回事）----
+        self.rp_rows = None                  # None=还没读过（按需读，进页不跑 PowerShell）
+        f_rp, v_rp = card("Windows 系统还原点")
+        v_rp.addWidget(notice(
+            "Windows 自带还原点（系统还原用），与上面的「系统状态快照」不是一回事。"
+            "清理只保留最新 1 个，最早那个删不掉会如实说明。", "info"))
+        rpb = QHBoxLayout()
+        rpb.setSpacing(8)
+        self.pill_rp = pill("未读取", "")
+        rpb.addWidget(self.pill_rp)
+        self.lb_rp = QLabel("")
+        self.lb_rp.setObjectName("Muted3")
+        rpb.addWidget(self.lb_rp, 1)
+        self.btn_rp_scan = btn("刷新列表", on_click=self._rp_scan)
+        rpb.addWidget(self.btn_rp_scan)
+        self.btn_rp_clean = btn("清理多余还原点", "Danger", on_click=self._ask_clean_rp)
+        self.btn_rp_clean.setEnabled(False)
+        rpb.addWidget(self.btn_rp_clean)
+        v_rp.addLayout(rpb)
+        root.addWidget(f_rp)
         root.addStretch(1)
 
         self.refresh()
@@ -167,3 +188,83 @@ class SnapshotPage(Page):
 
         Tasks.run(self, lambda: S.snapshot_delete(sid), done,
                   on_fail=lambda m: warn(self, m))
+
+    # ---------------------------------------------------- Windows 系统还原点
+    def _rp_scan(self):
+        """读 Windows 还原点列表（按需读：进页不跑 PowerShell，避免拖慢切换）。"""
+        if not getattr(self.win, "admin_mode", False):
+            self.pill_rp.setText("需要管理员权限才能读取")
+            self.btn_rp_clean.setEnabled(False)
+            return
+        self.pill_rp.setText("读取中…")
+        Tasks.run(self, S.list_restore_points, self._rp_got,
+                  on_fail=lambda m: (self.pill_rp.setText("读取失败：%s" % str(m)[:24]),
+                                     self.btn_rp_clean.setEnabled(False))[1])
+
+    def _rp_got(self, rows):
+        rows = rows or []
+        self.rp_rows = list(rows)
+        if rows:
+            top = rows[0]
+            self.pill_rp.setText("%d 个还原点" % len(rows))
+            self.lb_rp.setText("最新：#%s  %s  %s" % (top.get("seq") or "?",
+                                                   top.get("raw_date") or "",
+                                                   top.get("desc") or ""))
+        else:
+            self.pill_rp.setText("没有还原点（或系统保护未开启）")
+            self.lb_rp.setText("")
+        self.btn_rp_clean.setEnabled(len(rows) > 1)
+
+    def _ask_clean_rp(self):
+        """清理多余还原点：保留最新 1 个，删其余；删不掉的（最早那个）如实报。"""
+        if not getattr(self.win, "admin_mode", False):
+            return self.win._warn_readonly()
+        rows = self.rp_rows
+        if rows is None:
+            # 还没读过列表 → 先读再回来问（读完 _rp_got 有数据，再进本函数走确认）
+            self.win.busy("正在读取 Windows 还原点…")
+
+            def got(r):
+                self.win.idle()
+                self._rp_got(r)
+                self._ask_clean_rp()
+
+            Tasks.run(self, S.list_restore_points, got,
+                      on_fail=lambda m: (self.win.idle(), warn(self, m))[1])
+            return
+        if len(rows) <= 1:
+            return info(self, "不需要清理",
+                        "当前只有 %d 个 Windows 还原点（保留最新 1 个即可）。" % len(rows))
+        keep, drop = rows[0], rows[1:]
+        if not confirm(self, "清理多余还原点",
+                       "当前 %d 个 Windows 还原点，只保留最新 1 个：\n\n"
+                       "· 保留：#%s  %s  %s\n"
+                       "· 尝试删除 %d 个：%s\n\n"
+                       "注意：\n"
+                       "· 删除后这些时间点不能再用于系统还原 / 回滚；\n"
+                       "· Windows 强制保留最早的那个还原点，删不掉属正常（结果里会如实列出）；\n"
+                       "· 只动 Windows 系统还原点，上面的「系统状态快照」不受影响。"
+                       % (len(rows), keep.get("seq") or "?", keep.get("raw_date") or "",
+                          keep.get("desc") or "", len(drop),
+                          "、".join("#%s" % (p.get("seq") or "?") for p in drop[:10])
+                          + ("…" if len(drop) > 10 else "")),
+                       danger=True):
+            return
+        self.win.busy("正在清理 %d 个多余还原点…" % len(drop))
+        self.btn_rp_clean.setEnabled(False)
+
+        def done(r):
+            self.win.idle()
+            r = r or {}
+            info(self, "清理还原点完成" if r.get("ok") else "部分还原点未能删除",
+                 r.get("msg") or ("删除 %d 个 / 失败 %d 个"
+                                  % (len(r.get("removed") or []),
+                                     len(r.get("failed") or []))))
+            self._rp_scan()              # 重读列表（真列表以系统为准，不信本地推算）
+
+        def fail(m):
+            self.win.idle()
+            self.btn_rp_clean.setEnabled(True)
+            warn(self, m)
+
+        Tasks.run(self, S.prune_restore_points, done, on_fail=fail)

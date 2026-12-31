@@ -1,5 +1,12 @@
 {
 "pairs": {
+  "Windows 系统还原点": "Windows System Restore Points",
+  "清理多余还原点": "Clean Extra Restore Points",
+  "清理还原点完成": "Restore point cleanup finished",
+  "部分还原点未能删除": "Some restore points could not be deleted",
+  "不需要清理": "No cleanup needed",
+  "Windows 自带还原点（系统还原用），与上面的「系统状态快照」不是一回事。清理只保留最新 1 个，最早那个删不掉会如实说明。": "Windows built-in restore points (used by System Restore), different from the System State Snapshots above. Cleanup keeps only the newest 1; the oldest one kept by Windows will be reported honestly.",
+  "当前只有 %d 个 Windows 还原点（保留最新 1 个即可）。": "Only %d Windows restore point(s) now (keeping the newest 1 is enough).",
   "CPU / 电源 / 显卡 / 内存 / 验机 / OEM / 悬浮窗 都在这摞；点格子进入，返回点顶栏「← 返回硬件与性能」。": "CPU / Power / GPU / Memory / Inspect / OEM / Float window are all in this pile; click a tile to enter and use Back to return.",
   "大小核调度、进程亲和与优先级": "P-core/E-core scheduling, affinity and priority",
   "写前记录原值 · 可还原": "Old values recorded before write · restorable",

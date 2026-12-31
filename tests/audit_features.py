@@ -8900,6 +8900,86 @@ try:
 except Exception as _e111:
     chk(False, "111 断言异常：%r" % _e111)
 
+print()
+print("112 清理多余还原点（保留最新 1 个）+ 搜索大类快捷入口靠前（2026-12-31 计划 7/8）")
+try:
+    _bak112 = {k: getattr(S, k) for k in ("list_restore_points", "remove_restore_point")}
+    try:
+        _pts = [{"seq": "12"}, {"seq": "9"}, {"seq": "5"}, {"seq": "2"}]
+        _calls = []
+
+        def _rm112(seq):
+            _calls.append(seq)
+            if seq == "2":       # Windows 强制保留最早那个
+                return {"ok": False,
+                        "msg": "序列号 2 仍在 —— 最早的那个还原点 Windows 不允许删除"}
+            _pts[:] = [p for p in _pts if p["seq"] != seq]
+            return {"ok": True, "msg": "已删除"}
+
+        S.list_restore_points = lambda: [dict(p) for p in _pts]
+        S.remove_restore_point = _rm112
+        _r = S.prune_restore_points()
+        chk(_r["removed"] == ["9", "5"] and [x["seq"] for x in _r["failed"]] == ["2"]
+            and _r["kept"] == ["12"] and _r["left"] == ["12", "2"]
+            and _r["ok"] is False and "保留最新 #12" in _r["msg"],
+            "prune：保留最新 #12，删 9/5，删不掉的最早 #2 如实进 failed / 不谎报 ok")
+        chk(_calls == ["9", "5", "2"], "prune 逐个调 remove_restore_point（不漏号）")
+        _pts[:] = [{"seq": "3"}, {"seq": "1"}]
+        _calls.clear()
+        _r2 = S.prune_restore_points()
+        chk(_r2["ok"] is True and _r2["removed"] == ["1"] and _r2["kept"] == ["3"]
+            and "已删除 1 个" in _r2["msg"],
+            "场景二：删掉 1 个后成功，msg 带保留序号")
+        _pts[:] = [{"seq": "7"}]
+        _calls.clear()
+        _r3 = S.prune_restore_points()
+        chk(_r3["ok"] is True and not _calls and "不需要清理" in _r3["msg"],
+            "只有 1 个还原点时什么都不删，提示不需要清理")
+        _pts[:] = []
+        _calls.clear()
+        _r4 = S.prune_restore_points()
+        chk(_r4["ok"] is True and not _calls and _r4["total"] == 0,
+            "0 个还原点也不崩")
+    finally:
+        for _k112, _v112 in _bak112.items():
+            setattr(S, _k112, _v112)
+    _sn112 = io.open(os.path.join(_root109, "pages", "snapshot.py"),
+                     encoding="utf-8").read()
+    chk("btn_rp_clean" in _sn112 and "def _ask_clean_rp" in _sn112
+        and "S.prune_restore_points" in _sn112 and "保留最新 1 个" in _sn112
+        and "不是一回事" in _sn112,
+        "系统快照页有「Windows 系统还原点」卡片：刷新 / 清理多余还原点，写明与系统状态快照不是一回事")
+    chk("def prune_restore_points" in io.open(
+        os.path.join(_root109, "server.py"), encoding="utf-8").read(),
+        "server.py 有 prune_restore_points")
+    _sp112 = win.pages.get("snapshot")
+    chk(_sp112 is not None and hasattr(_sp112, "btn_rp_clean")
+        and hasattr(_sp112, "btn_rp_scan") and _sp112.pill_rp.text() == "未读取",
+        "快照页初始 pill=未读取（进页不跑 PowerShell），按钮就位")
+    # 搜索：大类快捷入口排在同权重子页前
+    import search as _SE112
+    chk(tuple(_SE112.HUB_KEYS) == ("hardhub", "syshub", "hub", "nethub",
+                                   "safehub", "apphub"),
+        "HUB_KEYS = 6 个大类")
+    _idx112 = _SE112.build_index(win.NAV, A.HUB_TOOLS, A.SEARCH_EXTRA)
+
+    def _keys112(q):
+        return [e.key for e in _SE112.match(_idx112, q, 12)]
+
+    for _q112, _hub112 in (("快照", "syshub"), ("优化", "syshub"),
+                           ("性能", "hardhub"), ("端口", "nethub"),
+                           ("反作弊", "safehub"), ("软件", "apphub")):
+        chk(_keys112(_q112)[:1] == [_hub112],
+            "搜「%s」第一行是大类入口 %s（%s）"
+            % (_q112, _hub112, _keys112(_q112)[:3]))
+    chk("snapshot" in _keys112("快照") and "optimize" in _keys112("系统优化"),
+        "子页仍保留在结果里（大类入口排前，不是把子页删掉）")
+    chk([k for k in _keys112("性能") if k in _SE112.HUB_KEYS] == ["hardhub"]
+        and [k for k in _keys112("软件") if k in _SE112.HUB_KEYS] == ["apphub"],
+        "同一个大类只出一条快捷入口（搜「性能」不会刷 3 行 hardhub）")
+except Exception as _e112:
+    chk(False, "112 断言异常：%r" % _e112)
+
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
     for f in FAIL:

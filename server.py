@@ -7973,6 +7973,46 @@ def remove_restore_point(seq):
     return {"ok": True, "msg": "已删除"}
 
 
+def prune_restore_points(keep=1):
+    """清理多余的 Windows 系统还原点：**保留最新 `keep` 个**（默认 1 个，留一个可回滚），
+    删除其余。删不掉的（Windows 强制保留最早的还原点 / 需要管理员）逐条如实返回，
+    不谎报成功。
+
+    返回 {ok, total, keep, kept:[seq], removed:[seq],
+          failed:[{seq,msg}], left:[seq], left_n, msg}
+    """
+    try:
+        keep = max(1, int(keep))
+    except (TypeError, ValueError):
+        keep = 1
+    pts = list_restore_points()
+    total = len(pts)
+    kept = [p["seq"] for p in pts[:keep]]
+    if total <= keep:
+        return {"ok": True, "total": total, "keep": keep, "kept": kept,
+                "removed": [], "failed": [], "left": kept, "left_n": total,
+                "msg": ("只有 %d 个还原点，不需要清理（已保留最新 %d 个）"
+                        % (total, total))}
+    removed, failed = [], []
+    for p in pts[keep:]:
+        r = remove_restore_point(p["seq"])
+        if r.get("ok"):
+            removed.append(p["seq"])
+        else:
+            failed.append({"seq": p["seq"], "msg": r.get("msg") or "删除失败"})
+    left = [p["seq"] for p in list_restore_points()]
+    if not removed and not failed:
+        msg = "没有可删除的还原点"
+    elif not failed:
+        msg = ("已删除 %d 个多余还原点，保留最新 #%s（共 %d → %d 个）"
+               % (len(removed), kept[0] if kept else "?", total, len(left)))
+    else:
+        msg = ("已删除 %d 个，保留最新 #%s；%d 个删不掉（多为 Windows 强制保留的最早还原点）：%s"
+               % (len(removed), kept[0] if kept else "?", len(failed),
+                  "；".join("#%s %s" % (x["seq"], x["msg"][:40]) for x in failed[:3])))
+    return {"ok": not failed, "total": total, "keep": keep, "kept": kept,
+            "removed": removed, "failed": failed, "left": left,
+            "left_n": len(left), "msg": msg}
 
 
 def _wintrust_types():

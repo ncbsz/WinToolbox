@@ -457,9 +457,15 @@ def build_index(nav, tools, extra=None):
     return idx
 
 
+# 6 个「一摞」大类（2026-12-31 方案 B）：搜功能词时大类的快捷入口排在同权重子页前面
+# （搜「快照」→ 第一行是 系统调试 大类里的「系统快照」，直接进大类；子页 snapshot 仍保留在后面）。
+HUB_KEYS = ("hardhub", "syshub", "hub", "nethub", "safehub", "apphub")
+
+
 def match(index, query, limit=12):
     """小写包含匹配 + 拼音首字母前缀匹配。
-    权重：功能名 < 所在页 < 说明；同权重按索引原序。"""
+    权重：功能名 < 所在页 < 说明；**同权重时大类入口（HUB_KEYS）排在子页前面**；
+    再同权重按索引原序。"""
     q = (query or "").strip().lower()
     if not q:
         return []
@@ -473,9 +479,19 @@ def match(index, query, limit=12):
             w = 2
         else:
             continue
-        scored.append((w, i, e))
-    scored.sort(key=lambda x: (x[0], x[1]))
-    return [e for _w, _i, e in scored[:limit]]
+        scored.append((w, 0 if e.key in HUB_KEYS else 1, i, e))
+    scored.sort(key=lambda x: (x[0], x[1], x[2]))
+    # 同一个大类只保留**一条**快捷入口（否则搜「性能」会出现 3 行 hardhub，刷屏）
+    out, seen_hub = [], set()
+    for _w, _h, _i, e in scored:
+        if _h == 0:
+            if e.key in seen_hub:
+                continue
+            seen_hub.add(e.key)
+        out.append(e)
+        if len(out) >= limit:
+            break
+    return out
 
 
 class SearchBox(QWidget):

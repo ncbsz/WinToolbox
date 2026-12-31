@@ -155,6 +155,10 @@ STUBS = {
     "snapshot_and_apply": [], "restore_rules": [],
     # apply_sel 现在会先自动创建还原点（真跑 PowerShell，几秒~几十秒）→ 必须打桩
     "create_restore_point": {"ok": True, "msg": "stub"},
+    "list_restore_points": [],
+    "remove_restore_point": {"ok": True, "msg": "stub"},
+    "prune_restore_points": {"ok": True, "msg": "stub", "removed": [],
+                             "failed": [], "left": [], "left_n": 0},
     "cpu_set_state": {"ok": True}, "cpu_set_plan": {"ok": True},
     "set_process_affinity": {"ok": True, "mask": 255},
     "set_process_affinity_cores": {"ok": True, "mask": 255, "cores": [0, 2, 4, 6],
