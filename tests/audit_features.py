@@ -9235,6 +9235,8 @@ try:
         and _jt120.get("evtlog", {}).get("group") == "常规清理"
         and _jt120["evtlog"].get("min_age_hours") == 0,
         "evtlog 项就位：kind=evtlog / level=caution（默认不勾）/ group=常规清理")
+    chk(list(S.JUNK_AGE_LABELS.values()) == ["1 天前", "2 天前", "不限年龄"],
+        "年龄下拉只留「1 天前 / 2 天前 / 不限年龄」（2027-01-01 去掉多余的括号注解）")
     _td120 = tempfile.mkdtemp(prefix="wtb_evt120_")
     _td120b = tempfile.mkdtemp(prefix="wtb_evt120b_")
     try:

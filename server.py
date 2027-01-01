@@ -4839,10 +4839,11 @@ def junk_targets(age_scale=1.0):
 JUNK_AGE_MODES = {"off": 0.0, "normal": 1.0, "strict": 2.0}
 JUNK_AGE_DEFAULT = "normal"
 JUNK_AGE_LABELS = {
-    # 短文案：下拉框限宽 190px，完整含义在 tooltip 里
-    "normal": "1 天前（推荐）",
-    "strict": "2 天前（更保守）",
-    "off": "不限年龄（谨慎）",
+    # 短文案：下拉框限宽 190px，完整含义在 tooltip 里。
+    # 2027-01-01 用户反馈：选项后跟的「（推荐）/（更保守）/（谨慎）」算多余的话，去掉。
+    "normal": "1 天前",
+    "strict": "2 天前",
+    "off": "不限年龄",
 }
 
 

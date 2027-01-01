@@ -7238,6 +7238,9 @@
 " 个通道无法清空（非活动/系统保留）": " channel(s) could not be cleared (inactive/system reserved)",
 "清空失败（": "Clear failed (",
 " 个通道均无法清空": " channels could not be cleared",
-"，需要管理员权限": ", administrator rights required"
+"，需要管理员权限": ", administrator rights required",
+"1 天前": "Older than 1 day",
+"2 天前": "Older than 2 days",
+"不限年龄": "Any age"
 }
 }
