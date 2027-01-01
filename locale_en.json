@@ -7286,6 +7286,9 @@
 "页面合并：禁用": "Page combining: off",
 "页面合并：未知/默认": "Page combining: default",
 "最近 {0}": "Latest {0}",
-"可能权限不足": "may need admin rights"
+"可能权限不足": "may need admin rights",
+"【受保护】": " [Protected]",
+"Windows 11 对该注册表值有系统保护：写入可能被拒绝（WinError 5），即使管理员也一样；这不是权限不够": "Windows 11 protects this registry value: writes may be rejected (WinError 5) even as administrator; this is not a permissions issue",
+"⚠️ 含 {0} 项【受保护】项：Windows 11 对这些注册表值有系统级保护，写入可能被拒绝（WinError 5，不是权限问题）。\n\n": "⚠️ Includes {0} [Protected] item(s): Windows 11 protects these registry values, so writes may be rejected (WinError 5; not a permissions problem).\n\n"
 }
 }

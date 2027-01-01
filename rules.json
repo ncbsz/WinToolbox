@@ -543,6 +543,7 @@
    "checkKey": "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
    "checkValue": "TaskbarDa",
    "optimizedValue": 0,
+   "protected": true,
    "optimize": [
     {
      "op": "reg_set",
@@ -1634,6 +1635,7 @@
    "checkKey": "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Search",
    "checkValue": "SearchboxTaskbarMode",
    "optimizedValue": 0,
+   "protected": true,
    "optimize": [
     {
      "op": "reg_set",

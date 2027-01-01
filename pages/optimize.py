@@ -1532,6 +1532,13 @@ class OptimizePage(Page):
                           % _err_c)
             if r.get("readonly"):
                 t.setText(t.text() + '　<span style="color:%s">【提示】</span>' % _ok_c)
+            if r.get("protected"):
+                # Windows 11 对少数注册表值有系统级保护（如任务栏 TaskbarDa /
+                # SearchboxTaskbarMode）：写了也会被拒（WinError 5），不是权限不够；
+                # 先标出来，免得用户点完一脸问号。
+                t.setText(t.text() + '　<span style="color:%s">【受保护】</span>' % _warn_c)
+                cb.setToolTip("Windows 11 对该注册表值有系统保护：写入可能被拒绝（WinError 5），"
+                              "即使管理员也一样；这不是权限不够")
             if r.get("state") is True:
                 # state=True 只代表「注册表值已等于目标值」，不等于已生效
                 # （很多项需重启/注销，别写成「已生效」让用户以为立刻起作用）
@@ -1786,14 +1793,19 @@ class OptimizePage(Page):
         ids = [r["id"] for r in picked]
         pol = [r for r in picked if r.get("risk") == "policy"]
         dgr = [r for r in picked if r.get("danger")]
-        items = ["%s%s%s  —  %s" % (r["name"],
+        prot = [r for r in picked if r.get("protected")]
+        items = ["%s%s%s%s  —  %s" % (r["name"],
                                  "　【策略】" if r.get("risk") == "policy" else "",
                                  "　【谨慎】" if r.get("danger") else "",
+                                 "　【受保护】" if r.get("protected") else "",
                                  r.get("desc", ""))
                  for r in picked]
         hint = ("建议先关闭其他正在运行的程序。应用前会自动创建系统还原点（24 小时内"
                 "只建一个，重复应用沿用当天那个，不重复刷点），同时记录改动前的原值，"
                 "可用「撤销上次优化」回退。")
+        if prot:
+            hint = ("⚠️ 含 %d 项【受保护】项：Windows 11 对这些注册表值有系统级保护，"
+                    "写入可能被拒绝（WinError 5，不是权限问题）。\n\n" % len(prot)) + hint
         if dgr:
             hint = ("⚠️ 你勾选的项目里含 %d 项【谨慎】项（暂停更新 / 降低安全防护 / 进程劫持式拦截等），"
                     "可能影响系统防护或后续更新，请确认你真的需要。\n\n" % len(dgr)) + hint

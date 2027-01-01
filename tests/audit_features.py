@@ -9640,6 +9640,149 @@ finally:
     except Exception:
         pass
 
+print("125 绑定目标存在性断言（防改名漏调用点 → 静默 no-op；2027-01-02 #17）")
+try:
+    _files125 = [f for f in os.listdir(_root)
+                 if f.endswith(".py") and not f.startswith("_")]
+    _files125 += ["pages/" + f for f in os.listdir(os.path.join(_root, "pages"))
+                  if f.endswith(".py")]
+    _files125 += ["services/" + f for f in os.listdir(os.path.join(_root, "services"))
+                  if f.endswith(".py")]
+
+    def _def_target125(t, out):
+        if isinstance(t, ast.Name):
+            out.add(t.id)
+        elif isinstance(t, ast.Attribute):
+            out.add(t.attr)
+        elif isinstance(t, (ast.Tuple, ast.List)):
+            for _e in t.elts:
+                _def_target125(_e, out)
+
+    _def125 = set()
+    _calls125 = []           # (file, lineno, func, attr)
+    for _f125 in _files125:
+        try:
+            _src125 = io.open(os.path.join(_root, _f125), encoding="utf-8").read()
+            _tree125 = ast.parse(_src125)
+        except Exception:
+            continue
+        for _n in ast.walk(_tree125):
+            if isinstance(_n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                _def125.add(_n.name)
+            elif isinstance(_n, ast.Assign):
+                for _t in _n.targets:
+                    _def_target125(_t, _def125)
+            elif isinstance(_n, (ast.AnnAssign, ast.AugAssign)):
+                _def_target125(_n.target, _def125)
+            elif isinstance(_n, ast.For):
+                _def_target125(_n.target, _def125)
+            elif isinstance(_n, ast.comprehension):
+                _def_target125(_n.target, _def125)
+            elif isinstance(_n, ast.withitem) and _n.optional_vars is not None:
+                _def_target125(_n.optional_vars, _def125)
+            elif isinstance(_n, ast.ImportFrom):
+                for _a in _n.names:
+                    _def125.add(_a.asname or _a.name)
+            elif isinstance(_n, ast.Import):
+                for _a in _n.names:
+                    _def125.add((_a.asname or _a.name).split(".")[0])
+            elif isinstance(_n, ast.arg):
+                _def125.add(_n.arg)
+            elif isinstance(_n, ast.ExceptHandler) and _n.name:
+                _def125.add(_n.name)
+            elif isinstance(_n, ast.Call) and isinstance(_n.func, ast.Name) \
+                    and _n.func.id == "setattr" and len(_n.args) >= 2 \
+                    and isinstance(_n.args[1], ast.Constant) \
+                    and isinstance(_n.args[1].value, str):
+                _def125.add(_n.args[1].value)
+        for _n in ast.walk(_tree125):
+            if isinstance(_n, ast.Call) and isinstance(_n.func, ast.Name) \
+                    and _n.func.id in ("getattr", "hasattr") and len(_n.args) >= 2 \
+                    and isinstance(_n.args[1], ast.Constant) \
+                    and isinstance(_n.args[1].value, str):
+                _calls125.append((_f125, _n.lineno, _n.func.id, _n.args[1].value))
+    chk(len(_files125) >= 80 and len(_calls125) >= 380 and len(_def125) >= 2000,
+        "扫描 %d 个源文件：%d 处按名绑定（getattr/hasattr 字面量）/ 已知名字 %d 个"
+        % (len(_files125), len(_calls125), len(_def125)))
+
+    # 第三方 / 运行期注入的合法名字（sys.frozen、ctypes 函数、Qt 自带方法、i18n 动态挂载等）
+    _EXT125 = {
+        "frozen", "_MEIPASS", "setText", "isChecked", "currentText", "setToolTip",
+        "K32GetProcessMemoryInfo", "st_file_attributes",
+        "ADL_Adapter_NumberOfAdapters_Get", "ADL_Overdrive5_Temperature_Get",
+        "ADL_Overdrive5_CurrentActivity_Get", "ADL_Overdrive5_FanSpeed_Get",
+        "GetProcessHandleCount", "winerror", "CREATE_NO_WINDOW",
+    }
+    _miss125 = sorted({c[3] for c in _calls125
+                       if c[3] not in _def125 and c[3] not in _EXT125})
+    chk(not _miss125,
+        "所有按名绑定的目标在项目里都有定义（防改名漏调用点；名单外缺失：%s）"
+        % _miss125[:12])
+
+    # 动态拼接的绑定也要能落地：优化页 _xtra 开关 → S.<name>_get/_set/_restore
+    _op125 = win.pages.get("optimize")
+    _x125 = sorted((getattr(_op125, "_xtra", None) or {}).keys())
+    _missx125 = []
+    for _nm125 in _x125:
+        for _sfx125 in ("_get", "_set", "_restore"):
+            if not callable(getattr(S, _nm125 + _sfx125, None)):
+                _missx125.append(_nm125 + _sfx125)
+    chk(len(_x125) >= 10 and not _missx125,
+        "优化页 %d 个单项开关：动态拼接的 server 目标（_get/_set/_restore）全部存在（缺：%s）"
+        % (len(_x125), _missx125[:6]))
+
+    # 交叉校验：历史事故模式（改名后跨模块 getattr(..., "_旧名", None)）在此检查口径内
+    _hist125 = [c for c in _calls125
+                if c[2] == "getattr" and c[3].startswith("_") and c[0] == "app.py"]
+    chk(len(_hist125) >= 5,
+        "app.py 里 %d 处「下划线名字的 getattr」都在存在性检查口径内（含历史事故模式）"
+        % len(_hist125))
+except Exception as _e125:
+    chk(False, "125 断言异常：%r" % _e125)
+
+print("126 优化规则「受系统保护」标注（per_widgets / exp_searchbox → 【受保护】）")
+try:
+    _rd126 = json.load(io.open(os.path.join(_root, "rules.json"), encoding="utf-8"))
+    _rs126 = _rd126["rules"] if isinstance(_rd126, dict) else _rd126
+    _prot126 = sorted(r["id"] for r in _rs126 if r.get("protected"))
+    chk(_prot126 == ["exp_searchbox", "per_widgets"],
+        "rules.json：仅 per_widgets / exp_searchbox 标 protected（实得 %s）" % _prot126)
+
+    _op126 = win.pages.get("optimize")
+    _rp126 = sorted(r["id"] for r in _op126.rules if r.get("protected"))
+    chk(_rp126 == ["exp_searchbox", "per_widgets"],
+        "优化页 rules 里两条受保护规则带 protected 标记（实得 %s）" % _rp126)
+
+    _sv126 = (_op126.rules, _op126.current_cat, dict(_op126.sel))
+    try:
+        _op126.rules = [
+            {"id": "p1", "category": "system", "name": "受保护项", "desc": "d",
+             "state": False, "protected": True},
+            {"id": "n1", "category": "system", "name": "普通项", "desc": "d",
+             "state": False},
+        ]
+        _op126.sel = {}
+        _op126.open_category("system")
+        pump(0.25)
+        _labs126 = [w.text() or "" for w in _op126.findChildren(QLabel)]
+        _hit126 = [t for t in _labs126 if "【受保护】" in t]
+        chk(len(_hit126) == 1 and "受保护项" in _hit126[0]
+            and not any("【受保护】" in t and "普通项" in t for t in _labs126),
+            "受保护规则行显示【受保护】标记，普通行不显示（实得 %r）" % _hit126[:1])
+    finally:
+        _op126.rules, _op126.current_cat, _op126.sel = _sv126
+        if hasattr(_op126, "build_root"):
+            _op126.build_root()
+
+    _op126src = io.open(os.path.join(_root, "pages", "optimize.py"),
+                        encoding="utf-8").read()
+    chk("【受保护】" in _op126src and "含 %d 项【受保护】项" in _op126src
+        and "Windows 11 对该注册表值有系统保护" in _op126src
+        and 'if r.get("protected")' in _op126src,
+        "优化页：列表标签 / 勾选框 tooltip / 应用确认框提示 三处都提示受保护")
+except Exception as _e126:
+    chk(False, "126 断言异常：%r" % _e126)
+
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
     for f in FAIL:

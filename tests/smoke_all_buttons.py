@@ -36,7 +36,9 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 import app as A
 from PySide6.QtWidgets import (QApplication, QPushButton, QToolButton,
                                QColorDialog, QDialog, QFileDialog, QInputDialog,
-                               QMessageBox)
+                               QMessageBox, QCheckBox, QRadioButton, QComboBox,
+                               QSpinBox, QDoubleSpinBox, QLineEdit,
+                               QAbstractSpinBox)
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QDesktopServices
 # 点「打开 GitHub 项目主页」这类按钮时别真弹浏览器（2026-12-31 用户反馈：
@@ -315,6 +317,7 @@ def pump(sec=0.0, n=20):
 pump(1.5)
 
 RESULTS = []      # (page, label, status, err)
+CTRL_RESULTS = []  # (page, kind, label, status, err) —— 控件穷举（#16）
 SKIP_WORDS = ()   # 保留：所有按钮都点，包括写操作（confirm 桩挡住）
 
 
@@ -368,17 +371,128 @@ for key, name, spec in A.MainWindow.NAV:
             RESULTS.append((key, label, "FAIL", "%s: %s" % (type(e).__name__, e)))
             print("  [FAIL] %s -> %s: %s" % (label, type(e).__name__, e))
 
+    # ---- 控件穷举（2027-01-02 #16）：复选框 / 单选 / 下拉 / 数值 / 输入框 ----
+    # 按钮穷举防「点了就炸」；这里补「有控件但选了/改了没反应 / 直接抛异常」的盲区。
+    # 一路都有 confirm/写函数打桩 + 对话框桩兜底，不会真改系统。
+    def _ctrl(kind, label, fn):
+        try:
+            fn()
+            pump(0.03)
+            CTRL_RESULTS.append((key, kind, label, "PASS", ""))
+            print("  [PASS·%s] %s" % (kind, label))
+        except RuntimeError as e:
+            CTRL_RESULTS.append((key, kind, label, "SKIP", str(e)[:60]))
+            print("  [SKIP·%s] %s（控件已销毁）" % (kind, label))
+        except Exception as e:
+            CTRL_RESULTS.append((key, kind, label, "FAIL",
+                                 "%s: %s" % (type(e).__name__, e)))
+            print("  [FAIL] （控件·%s）%s -> %s: %s"
+                  % (kind, label, type(e).__name__, e))
+
+    _seen_c = set()
+    for _w in page.findChildren(QCheckBox) + page.findChildren(QRadioButton):
+        if id(_w) in _seen_c:
+            continue
+        _seen_c.add(id(_w))
+        try:
+            if _w.isHidden() or not _w.isEnabled():
+                continue
+            _lab = " ".join((_w.text() or "").split())[:36] \
+                or _w.objectName() or _w.__class__.__name__
+        except RuntimeError:
+            continue
+        _ctrl("勾选", _lab, _w.click)
+
+    _seen_cb = set()
+    for _w in page.findChildren(QComboBox):
+        if id(_w) in _seen_cb:
+            continue
+        _seen_cb.add(id(_w))
+        try:
+            if _w.isHidden() or not _w.isEnabled() or _w.count() < 2:
+                continue
+            _lab = "%s [%d项]" % (
+                " ".join((_w.currentText() or "").split())[:26], _w.count())
+        except RuntimeError:
+            continue
+
+        def _act_cb(w=_w):
+            _cur = w.currentIndex()
+            w.setCurrentIndex((_cur + 1) % w.count())
+            pump(0.02)
+            w.setCurrentIndex(_cur)
+        _ctrl("下拉", _lab, _act_cb)
+
+    _seen_sp = set()
+    for _w in page.findChildren(QSpinBox) + page.findChildren(QDoubleSpinBox):
+        if id(_w) in _seen_sp:
+            continue
+        _seen_sp.add(id(_w))
+        try:
+            if _w.isHidden() or not _w.isEnabled() or _w.isReadOnly():
+                continue
+            if _w.maximum() <= _w.minimum():
+                continue
+            _lab = "%s [%s..%s]" % (
+                _w.objectName() or _w.__class__.__name__, _w.minimum(), _w.maximum())
+        except RuntimeError:
+            continue
+
+        def _act_sp(w=_w):
+            _v = w.value()
+            _nv = _v + 1 if _v < w.maximum() else w.maximum() - 1
+            w.setValue(_nv)
+            pump(0.02)
+            w.setValue(_v)
+        _ctrl("数值", _lab, _act_sp)
+
+    _seen_le = set()
+    for _w in page.findChildren(QLineEdit):
+        if id(_w) in _seen_le:
+            continue
+        _seen_le.add(id(_w))
+        try:
+            if _w.isHidden() or not _w.isEnabled() or _w.isReadOnly():
+                continue
+            if _w.echoMode() == QLineEdit.Password:
+                continue
+            if isinstance(_w.parent(), (QAbstractSpinBox, QComboBox)):
+                continue      # 数值框 / 可编辑下拉的内部输入框不单独动
+            _t0 = _w.text()
+            _lab = (_w.placeholderText() or _t0 or _w.objectName() or "输入框")[:30]
+        except RuntimeError:
+            continue
+
+        def _act_le(w=_w, t0=_t0):
+            w.setText((t0 + "x") if len(t0) < 80 else t0[:-1])
+            pump(0.02)
+            w.setText(t0)
+        _ctrl("输入", _lab, _act_le)
+
 print("\n" + "=" * 70)
 n_pass = sum(1 for r in RESULTS if r[2] == "PASS")
 n_skip = sum(1 for r in RESULTS if r[2] == "SKIP")
 n_fail = sum(1 for r in RESULTS if r[2] == "FAIL")
 print("汇总：按钮 %d · 可点 %d · 禁用 %d · 报错 %d"
       % (len(RESULTS), n_pass, n_skip, n_fail))
+_kinds = ("勾选", "下拉", "数值", "输入")
+_c_by = {k: sum(1 for r in CTRL_RESULTS if r[1] == k) for k in _kinds}
+_c_pass = sum(1 for r in CTRL_RESULTS if r[3] == "PASS")
+_c_fail = sum(1 for r in CTRL_RESULTS if r[3] == "FAIL")
+_c_skip = len(CTRL_RESULTS) - _c_pass - _c_fail
+print("控件穷举：单选 %d · 下拉 %d · 数值 %d · 输入 %d ｜ 可操作 %d · 跳过 %d · 报错 %d"
+      % (_c_by["勾选"], _c_by["下拉"], _c_by["数值"], _c_by["输入"],
+         _c_pass, _c_skip, _c_fail))
 if n_fail:
     print("\n失败明细：")
     for r in RESULTS:
         if r[2] == "FAIL":
             print("  [FAIL] %s / %s -> %s" % (r[0], r[1], r[3]))
+if _c_fail:
+    print("\n控件失败明细：")
+    for r in CTRL_RESULTS:
+        if r[3] == "FAIL":
+            print("  [FAIL] %s / %s / %s -> %s" % (r[0], r[1], r[2], r[4]))
 print("\n写操作打桩拦截：%d 次 | 对话框拦截：%d 次" % (len(WRITE_CALLS), len(DIALOG)))
 w.hide()
 # 退出前先暂停后台采样线程（温度 _temp_loop / 网络 _net_loop）：
