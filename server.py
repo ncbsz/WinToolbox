@@ -648,6 +648,7 @@ from services.cleanup import (
     clean_junk,
     hiber_state,
     hiber_set,
+    evtlog_size,
     shred_files,
     delete_paths,
     reg_delete_tree,
@@ -4569,6 +4570,11 @@ def junk_targets(age_scale=1.0):
          "level": "caution",
          "what": "系统组件的运行日志（CBS、DISM、存储等）。只有排查系统故障时才需要，"
                  "正被占用的日志会自动跳过。"},
+        {"id": "evtlog", "name": "Windows 事件日志 (Event Logs)",
+         "path": os.path.join(win, "System32", "winevt", "Logs"),
+         "kind": "evtlog", "group": "常规清理", "level": "caution",
+         "what": "系统与应用的运行记录（.evtx，被系统占用，需清空系统接口；需管理员）。"
+                 "清空后查不到历史事件（含安全审计），排查完故障想腾空间再清。"},
         {"id": "font_cache", "name": "字体缓存",
          "path": os.path.join(win, "ServiceProfiles", "LocalService", "AppData",
                               "Local", "FontCache"),
@@ -6318,6 +6324,10 @@ def junk_item_size(tid, age_scale=1.0):
                 except OSError:
                     return dict(t, size=0, files=0)
             _s, _n = _junk_dir_size_cached(tid, _p, 0)
+            return dict(t, size=_s, files=_n)
+        if t["kind"] == "evtlog":
+            # 事件日志：只算「>256 KB、能清空」的 .evtx（与 clean_junk 同一口径）
+            _s, _n = evtlog_size()
             return dict(t, size=_s, files=_n)
         if t["kind"] == "glob":
             size, n = 0, 0

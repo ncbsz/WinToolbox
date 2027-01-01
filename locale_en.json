@@ -7226,6 +7226,18 @@
 "物理磁盘 {0} 剩余寿命 %（SMART，需管理员）": "Disk {0} remaining life % (SMART, admin)",
 "按盘独立": "per disk",
 "个文件": " files",
-"个文件夹": " folders"
+"个文件夹": " folders",
+"Windows 事件日志 (Event Logs)": "Windows Event Logs",
+"系统与应用的运行记录（.evtx，被系统占用，需清空系统接口；需管理员）。清空后查不到历史事件（含安全审计），排查完故障想腾空间再清。": "System and application records (.evtx, locked by the system; cleared via system API; admin required). Cleared history cannot be queried afterwards (including security audit); only clear after troubleshooting when you need space.",
+"需要管理员权限才能清空事件日志": "Administrator rights required to clear event logs",
+"没有需要清空的事件日志": "No event logs need clearing",
+"已清空": "Cleared ",
+"个事件日志通道": " event log channels",
+"，释放 ": ", freed ",
+"（日志文件体积由系统稍后回收）": " (log file size will be reclaimed by the system later)",
+" 个通道无法清空（非活动/系统保留）": " channel(s) could not be cleared (inactive/system reserved)",
+"清空失败（": "Clear failed (",
+" 个通道均无法清空": " channels could not be cleared",
+"，需要管理员权限": ", administrator rights required"
 }
 }

@@ -9225,6 +9225,114 @@ try:
 except Exception as _e119:
     chk(False, "119 断言异常：%r" % _e119)
 
+print("120 垃圾清理新增「Windows 事件日志」项（EvtClearLog 清空，需管理员）")
+print("=" * 62)
+try:
+    import services.cleanup as _cc120
+    _jt120 = {t["id"]: t for t in S.junk_targets(1.0)}
+    chk(_jt120.get("evtlog", {}).get("kind") == "evtlog"
+        and _jt120["evtlog"].get("level") == "caution"
+        and _jt120.get("evtlog", {}).get("group") == "常规清理"
+        and _jt120["evtlog"].get("min_age_hours") == 0,
+        "evtlog 项就位：kind=evtlog / level=caution（默认不勾）/ group=常规清理")
+    _td120 = tempfile.mkdtemp(prefix="wtb_evt120_")
+    _td120b = tempfile.mkdtemp(prefix="wtb_evt120b_")
+    try:
+        for _fn120, _sz120 in (("Application.evtx", 500000),
+                               ("Microsoft-Windows-Store%4Operational.evtx", 400000),
+                               ("Tiny.evtx", 65536),
+                               ("readme.txt", 600000)):
+            with open(os.path.join(_td120, _fn120), "wb") as _f120:
+                _f120.write(b"x" * _sz120)
+        _s120, _n120 = _cc120.evtlog_size(_td120)
+        chk(_s120 == 900000 and _n120 == 2,
+            "evtlog_size：只算 >256KB 的 .evtx（忽略小日志/非日志），实得 %s/%s"
+            % (_s120, _n120))
+        _seen120 = []
+        _orig_ch120 = _cc120._evtlog_clear_channel
+        _orig_adm120 = _cc120.is_admin
+
+        def _fake_clear120(ch):
+            _seen120.append(ch)
+            _p120 = os.path.join(_td120, ch.replace("/", "%4") + ".evtx")
+            open(_p120, "wb").close()
+            return True, 0
+
+        try:
+            _cc120._evtlog_clear_channel = _fake_clear120
+            _cc120.is_admin = lambda: False
+            _r120a = _cc120.evtlog_clear(_td120)
+            chk(_r120a["ok"] is False and "管理员" in _r120a["msg"]
+                and not _seen120,
+                "非管理员：直接拒绝并说明需要管理员（不调 EvtClearLog）")
+            _cc120.is_admin = lambda: True
+            _r120b = _cc120.evtlog_clear(_td120)
+            chk(_r120b["ok"] is True and _r120b["freed"] == 900000
+                and _r120b["cleared"] == 2
+                and _seen120 == ["Application",
+                                 "Microsoft-Windows-Store/Operational"],
+                "清空成功：%%4→/ 还原通道名、freed=清空前体积（实得 %r）"
+                % (_r120b,))
+        finally:
+            _cc120._evtlog_clear_channel = _orig_ch120
+            _cc120.is_admin = _orig_adm120
+        # 全部通道被拒（WinError 5）→ ok False 且说明需要管理员
+        with open(os.path.join(_td120b, "System.evtx"), "wb") as _f120:
+            _f120.write(b"x" * 300000)
+        try:
+            _cc120._evtlog_clear_channel = lambda ch: (False, 5)
+            _cc120.is_admin = lambda: True
+            _r120c = _cc120.evtlog_clear(_td120b)
+            chk(_r120c["ok"] is False and _r120c["cleared"] == 0
+                and "管理员" in _r120c["msg"],
+                "全部被拒（WinError 5）→ ok=False 并提示需要管理员：%r"
+                % _r120c["msg"])
+        finally:
+            _cc120._evtlog_clear_channel = _orig_ch120
+            _cc120.is_admin = _orig_adm120
+        # clean_junk 走 evtlog 分支：freed/ok/note 如实透传
+        _orig_clr120 = _cc120.evtlog_clear
+        _orig_jt120 = S.junk_targets
+        try:
+            _cc120.evtlog_clear = lambda *a, **k: {
+                "ok": True, "freed": 777, "cleared": 3, "failed": 0,
+                "msg": "stub-clear"}
+            S.junk_targets = lambda sc=1.0: [dict(_jt120["evtlog"], path=_td120)]
+            _rr120 = _cc120.clean_junk(["evtlog"], 1.0)
+            chk(len(_rr120) == 1 and _rr120[0]["ok"] is True
+                and _rr120[0]["freed"] == 777
+                and _rr120[0]["note"] == "stub-clear",
+                "clean_junk 走 evtlog 分支：freed/ok/note 如实透传")
+        finally:
+            _cc120.evtlog_clear = _orig_clr120
+            S.junk_targets = _orig_jt120
+        # junk_item_size('evtlog') 用同一份 evtlog_size（扫描/清理同口径）
+        _orig_sz120 = S.evtlog_size
+        try:
+            S.evtlog_size = lambda: (1234567, 9)
+            _it120 = S.junk_item_size("evtlog", 1.0)
+            chk(_it120 is not None and _it120["size"] == 1234567
+                and _it120["files"] == 9,
+                "junk_item_size('evtlog') 返回 evtlog_size 结果（预览=可释放量）")
+        finally:
+            S.evtlog_size = _orig_sz120
+    finally:
+        import shutil as _sh120
+        _sh120.rmtree(_td120, ignore_errors=True)
+        _sh120.rmtree(_td120b, ignore_errors=True)
+    _src120 = io.open(os.path.join(_root, "services", "cleanup.py"),
+                      encoding="utf-8").read()
+    chk('ctypes.WinDLL("wevtapi.dll", use_last_error=True)' in _src120
+        and "EvtClearLog" in _src120
+        and 'if t["kind"] == "evtlog":' in _src120,
+        "cleanup.py：EvtClearLog 走 wevtapi.dll（use_last_error 取 WinError）"
+        " + clean_junk 有 kind=evtlog 分支")
+    _sv120 = io.open(os.path.join(_root, "server.py"), encoding="utf-8").read()
+    chk('if t["kind"] == "evtlog":' in _sv120 and "evtlog_size()" in _sv120,
+        "server.py：junk_item_size 支持 evtlog（复用 evtlog_size）")
+except Exception as _e120:
+    chk(False, "120 断言异常：%r" % _e120)
+
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
     for f in FAIL:

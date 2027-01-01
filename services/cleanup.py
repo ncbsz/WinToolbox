@@ -137,6 +137,107 @@ def hiber_set(want_on):
     return {"ok": True, "msg": "", "state": st}
 
 
+# ---- Windows 事件日志（winevt\Logs\*.evtx）：清空必须走系统接口 -------------
+# 事件日志文件被 EventLog 服务持续占用，直接删 .evtx 会失败（这也是之前没把它
+# 列入垃圾清理的原因）。但 Windows 提供了 EvtClearLog（wevtapi.dll），由系统
+# 自己把日志截回最小体积。本机实测 Logs 目录 416 个 .evtx 共 364 MB，其中
+# 131 个 >256 KB 的文件占了 345 MB —— 只清这些「明显有内容」的通道就够了，
+# 剩下的基本是 64 KB 的空日志，清了也省不出空间反而多几百次系统调用。
+# 扫描与清理共用同一个阈值与同一份文件清单：预览体积 = 实际可释放体积。
+EVTLOG_MIN_BYTES = 256 * 1024
+
+
+def evtlog_dir():
+    return os.path.join(os.environ.get("SystemRoot", r"C:\Windows"),
+                        "System32", "winevt", "Logs")
+
+
+def _evtlog_files(base=None):
+    """返回 [(通道名, 文件路径, 字节数)]，只含超过 EVTLOG_MIN_BYTES 的 .evtx。"""
+    base = base or evtlog_dir()
+    out = []
+    try:
+        names = os.listdir(base)
+    except OSError:
+        return out
+    for fn in names:
+        if not fn.lower().endswith(".evtx"):
+            continue
+        p = os.path.join(base, fn)
+        try:
+            sz = os.path.getsize(p)
+        except OSError:
+            continue
+        if sz <= EVTLOG_MIN_BYTES:
+            continue
+        # 文件名即通道名，通道路径里的 / 在文件名中写作 %4
+        out.append((fn[:-5].replace("%4", "/"), p, sz))
+    return out
+
+
+def evtlog_size(base=None):
+    """可清空的事件日志体积与通道数（只读）。"""
+    fs = _evtlog_files(base)
+    return sum(s for _c, _p, s in fs), len(fs)
+
+
+def _evtlog_clear_channel(channel):
+    """调用 wevtapi!EvtClearLog 清空单个通道。返回 (ok, winerr)。"""
+    try:
+        from ctypes import wintypes
+        api = ctypes.WinDLL("wevtapi.dll", use_last_error=True)
+        fn = api.EvtClearLog
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_wchar_p,
+                       ctypes.c_uint]
+        fn.restype = wintypes.BOOL
+        if fn(None, str(channel), None, 0):
+            return True, 0
+        return False, ctypes.get_last_error()
+    except Exception:
+        return False, -1
+
+
+def evtlog_clear(base=None):
+    """清空体积偏大的事件日志通道。返回 {ok, freed, cleared, failed, msg}。"""
+    fs = _evtlog_files(base)
+    if not fs:
+        return {"ok": True, "freed": 0, "cleared": 0, "failed": 0,
+                "msg": "没有需要清空的事件日志"}
+    if not is_admin():
+        return {"ok": False, "freed": 0, "cleared": 0, "failed": 0,
+                "msg": "需要管理员权限才能清空事件日志"}
+    before = sum(s for _c, _p, s in fs)
+    cleared = 0
+    failed = 0
+    denied = 0
+    for ch, _p, _s in fs:
+        ok, err = _evtlog_clear_channel(ch)
+        if ok:
+            cleared += 1
+        else:
+            failed += 1
+            if err == 5:                    # ERROR_ACCESS_DENIED
+                denied += 1
+    after = 0
+    for _c, p, _s in fs:
+        try:
+            after += os.path.getsize(p)
+        except OSError:
+            pass
+    freed = max(0, before - after)
+    if cleared == 0:
+        return {"ok": False, "freed": 0, "cleared": 0, "failed": failed,
+                "msg": "清空失败（%d 个通道均无法清空%s）"
+                       % (failed, "，需要管理员权限" if denied else "")}
+    msg = "已清空 %d 个事件日志通道，释放 %.1f MB" % (cleared, freed / 1048576.0)
+    if freed == 0:
+        msg += "（日志文件体积由系统稍后回收）"
+    if failed:
+        msg += "；%d 个通道无法清空（非活动/系统保留）" % failed
+    return {"ok": True, "freed": freed, "cleared": cleared, "failed": failed,
+            "msg": msg}
+
+
 def clean_junk(ids, age_scale=1.0, recycle=False):
     """清理选中的项。按 `age_scale` 对应的阈值只删「够旧」的文件。
     ⚠️ 原实现遍历目录下**所有**条目直接删（目录走 shutil.rmtree），完全不看文件
@@ -182,6 +283,16 @@ def clean_junk(ids, age_scale=1.0, recycle=False):
                             "ok": bool(_r.get("ok")),
                             "errors": 0 if _r.get("ok") else 1,
                             "skipped": 0, "recycled": 0, "note": _note})
+            continue
+        # 事件日志：.evtx 被事件日志服务占用，删不掉 → 走 EvtClearLog 由系统清空
+        if t["kind"] == "evtlog":
+            _r = evtlog_clear()
+            results.append({"id": t["id"], "name": t["name"],
+                            "freed": int(_r.get("freed") or 0),
+                            "ok": bool(_r.get("ok")),
+                            "errors": 0 if _r.get("ok") else 1,
+                            "skipped": 0, "recycled": 0,
+                            "note": _r.get("msg") or ""})
             continue
         cutoff = _age_cutoff(t.get("min_age_hours") or 0)
         # 单文件目标（如 MEMORY.DMP）：按年龄判断后直接删，不走目录遍历
