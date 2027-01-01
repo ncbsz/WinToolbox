@@ -366,9 +366,8 @@ class CleanupPage(Page):
             if x.get("id") == "hiberfil" and x.get("enabled") is False:
                 what = ("休眠当前已关闭（hiberfil.sys 已删除）。要恢复请点右上角"
                         "「恢复休眠」（powercfg /h on）。")
-            # 把该项目的实际年龄阈值写进说明列 —— 用户能直接看到"多新的会被保留"
-            if x.get("min_age_hours"):
-                what += "（只清理 %g 小时前的文件）" % x["min_age_hours"]
+            # 2027-01-01 用户反馈：说明列末尾的「（只清理 N 小时前的文件）」小注多余，去掉
+            # （年龄阈值仍由上方「文件年龄」下拉控制）
             for col, val in ((2, x["name"]), (4, x["path"]), (5, fmt_bytes(x["size"])),
                              (6, x["files"]), (7, what)):
                 it = SortItem(str(val))

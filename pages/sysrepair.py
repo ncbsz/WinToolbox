@@ -59,10 +59,10 @@ class SysRepairPage(Page):
         v.setContentsMargins(14, 12, 14, 12)
         v.setSpacing(12)
 
-        f, vv = card("运行环境检测（DirectX / VC++ / .NET）")
+        f, vv = card("运行环境检测（DirectX / VC++ / .NET / 常用运行库）")
         vv.addWidget(notice(
             "只读检测：注册表 + 系统目录 DLL（不装驱动、不改系统），"
-            "核对 DirectX / VC++ / .NET 等运行库是否装全。", "info"))
+            "核对 DirectX / VC++ / .NET 及常用运行库是否装全。", "info"))
         hb = QHBoxLayout()
         hb.setSpacing(8)
         self.btn_env = btn("开始检测", "Primary", on_click=self.do_env_check)
@@ -98,8 +98,7 @@ class SysRepairPage(Page):
             lambda r, _c: self.open_env_download(r))
         vv.addWidget(self.tb_env, 1)
         vv.addWidget(notice(
-            "缺失/不完整按「建议」列补装；「提示」= 可选组件未装"
-            "（XNA/OpenAL/PhysX、VC++ 2005/2008、.NET 3.5），不计入缺失。", "info"))
+            "缺失/不完整按「建议」列补装；「提示」= 可选组件未装，不计入缺失。", "info"))
 
         v.addWidget(f, 1)
         self._env_tab = w
@@ -390,7 +389,8 @@ class SysRepairPage(Page):
     # 搜索结果标题关键词 → 页签下标（精确到功能：搜「蓝屏」→ 蓝屏诊断，搜「打印」→ 服务与缓存修复）
     _TAB_KW = (
         (6, ("运行环境", "directx", "dx", "vc++", "c++", "vcredist", "运行库",
-             ".net", "dotnet", "webview2", "xna", "openal", "physx")),
+             ".net", "dotnet", "webview2", "xna", "openal", "physx",
+             "java", "jdk", "jre", "vulkan", "msxml", "vb6", "visual basic")),
         (5, ("wmi", "bcd", "acl", "权限", "updateorchestrator", "更新计划任务",
              "编排任务", "高级诊断", "只读检测")),
         (4, ("蓝屏", "意外重启", "minidump", "dump")),

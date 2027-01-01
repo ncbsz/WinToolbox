@@ -325,21 +325,28 @@ class RegistryToolsPage(Page):
     def _issue_sel(self):
         if not hasattr(self, "lb_issue"):
             return
-        n = w = 0
+        n = w = p = 0
         for r in range(self.tb_issue.rowCount()):
             it = self.tb_issue.item(r, 0)
             if it and it.checkState() == Qt.Checked:
                 n += 1
                 idx = it.data(Qt.UserRole)
-                if (isinstance(idx, int) and 0 <= idx < len(self.issues)
-                        and self.issues[idx].get("weak")):
-                    w += 1
+                if isinstance(idx, int) and 0 <= idx < len(self.issues):
+                    if self.issues[idx].get("weak"):
+                        w += 1
+                    if self.issues[idx].get("protected"):
+                        p += 1
         if not n:
             self.lb_issue.setText("未勾选任何项")
-        elif w:
-            self.lb_issue.setText("已勾选 %d 项（含低置信 %d 项，每项先备份）" % (n, w))
-        else:
-            self.lb_issue.setText("已勾选 %d 项（每项先备份）" % n)
+            return
+        # 2027-01-01：点「全部」时把受保护项（清理会被跳过）也先标出来
+        segs = []
+        if w:
+            segs.append("含低置信 %d 项" % w)
+        if p:
+            segs.append("受保护 %d 项清理时跳过" % p)
+        segs.append("每项先备份")
+        self.lb_issue.setText("已勾选 %d 项（%s）" % (n, "；".join(segs)))
 
     def clean_issues(self):
         sel = []

@@ -1179,7 +1179,8 @@ chk("junk_age_mode" in _cp, "档位持久化到 settings['junk_age_mode']")
 chk("junk_item_size(t, sc)" in _cp or "S.junk_item_size(t, sc)" in _cp,
     "扫描按档位传参（预览与实删同一口径）")
 chk("S.clean_junk(ids, scale," in _cp, "清理按档位传参（并把「先备份」的选择一起传下去）")
-chk("min_age_hours" in _cp, "说明列会写出该项目的实际阈值")
+chk("只清理 %g 小时前的文件" not in _cp,
+    "说明列不再追加「（只清理 N 小时前的文件）」小注（2027-01-01 用户反馈多余）")
 
 
 print()
@@ -9417,8 +9418,9 @@ try:
     chk(_u121b == [True, True, True]
         and _rp121.issues[1].get("_checked") is True
         and "已勾选 3 项" in _rp121.lb_issue.text()
-        and "含低置信 2 项" in _rp121.lb_issue.text(),
-        "全部：勾上每一项（含低置信/受保护），汇总注明含低置信 2 项（实得 %r）"
+        and "含低置信 2 项" in _rp121.lb_issue.text()
+        and "受保护 1 项清理时跳过" in _rp121.lb_issue.text(),
+        "全部：勾上每一项（含低置信/受保护），汇总标出低置信 2 项 + 受保护 1 项会跳过（实得 %r）"
         % _rp121.lb_issue.text())
     _rp121._issue_preset("rec")
     chk([x.get("_checked") for x in _rp121.issues] == [True, False, False],
@@ -9430,6 +9432,79 @@ try:
     _rp121.deleteLater()
 except Exception as _e121:
     chk(False, "121 断言异常：%r" % _e121)
+
+print("122 运行环境检测补全：Java / Vulkan / MSXML / VB6 运行库")
+print("=" * 62)
+try:
+    import services.runtime_env as _RE122
+    import shutil as _sh122
+    _env122 = S.runtime_env_check()
+    _rows122 = _env122.get("rows") or []
+    _names122 = [x.get("name") for x in _rows122]
+    _new122 = ("Java 运行时（JRE / JDK）", "Vulkan 运行库",
+               "MSXML 解析器（6.0 / 4.0）", "Visual Basic 6.0 运行库")
+    chk(all(n in _names122 for n in _new122) and len(_rows122) >= 20,
+        "新增 4 行都在结果里（共 %d 行）" % len(_rows122))
+    _newrows122 = [x for x in _rows122 if x.get("name") in _new122]
+    chk(all(x.get("group") == "其它"
+            and x.get("state") in ("ok", "partial", "missing", "info", "na")
+            and isinstance(x.get("required"), bool)
+            and isinstance(x.get("links"), list)
+            and all(u.startswith("https://") for _l, u in x["links"])
+            and (x["state"] != "ok" or not x["links"])
+            for x in _newrows122),
+        "4 行字段齐全 / 链接仅 https / 已安装行不给链接")
+    chk(_env122.get("ok") == (not _env122.get("missing"))
+        and "常用运行库" in _env122.get("summary", ""),
+        "summary 反映新增运行库（%r）" % _env122.get("summary", "")[:40])
+    # 文件型检测：临时目录里放/不放 DLL 看状态变化
+    _td122 = tempfile.mkdtemp(prefix="wtb_re122_")
+    try:
+        _v0 = _RE122._vulkan_rows([_td122])[0]
+        _m0 = _RE122._msxml_rows([_td122])[0]
+        _b0 = _RE122._vb6_rows([_td122])[0]
+        chk(_v0["state"] == "info" and bool(_v0["links"])
+            and _m0["state"] == "missing" and _m0["required"] is True
+            and _b0["state"] == "info",
+            "空目录：Vulkan 提示+链接 / MSXML 6.0 缺失(required) / VB6 提示")
+        for _fn122 in ("vulkan-1.dll", "msxml6.dll", "msvbvm60.dll"):
+            open(os.path.join(_td122, _fn122), "wb").close()
+        _v1 = _RE122._vulkan_rows([_td122])[0]
+        _m1 = _RE122._msxml_rows([_td122])[0]
+        _b1 = _RE122._vb6_rows([_td122])[0]
+        chk(_v1["state"] == "ok" and not _v1["links"]
+            and _m1["state"] == "ok" and "MSXML 4.0 未装" in _m1["detail"]
+            and _b1["state"] == "ok",
+            "有 vulkan-1/msxml6/msvbvm60 → 全部 ok（MSXML 4.0 未装只提示可忽略）")
+        open(os.path.join(_td122, "msxml4.dll"), "wb").close()
+        _m2 = _RE122._msxml_rows([_td122])[0]
+        chk("MSXML 4.0 有" in _m2["detail"],
+            "有 msxml4.dll → 详情写明 MSXML 4.0 有")
+    finally:
+        _sh122.rmtree(_td122, ignore_errors=True)
+    # Java：直接桩 _java_entries 看两种分支
+    _je122 = _RE122._java_entries
+    try:
+        _RE122._java_entries = lambda: []
+        _j0 = _RE122._java_rows()[0]
+        _RE122._java_entries = lambda: ["JRE 1.8", "Temurin JDK 17"]
+        _j1 = _RE122._java_rows()[0]
+        chk(_j0["state"] == "info" and len(_j0["links"]) == 2
+            and _j1["state"] == "ok" and "JRE 1.8" in _j1["detail"]
+            and "Temurin JDK 17" in _j1["detail"] and not _j1["links"],
+            "Java：没有→提示+2 个官方链接；有→正常并列出名称")
+    finally:
+        _RE122._java_entries = _je122
+    _sr122 = io.open(os.path.join(_root, "pages", "sysrepair.py"),
+                     encoding="utf-8").read()
+    _se122 = io.open(os.path.join(_root, "search.py"), encoding="utf-8").read()
+    chk("常用运行库" in _sr122 and '"java", "jdk", "jre", "vulkan", "msxml", "vb6"' in _sr122,
+        "系统修复页：标题提到常用运行库 + 搜 java/vulkan/msxml/vb6 直达运行环境页签")
+    chk('("Java 运行时"' in _se122 and '("Vulkan"' in _se122
+        and '("MSXML"' in _se122 and '("VB6 运行库"' in _se122,
+        "搜索索引补 Java / Vulkan / MSXML / VB6 关键词")
+except Exception as _e122:
+    chk(False, "122 断言异常：%r" % _e122)
 
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:

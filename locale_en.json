@@ -7247,6 +7247,25 @@
 "勾选推荐清理的项：非低置信、未受系统保护（扫描后默认勾的那批）": "Check recommended items: not low-confidence and not system-protected (the ones checked by default after scanning)",
 "勾选扫描出的全部项（含低置信项；受系统保护项清理时自动跳过）": "Check all scanned items (including low-confidence; protected items are skipped automatically on clean)",
 "含低置信": "incl. low-confidence",
-"项，每项先备份）": " items, each backed up first)"
+"项，每项先备份）": " items, each backed up first)",
+"运行环境检测（DirectX / VC++ / .NET / 常用运行库）": "Runtime Environment Check (DirectX / VC++ / .NET / Common Runtimes)",
+"缺失/不完整按「建议」列补装；「提示」= 可选组件未装，不计入缺失。": "Missing/incomplete items: install per the Advice column; Hint = optional component not installed, not counted as missing.",
+"Java 运行时（JRE / JDK）": "Java Runtime (JRE / JDK)",
+"Vulkan 运行库": "Vulkan Runtime",
+"MSXML 解析器（6.0 / 4.0）": "MSXML Parser (6.0 / 4.0)",
+"Visual Basic 6.0 运行库": "Visual Basic 6.0 Runtime",
+"未安装（只有 Java 程序需要：Minecraft、部分网银/办公软件）": "Not installed (only needed by Java apps: Minecraft, some banking/office apps)",
+"需要时装 Java 8+（Oracle 官方）或 Adoptium Temurin（开源 OpenJDK）": "Install Java 8+ (Oracle) or Adoptium Temurin (open-source OpenJDK) when needed",
+"未检测到 vulkan-1.dll（新游戏 / 模拟器可能用到）": "vulkan-1.dll not found (new games / emulators may need it)",
+"先更新显卡驱动（Vulkan 运行库随 NVIDIA / AMD / Intel 驱动一起装）；仍缺再从 LunarG 装 Vulkan Runtime": "Update the GPU driver first (Vulkan runtime ships with NVIDIA / AMD / Intel drivers); if still missing install Vulkan Runtime from LunarG",
+"未检测到 msxml6.dll（MSXML 6.0 缺失，很多软件/游戏依赖）": "msxml6.dll not found (MSXML 6.0 missing; many apps/games depend on it)",
+"先跑「系统文件修复」的 sfc /scannow；仍缺安装 MSXML 6.0 SP2（微软下载中心），老软件另需 MSXML 4.0 SP3": "Run sfc /scannow in System File Repair first; if still missing install MSXML 6.0 SP2 (Microsoft Download Center); old apps may also need MSXML 4.0 SP3",
+"MSXML 6.0 有 · MSXML 4.0 未装（只有老软件需要，可忽略）": "MSXML 6.0 present · MSXML 4.0 not installed (only old apps need it; can ignore)",
+"未安装（只有很老的 VB6 程序 / 老游戏需要）": "Not installed (only very old VB6 apps / games need it)",
+"提示 MSVBVM60.DLL / MSVBVM50.DLL 缺失时装 VB6 运行库（游戏目录常自带 vbrun60 安装包）": "If MSVBVM60.DLL / MSVBVM50.DLL is reported missing, install the VB6 runtime (old games usually ship a vbrun60 installer)",
+"Java 官方下载（Oracle）": "Java download (Oracle)",
+"Adoptium Temurin（开源 OpenJDK）": "Adoptium Temurin (open-source OpenJDK)",
+"Vulkan Runtime（LunarG 官方）": "Vulkan Runtime (LunarG)",
+"只读检测：注册表 + 系统目录 DLL（不装驱动、不改系统），核对 DirectX / VC++ / .NET 及常用运行库是否装全。": "Read-only check: registry + system DLLs (no drivers installed, no system changes) to verify DirectX / VC++ / .NET and common runtimes."
 }
 }

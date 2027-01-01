@@ -14,7 +14,9 @@ WinRing0 之类内核驱动，也不调用 dxdiag 等慢子进程）：
 - .NET Framework：NDP\\v4\\Full 的 Release → 版本映射；NDP\\v3.5 的 Install；
 - .NET Core / 5+：%ProgramFiles%\\dotnet\\shared\\Microsoft.NETCore.App /
   Microsoft.WindowsDesktop.App 下的版本目录；
-- 其它：Edge WebView2（EdgeUpdate Clients 键 pv）、XNA 4.0、OpenAL、PhysX。
+- 其它：Edge WebView2（EdgeUpdate Clients 键 pv）、XNA 4.0、OpenAL、PhysX、
+  Java（JavaSoft 注册表 + 卸载项）、Vulkan（vulkan-1.dll）、
+  MSXML（msxml6.dll / msxml4.dll）、VB6 运行库（msvbvm60.dll）。
 
 返回结构（口径与项目「失败 ≠ 没有」一致）：
     {"ok": bool, "summary": str, "rows": [...], "missing": [...]}
@@ -108,6 +110,9 @@ _DL_WEBVIEW2 = ("微软官方：WebView2 运行时下载",
 _DL_XNA = ("微软官方：XNA Framework 4.0",
            "https://www.microsoft.com/download/details.aspx?id=20914")
 _DL_OPENAL = ("OpenAL 官方下载", "https://www.openal.org/downloads/")
+_DL_JAVA = ("Java 官方下载（Oracle）", "https://www.java.com/download/")
+_DL_TEMURIN = ("Adoptium Temurin（开源 OpenJDK）", "https://adoptium.net/")
+_DL_VULKAN = ("Vulkan Runtime（LunarG 官方）", "https://vulkan.lunarg.com/sdk/home")
 
 # VC++ 各年份缺失架构 → 官方链接。
 # 「*」= 单一下载页里同时含 x86/x64；按架构分列=下载中心各自独立的安装包页
@@ -632,6 +637,122 @@ def _other_rows(dirs):
             "fix": "老游戏报 PhysX 缺失时装 NVIDIA PhysX 系统软件（游戏目录常自带 Installer）",
             "links": [],       # 没有稳定的官方独立下载页：按游戏自带安装包处理
         })
+
+    rows.extend(_extra_runtime_rows(dirs))
+    return rows
+
+
+# ---------------- 2027-01-01 补充：Java / Vulkan / MSXML / VB6 ----------------
+def _java_entries():
+    """已安装的 Java 运行时/开发包显示名列表（优先卸载项，其次 JavaSoft 注册表）。"""
+    found = []
+    # ① 卸载项：显示名可读（Java 8 Update 301 / Eclipse Temurin JDK 17 / OpenJDK）
+    for view in _UNINSTALL_VIEWS:
+        for sub in _subkeys("HKLM", view, 500):
+            key = view + "\\" + sub
+            dn = _reg_str("HKLM\\" + key, "DisplayName")
+            low = dn.lower()
+            if not dn or "auto updater" in low:
+                continue
+            if any(k in low for k in ("java", "jdk", "jre", "temurin", "openjdk")):
+                if dn not in found:
+                    found.append(dn)
+    if found:
+        return found
+    # ② 兜底：JavaSoft 注册表（只有注册表没有卸载项时；避免同版本重复列两遍）
+    for base in (r"SOFTWARE\JavaSoft", r"SOFTWARE\WOW6432Node\JavaSoft"):
+        for fam, tag in (("Java Runtime Environment", "JRE"),
+                         ("Java Development Kit", "JDK"),
+                         ("JRE", "JRE"), ("JDK", "JDK")):
+            for ver in _subkeys("HKLM", base + "\\" + fam, 20):
+                item = "%s %s" % (tag, ver)
+                if item not in found:
+                    found.append(item)
+    return found
+
+
+def _java_rows():
+    found = _java_entries()
+    if found:
+        more = (" 等 %d 项" % len(found)) if len(found) > 3 else ""
+        return [{
+            "group": "其它", "name": "Java 运行时（JRE / JDK）",
+            "state": "ok", "required": False,
+            "detail": "已安装：%s%s" % ("、".join(found[:3]), more),
+            "fix": "", "links": [],
+        }]
+    return [{
+        "group": "其它", "name": "Java 运行时（JRE / JDK）",
+        "state": "info", "required": False,
+        "detail": "未安装（只有 Java 程序需要：Minecraft、部分网银/办公软件）",
+        "fix": "需要时装 Java 8+（Oracle 官方）或 Adoptium Temurin（开源 OpenJDK）",
+        "links": [list(_DL_JAVA), list(_DL_TEMURIN)],
+    }]
+
+
+def _vulkan_rows(dirs):
+    vk = _file_any(dirs, "vulkan-1.dll")
+    if vk:
+        return [{
+            "group": "其它", "name": "Vulkan 运行库",
+            "state": "ok", "required": False,
+            "detail": "已安装（vulkan-1.dll 有）", "fix": "", "links": [],
+        }]
+    return [{
+        "group": "其它", "name": "Vulkan 运行库",
+        "state": "info", "required": False,
+        "detail": "未检测到 vulkan-1.dll（新游戏 / 模拟器可能用到）",
+        "fix": "先更新显卡驱动（Vulkan 运行库随 NVIDIA / AMD / Intel 驱动一起装）；"
+               "仍缺再从 LunarG 装 Vulkan Runtime",
+        "links": [list(_DL_VULKAN)],
+    }]
+
+
+def _msxml_rows(dirs):
+    m6 = _file_any(dirs, "msxml6.dll")
+    m4 = _file_any(dirs, "msxml4.dll")
+    if m6:
+        return [{
+            "group": "其它", "name": "MSXML 解析器（6.0 / 4.0）",
+            "state": "ok", "required": True,
+            "detail": "MSXML 6.0 有 · MSXML 4.0 %s"
+                      % ("有" if m4 else "未装（只有老软件需要，可忽略）"),
+            "fix": "", "links": [],
+        }]
+    return [{
+        "group": "其它", "name": "MSXML 解析器（6.0 / 4.0）",
+        "state": "missing", "required": True,
+        "detail": "未检测到 msxml6.dll（MSXML 6.0 缺失，很多软件/游戏依赖）",
+        "fix": "先跑「系统文件修复」的 sfc /scannow；仍缺安装 MSXML 6.0 SP2"
+               "（微软下载中心），老软件另需 MSXML 4.0 SP3",
+        "links": [],
+    }]
+
+
+def _vb6_rows(dirs):
+    vb = _file_any(dirs, "msvbvm60.dll")
+    if vb:
+        return [{
+            "group": "其它", "name": "Visual Basic 6.0 运行库",
+            "state": "ok", "required": False,
+            "detail": "已安装（msvbvm60.dll 有）", "fix": "", "links": [],
+        }]
+    return [{
+        "group": "其它", "name": "Visual Basic 6.0 运行库",
+        "state": "info", "required": False,
+        "detail": "未安装（只有很老的 VB6 程序 / 老游戏需要）",
+        "fix": "提示 MSVBVM60.DLL / MSVBVM50.DLL 缺失时装 VB6 运行库"
+               "（游戏目录常自带 vbrun60 安装包）",
+        "links": [],
+    }]
+
+
+def _extra_runtime_rows(dirs):
+    rows = []
+    rows.extend(_java_rows())
+    rows.extend(_vulkan_rows(dirs))
+    rows.extend(_msxml_rows(dirs))
+    rows.extend(_vb6_rows(dirs))
     return rows
 
 
@@ -648,7 +769,7 @@ def runtime_env_check():
                if r.get("required") and r.get("state") in ("missing", "partial")]
     ok = not missing
     if ok:
-        summary = ("运行环境齐全：DirectX / VC++ / .NET 常用组件都已安装"
+        summary = ("运行环境齐全：DirectX / VC++ / .NET 及常用运行库都已就绪"
                    "（共检测 %d 项）。" % len(rows))
     else:
         summary = ("发现 %d 项未装全：%s。按「建议」列补齐即可；"
