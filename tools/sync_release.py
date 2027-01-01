@@ -234,11 +234,24 @@ def update_body(opener, token, rel, ver, new_md5, new_size, notes=None, dry_run=
     print("已更新 Release 说明")
 
 
-def verify(opener, token, ver, new_md5, download=True, dry_run=False):
+def _find_release_ro(opener, token, ver):
+    """只读查找（不创建）：先 tags 接口，404 再退回列表按 tag 匹配。"""
     q = urllib.parse.quote("tags/%s" % ver, safe="")
-    st, rel = _json(_req(opener, "GET", "%s/repos/%s/releases/%s" % (API, REPO, q), token))
-    if st != 200 or not isinstance(rel, dict):
-        raise RuntimeError("回读 Release 失败（HTTP %s）" % st)
+    st, data = _json(_req(opener, "GET", "%s/repos/%s/releases/%s" % (API, REPO, q), token))
+    if st == 200 and isinstance(data, dict):
+        return data
+    st, arr = _json(_req(opener, "GET", "%s/repos/%s/releases?per_page=100" % (API, REPO), token))
+    if st == 200 and isinstance(arr, list):
+        for r in arr:
+            if str(r.get("tag_name") or "").lstrip("vV") == ver:
+                return r
+    return None
+
+
+def verify(opener, token, ver, new_md5, download=True, dry_run=False):
+    rel = _find_release_ro(opener, token, ver)
+    if not isinstance(rel, dict):
+        raise RuntimeError("回读 Release 失败：找不到 tag %s" % ver)
     assets = rel.get("assets") or []
     print("回读 Release：tag %s · 资产 %d 个" % (rel.get("tag_name"), len(assets)))
     target = None
