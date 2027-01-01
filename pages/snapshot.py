@@ -174,7 +174,11 @@ class SnapshotPage(Page):
             done_n, fail_n = r.get("done", 0), r.get("failed", 0)
             lines = [r.get("msg") or ("回滚完成：成功 %d / 失败 %d" % (done_n, fail_n))]
             for x in r.get("results") or []:
-                if not x.get("ok"):
+                if x.get("skipped"):
+                    # 受系统保护写不进的值（WinError 5）不算失败，用「·」单列出来
+                    lines.append("　· 跳过「%s」%s" % (x.get("name"),
+                                                     x.get("note") or ""))
+                elif not x.get("ok"):
                     lines.append("　✘ %s「%s」%s" % (x.get("action"), x.get("name"),
                                                      x.get("note") or ""))
             info(self, "\n".join(lines))

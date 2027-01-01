@@ -9506,6 +9506,56 @@ try:
 except Exception as _e122:
     chk(False, "122 断言异常：%r" % _e122)
 
+print("123 快照回滚：受系统保护的值（WinError 5）归「跳过」不报失败")
+print("=" * 62)
+try:
+    import services.snapshot as _SN123
+    _orig123 = {k: getattr(_SN123, k) for k in
+                ("_load", "reg_write", "reg_read", "reg_delete",
+                 "disabled_records", "_rec_save")}
+    try:
+        _SN123._load = lambda sid: {
+            "id": "fake", "disabled": {}, "power": {},
+            "optimize": [
+                {"key": "HKCU\\T\\ok", "value": "A", "existed": True,
+                 "type": "REG_DWORD", "data": 1},
+                {"key": "HKCU\\T\\prot", "value": "B", "existed": True,
+                 "type": "REG_DWORD", "data": 0},
+            ]}
+        _val123 = {"HKCU\\T\\ok": 0}
+
+        def _w123(key, val, typ, data):
+            if val == "B":
+                raise PermissionError(13, "拒绝访问。", None, 5)
+            _val123["%s\\%s" % (key, val)] = data
+
+        _SN123.reg_write = _w123
+        _SN123.reg_read = lambda key, val: (True, 4, 1) if val == "A" else (True, 4, 0)
+        _SN123.reg_delete = lambda *a: None
+        _SN123.disabled_records = lambda: {}
+        _SN123._rec_save = lambda *a, **k: None
+        _r123 = _SN123.snapshot_restore("fake")
+        _sk123 = [x for x in _r123.get("results", []) if x.get("skipped")]
+        chk(_r123.get("ok") is True and _r123.get("done") == 1
+            and _r123.get("failed") == 0 and _r123.get("skipped") == 1
+            and "受系统保护已跳过" in (_r123.get("msg") or "")
+            and len(_sk123) == 1 and _sk123[0].get("action") == "跳过"
+            and "受系统保护" in (_sk123[0].get("note") or ""),
+            "PermissionError → 归 skipped、不计 failed、ok=True（%r）" % _r123.get("msg"))
+    finally:
+        for _k123, _v123 in _orig123.items():
+            setattr(_SN123, _k123, _v123)
+    _ss123 = io.open(os.path.join(_root, "services", "snapshot.py"),
+                     encoding="utf-8").read()
+    _ps123 = io.open(os.path.join(_root, "pages", "snapshot.py"),
+                     encoding="utf-8").read()
+    chk("except PermissionError" in _ss123 and '"skipped": skipped' in _ss123,
+        "snapshot.py：PermissionError 单独捕获并输出 skipped 计数")
+    chk('x.get("skipped")' in _ps123 and "· 跳过" in _ps123,
+        "快照页：跳过项用「· 跳过」单列，不再打 ✘")
+except Exception as _e123:
+    chk(False, "123 断言异常：%r" % _e123)
+
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
     for f in FAIL:

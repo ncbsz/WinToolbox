@@ -7,6 +7,8 @@
 
 第一版**明确不纳入**（如实说明，不假装能做）：
 - 优化项：已有「撤销中心 + 配置档案」两套管理，快照不再重复；
+  → **2026-12-31 起已改为纳入**（`optimize` 字段记录全部优化规则涉及的注册表当前值，
+     回滚时逐项写回；个别受系统保护的值写不进 → 归「跳过」不报失败）；
 - 注册表散值：撤销中心 / 各功能自身的备份还原已覆盖。
 
 回滚语义（写进界面提示，别让用户误解）：
@@ -180,7 +182,7 @@ def snapshot_restore(snap_id):
         return {"ok": False, "results": [], "done": 0, "failed": 1,
                 "msg": "快照不存在或已损坏"}
     results = []
-    done = failed = 0
+    done = failed = skipped = 0
 
     # 1) 三类禁用集合双向同步
     snap_dis = snap.get("disabled") or {}
@@ -235,6 +237,7 @@ def snapshot_restore(snap_id):
         name = "%s\\%s" % (key, val)
         note = ""
         ok = False
+        protected = False
         try:
             if it.get("existed"):
                 reg_write(key, val, it.get("type") or "REG_DWORD", it.get("data"))
@@ -248,9 +251,20 @@ def snapshot_restore(snap_id):
                 ok = not ex
                 if not ok:
                     note = "删除后仍存在"
+        except PermissionError:
+            # 2027-01-01 实机验收发现：Windows 11 个别值（TaskbarDa /
+            # SearchboxTaskbarMode 等）受系统保护，管理员账户也写不进（WinError 5）。
+            # 这是系统限制、不是回滚失败 → 归「跳过」，不再让整次回滚报失败。
+            protected = True
+            note = "受系统保护（Windows 不允许修改），已跳过"
         except Exception as e:
             ok = False
             note = str(e).strip()[:60]
+        if protected:
+            skipped += 1
+            results.append({"kind": "optimize", "name": name, "action": "跳过",
+                            "ok": False, "skipped": True, "note": note})
+            continue
         if ok:
             done += 1
         else:
@@ -267,9 +281,11 @@ def snapshot_restore(snap_id):
         except (OSError, TypeError, ValueError):
             pass
 
+    msg = "回滚完成：成功 %d / 失败 %d" % (done, failed)
+    if skipped:
+        msg += "（另有 %d 项受系统保护已跳过）" % skipped
     return {"ok": failed == 0, "results": results, "done": done,
-            "failed": failed,
-            "msg": "回滚完成：成功 %d / 失败 %d" % (done, failed)}
+            "failed": failed, "skipped": skipped, "msg": msg}
 
 
 def _load(snap_id):
