@@ -37,6 +37,7 @@ EXCLUDE_WORDS = [
     'pyside6\\libcrypto',
     'pyside6\\libssl',
     'networkinformation',
+    'icudt', 'icuuc',          # ICU 数据/库（Windows 自带 ICU，Qt6Core 兜底不引）
     'qt6svg',            # SVG 支持：桌面端无 .svg 资源（web 图标是内联 HTML）
     'qsvg',
     'qwebp', 'qtiff', 'qicns', 'qwbmp',   # 用不到的图片格式插件（qico 保留）
