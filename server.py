@@ -7207,11 +7207,16 @@ def _reg_scan_history(limit, _ext_cap=None):
     return out
 
 
+# HKCR\Interface 子键枚举上限：2027-01-01 实测本机 30093 个，原写死 30000 会漏读
+# 93+ 个（扫描 stats 里报 enum_trunc）。提到 50000 留余量；改常量不再散落魔数。
+_REG_INTERFACE_CAP = 50000
+
+
 def _reg_scan_interface(limit, _ext_cap=None):
     """COM 接口：`HKCR\\Interface\\{IID}\\ProxyStubClsid32` 指向的类不存在。
-    近 3 万项，**默认不勾**（慢）。"""
+    3 万+ 项，**默认不勾**（慢）。"""
     out = []
-    for iid in _subkeys("HKCR", "Interface", 30000):
+    for iid in _subkeys("HKCR", "Interface", _REG_INTERFACE_CAP):
         for sub in ("ProxyStubClsid32", "ProxyStubClsid"):
             for vn, _t, vd in _reg_values("HKCR", "Interface\\%s\\%s" % (iid, sub), 2,
                                           only_default=True):

@@ -210,12 +210,14 @@ def evtlog_clear(base=None):
     cleared = 0
     failed = 0
     denied = 0
+    failed_ch = []
     for ch, _p, _s in fs:
         ok, err = _evtlog_clear_channel(ch)
         if ok:
             cleared += 1
         else:
             failed += 1
+            failed_ch.append(ch)
             if err == 5:                    # ERROR_ACCESS_DENIED
                 denied += 1
     after = 0
@@ -225,15 +227,17 @@ def evtlog_clear(base=None):
         except OSError:
             pass
     freed = max(0, before - after)
+    # 清不掉的通道名如实列出来（最多列 3 个，多了用「等 N 个」收尾）
+    _names = "、".join(failed_ch[:3]) + (" 等 %d 个" % failed if failed > 3 else "")
     if cleared == 0:
         return {"ok": False, "freed": 0, "cleared": 0, "failed": failed,
-                "msg": "清空失败（%d 个通道均无法清空%s）"
-                       % (failed, "，需要管理员权限" if denied else "")}
+                "msg": "清空失败（%d 个通道均无法清空%s） %s"
+                       % (failed, "，需要管理员权限" if denied else "", _names)}
     msg = "已清空 %d 个事件日志通道，释放 %.1f MB" % (cleared, freed / 1048576.0)
     if freed == 0:
         msg += "（日志文件体积由系统稍后回收）"
     if failed:
-        msg += "；%d 个通道无法清空（非活动/系统保留）" % failed
+        msg += "；%d 个通道无法清空（非活动/系统保留）：%s" % (failed, _names)
     return {"ok": True, "freed": freed, "cleared": cleared, "failed": failed,
             "msg": msg}
 

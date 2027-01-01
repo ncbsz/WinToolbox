@@ -9286,12 +9286,37 @@ try:
             _cc120.is_admin = lambda: True
             _r120c = _cc120.evtlog_clear(_td120b)
             chk(_r120c["ok"] is False and _r120c["cleared"] == 0
-                and "管理员" in _r120c["msg"],
-                "全部被拒（WinError 5）→ ok=False 并提示需要管理员：%r"
+                and "管理员" in _r120c["msg"] and "System" in _r120c["msg"],
+                "全部被拒（WinError 5）→ ok=False 并提示需要管理员+通道名：%r"
                 % _r120c["msg"])
         finally:
             _cc120._evtlog_clear_channel = _orig_ch120
             _cc120.is_admin = _orig_adm120
+        # 部分失败：清不掉的通道名要写进备注（不只报数量）
+        _td120c = tempfile.mkdtemp(prefix="wtb_evt120c_")
+        try:
+            for _fn120, _sz120 in (("Application.evtx", 400000),
+                                   ("Microsoft-Windows-LiveId%4Operational.evtx", 300000)):
+                with open(os.path.join(_td120c, _fn120), "wb") as _f120:
+                    _f120.write(b"x" * _sz120)
+
+            def _part_clear120(ch):
+                if ch == "Application":
+                    open(os.path.join(_td120c, "Application.evtx"), "wb").close()
+                    return True, 0
+                return False, 0x80071069          # 非活动/系统保留
+            _cc120._evtlog_clear_channel = _part_clear120
+            _cc120.is_admin = lambda: True
+            _r120d = _cc120.evtlog_clear(_td120c)
+            chk(_r120d["ok"] is True and _r120d["cleared"] == 1
+                and _r120d["failed"] == 1
+                and "Microsoft-Windows-LiveId/Operational" in _r120d["msg"],
+                "部分失败：备注列出清不掉的通道名（%r）" % _r120d["msg"])
+        finally:
+            _cc120._evtlog_clear_channel = _orig_ch120
+            _cc120.is_admin = _orig_adm120
+            import shutil as _sh120c
+            _sh120c.rmtree(_td120c, ignore_errors=True)
         # clean_junk 走 evtlog 分支：freed/ok/note 如实透传
         _orig_clr120 = _cc120.evtlog_clear
         _orig_jt120 = S.junk_targets
@@ -9332,6 +9357,10 @@ try:
     _sv120 = io.open(os.path.join(_root, "server.py"), encoding="utf-8").read()
     chk('if t["kind"] == "evtlog":' in _sv120 and "evtlog_size()" in _sv120,
         "server.py：junk_item_size 支持 evtlog（复用 evtlog_size）")
+    chk(getattr(S, "_REG_INTERFACE_CAP", None) == 50000
+        and '_subkeys("HKCR", "Interface", _REG_INTERFACE_CAP)' in _sv120
+        and '_subkeys("HKCR", "Interface", 30000)' not in _sv120,
+        "HKCR\\Interface 枚举上限提到 50000（常量 _REG_INTERFACE_CAP，不再写死 30000）")
 except Exception as _e120:
     chk(False, "120 断言异常：%r" % _e120)
 
