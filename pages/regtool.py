@@ -172,9 +172,17 @@ class RegistryToolsPage(Page):
         self.btn_issue_clean = btn("一键清理", "Danger", on_click=self.clean_issues)
         self.btn_issue_clean.setEnabled(False)
         hb.addWidget(self.btn_issue_clean)
-        self.btn_issue_all = select_all_button(self.tb_issue,
-                                              on_changed=self._issue_sel)
+        # 选择预设（2027-01-01 用户要求）：推荐清理（非低置信、未受保护）/ 全部
+        self.btn_issue_rec = btn(
+            "推荐清理", on_click=lambda _c=False: self._issue_preset("rec"),
+            tip="勾选推荐清理的项：非低置信、未受系统保护（扫描后默认勾的那批）")
+        hb.addWidget(self.btn_issue_rec)
+        self.btn_issue_all = btn(
+            "全部", on_click=lambda _c=False: self._issue_preset("all"),
+            tip="勾选扫描出的全部项（含低置信项；受系统保护项清理时自动跳过）")
         hb.addWidget(self.btn_issue_all)
+        self.btn_issue_rec.setEnabled(False)
+        self.btn_issue_all.setEnabled(False)
         hb.addStretch(1)
         self.lb_issue = QLabel("")
         self.lb_issue.setObjectName("Muted")
@@ -280,7 +288,29 @@ class RegistryToolsPage(Page):
         self.pill_issue.setText("共 %d 项" % len(self.issues))
         self.btn_issue_clean.setEnabled(bool(self.issues))
         if hasattr(self, "btn_issue_all"):
-            self.btn_issue_all._refresh()
+            self.btn_issue_all.setEnabled(bool(self.issues))
+        if hasattr(self, "btn_issue_rec"):
+            self.btn_issue_rec.setEnabled(bool(self.issues))
+        self._issue_sel()
+
+    def _issue_preset(self, mode):
+        """选择预设：rec=推荐清理（非低置信、未受保护）；all=全部可勾项。"""
+        t = self.tb_issue
+        was = t.blockSignals(True)
+        for r in range(t.rowCount()):
+            it = t.item(r, 0)
+            if it is None or not (it.flags() & Qt.ItemIsUserCheckable):
+                continue
+            idx = it.data(Qt.UserRole)
+            x = self.issues[idx] if isinstance(idx, int) and 0 <= idx < len(self.issues) else {}
+            if mode == "rec":
+                on = not x.get("weak") and not x.get("protected")
+            else:
+                on = True
+            it.setCheckState(Qt.Checked if on else Qt.Unchecked)
+            if isinstance(idx, int) and 0 <= idx < len(self.issues):
+                self.issues[idx]["_checked"] = bool(on)
+        t.blockSignals(was)
         self._issue_sel()
 
     def _on_issue_check(self, item):
@@ -295,13 +325,21 @@ class RegistryToolsPage(Page):
     def _issue_sel(self):
         if not hasattr(self, "lb_issue"):
             return
-        n = 0
+        n = w = 0
         for r in range(self.tb_issue.rowCount()):
             it = self.tb_issue.item(r, 0)
             if it and it.checkState() == Qt.Checked:
                 n += 1
-        self.lb_issue.setText("已勾选 %d 项（每项先备份）" % n if n
-                              else "未勾选任何项")
+                idx = it.data(Qt.UserRole)
+                if (isinstance(idx, int) and 0 <= idx < len(self.issues)
+                        and self.issues[idx].get("weak")):
+                    w += 1
+        if not n:
+            self.lb_issue.setText("未勾选任何项")
+        elif w:
+            self.lb_issue.setText("已勾选 %d 项（含低置信 %d 项，每项先备份）" % (n, w))
+        else:
+            self.lb_issue.setText("已勾选 %d 项（每项先备份）" % n)
 
     def clean_issues(self):
         sel = []

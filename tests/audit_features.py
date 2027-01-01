@@ -9364,6 +9364,73 @@ try:
 except Exception as _e120:
     chk(False, "120 断言异常：%r" % _e120)
 
+print("121 注册表清理：选择预设「推荐清理」/「全部」")
+print("=" * 62)
+try:
+    from PySide6.QtWidgets import QWidget as _QW121
+    _rt_src121 = io.open(os.path.join(_root, "pages", "regtool.py"),
+                         encoding="utf-8").read()
+
+    class _W121(_QW121):
+        dark = False
+        scale = 1.0
+        admin_mode = True
+        settings = {}
+        pages = {}
+
+        def busy(self, *a):
+            pass
+
+        def idle(self, *a):
+            pass
+
+    _rp121 = A.RegistryToolsPage(_W121())
+    _rp121.setAttribute(_Qt.WA_DontShowOnScreen, True)
+    chk(_rp121.btn_issue_rec.text() == "推荐清理"
+        and _rp121.btn_issue_all.text() == "全部"
+        and not _rp121.btn_issue_rec.isEnabled()
+        and not _rp121.btn_issue_all.isEnabled(),
+        "未扫描时「推荐清理」「全部」预设按钮就位且禁用")
+    _rp121.issues = [
+        {"cat": "com_server", "kind": "invalid_com_server", "hive": "HKCR",
+         "path": "\\CLSID\\{A}", "value": "", "why": "推荐项", "_checked": True},
+        {"cat": "firewall", "kind": "invalid_firewall", "hive": "HKLM",
+         "path": "\\FW", "value": "x", "why": "低置信", "_checked": False,
+         "weak": True},
+        {"cat": "com_server", "kind": "invalid_com_server", "hive": "HKCR",
+         "path": "\\CLSID\\{B}", "value": "", "why": "受保护", "_checked": False,
+         "weak": True, "protected": True},
+    ]
+    _rp121._render_issues()
+    chk(_rp121.btn_issue_rec.isEnabled() and _rp121.btn_issue_all.isEnabled(),
+        "扫描出结果后两个预设按钮启用")
+    _rp121._issue_preset("rec")
+    _u121 = [_rp121.tb_issue.item(r, 0).checkState() == _Qt.Checked
+             for r in range(_rp121.tb_issue.rowCount())]
+    chk(_u121 == [True, False, False]
+        and _rp121.lb_issue.text() == "已勾选 1 项（每项先备份）",
+        "推荐清理：只勾非低置信/未受保护项（实得 %s / %r）"
+        % (_u121, _rp121.lb_issue.text()))
+    _rp121._issue_preset("all")
+    _u121b = [_rp121.tb_issue.item(r, 0).checkState() == _Qt.Checked
+              for r in range(_rp121.tb_issue.rowCount())]
+    chk(_u121b == [True, True, True]
+        and _rp121.issues[1].get("_checked") is True
+        and "已勾选 3 项" in _rp121.lb_issue.text()
+        and "含低置信 2 项" in _rp121.lb_issue.text(),
+        "全部：勾上每一项（含低置信/受保护），汇总注明含低置信 2 项（实得 %r）"
+        % _rp121.lb_issue.text())
+    _rp121._issue_preset("rec")
+    chk([x.get("_checked") for x in _rp121.issues] == [True, False, False],
+        "再点推荐清理：低置信/受保护项被取消（回写 self.issues，重建表格不丢）")
+    chk("btn_issue_rec" in _rt_src121 and "btn_issue_all" in _rt_src121
+        and "def _issue_preset(" in _rt_src121
+        and "select_all_button(self.tb_issue" not in _rt_src121,
+        "regtool：结果区预设按钮替换旧的单一「全选」切换")
+    _rp121.deleteLater()
+except Exception as _e121:
+    chk(False, "121 断言异常：%r" % _e121)
+
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
     for f in FAIL:

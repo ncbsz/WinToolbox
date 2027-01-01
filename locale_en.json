@@ -7242,6 +7242,11 @@
 "1 天前": "Older than 1 day",
 "2 天前": "Older than 2 days",
 "不限年龄": "Any age",
-"（非活动/系统保留）：": " (inactive/system reserved): "
+"（非活动/系统保留）：": " (inactive/system reserved): ",
+"推荐清理": "Recommended",
+"勾选推荐清理的项：非低置信、未受系统保护（扫描后默认勾的那批）": "Check recommended items: not low-confidence and not system-protected (the ones checked by default after scanning)",
+"勾选扫描出的全部项（含低置信项；受系统保护项清理时自动跳过）": "Check all scanned items (including low-confidence; protected items are skipped automatically on clean)",
+"含低置信": "incl. low-confidence",
+"项，每项先备份）": " items, each backed up first)"
 }
 }
