@@ -144,6 +144,25 @@ def _loose_sub(s):
     return _LOOSE_RE.sub(lambda m: _LOOSE_MAP.get(m.group(0), m.group(0)), s)
 
 
+def _composite_translate(text):
+    """「 · 」拼的复合提示（悬浮窗分组 tooltip：`标签（说明） · 标签（说明）`）：
+    整串套不上模板/模糊匹配，按段拆开、每段的标签和说明各自翻译。
+    含反斜杠（可能是"路径 · 状态"这类用户数据）或没出现「 · 」时返回 None；
+    翻完仍残留中文也返回 None（交给调用方走原逻辑）。"""
+    if " · " not in text or "\\" in text:
+        return None
+    _segs = []
+    for seg in text.split(" · "):
+        _i = seg.find("（")
+        if _i > 0 and seg.endswith("）"):
+            _segs.append("%s (%s)" % (translate(seg[:_i], loose=True),
+                                      translate(seg[_i + 1:-1], loose=True)))
+        else:
+            _segs.append(translate(seg, loose=True))
+    _joined = " · ".join(_segs)
+    return _joined if not _HAN.search(_joined) else None
+
+
 def translate(text, loose=True):
     """中文界面文案 → 英文（zh 模式或非中文字符串原样返回）。"""
     if not is_en() or not isinstance(text, str) or not text or not _HAN.search(text):
@@ -158,20 +177,35 @@ def translate(text, loose=True):
         hit = _TEMPLATE_CACHE.get(text)
         if hit is not None:
             return hit
+        _multi = "\n" in text
         for rx, en_t, idxs, _ll in tpls:
+            # 多行文本只认「模板本身含换行」的整段模板；其余交给下面逐行翻译。
+            # 否则单行模板的 (.+?) 会跨行吞掉整段（曾把着色器缓存汇总整块吞成一行）。
+            if _multi and "\n" not in rx.pattern:
+                continue
             m = rx.match(text)
             if m:
                 groups = list(m.groups())
                 # 捕获到的如果是中文页面名等，尽量再精确翻一次（数字/英文/路径保持）
+                # 上限放宽到 64：不少模板占位符里是一整句中文报错（如空闲阈值读不到 41 字）
                 groups = [translate(g, loose=False) if (isinstance(g, str) and _HAN.search(g)
-                                                        and len(g) <= 40) else g for g in groups]
+                                                        and len(g) <= 64) else g for g in groups]
                 res = _fill_template(en_t, idxs, groups)
+                if not _multi and _HAN.search(res):
+                    # 短模板（如「读{0} 写{1}」）可能误吞整段「标签（说明） · 标签（说明）」，
+                    # 这时组翻译留了一堆中文 —— 改走复合拆分，拆干净就用拆分结果。
+                    _alt = _composite_translate(text)
+                    if _alt is not None:
+                        res = _alt
                 if len(_TEMPLATE_CACHE) < 4096:
                     _TEMPLATE_CACHE[text] = res
                 return res
     if "\n" in text:
         return "\n".join(translate(line, loose=loose) for line in text.split("\n"))
     if loose:
+        _comp = _composite_translate(text)
+        if _comp is not None:
+            return _comp
         # 只跳过真正的文件路径（含反斜杠 / 盘符开头 / 以斜杠开头的绝对路径），
         # 普通文案里的 "/"（如「系统 / 商店」「局域网/ARP 冲突」）照常模糊替换。
         _is_path = ("\\" in text

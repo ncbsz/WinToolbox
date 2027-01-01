@@ -9556,6 +9556,90 @@ try:
 except Exception as _e123:
     chk(False, "123 断言异常：%r" % _e123)
 
+print("124 英文界面收尾：多行模板/复合 tooltip/残留表头/机翻精修（2027-01-01）")
+try:
+    import i18n as _I124
+    _I124.install()
+    _loc124 = json.load(io.open(os.path.join(_root, "locale_en.json"),
+                                encoding="utf-8"))["pairs"]
+    _I124.switch_language("en")
+    _HAN124 = re.compile(r"[\u4e00-\u9fff]")
+
+    _mul124 = _I124.translate(
+        "合计 5.3 GB\nNVIDIA DXCache：5.3 GB（100 个文件）\nAMD DxCache：本机未找到")
+    chk(not _HAN124.search(_mul124) and "Total 5.3 GB" in _mul124
+        and "NVIDIA DXCache: 5.3 GB (100 files)" in _mul124
+        and "AMD DxCache: Not found" in _mul124,
+        "多行文本：单行模板不再跨行吞整段，逐行翻译各得英文（%r）" % _mul124[:80])
+
+    chk(_I124.translate("时间") == "Time" and _I124.translate("名称") == "Name"
+        and _I124.translate("隔离内容") == "Quarantined content",
+        "残留表头补齐：时间 / 名称 / 隔离内容")
+
+    _reg124 = _I124.translate(
+        "一键扫描全部 18 类无效注册表项（COM / 文件关联 / 启动项 / 服务 / 防火墙 / 历史等）；"
+        "低置信项默认不勾，清理前自动备份 .reg。")
+    chk(not _HAN124.search(_reg124) and _reg124.startswith("Scan all 18 categories"),
+        "注册表 notice 整句英文（不再被松散替换拼碎）")
+
+    _bs124 = chr(92)
+    _d124 = _I124.translate("E:" + _bs124 + "  「文件」 可用 179.0 GB / 共 953.9 GB")
+    _d124b = _I124.translate("D:" + _bs124 + "  可用 28.4 GB / 共 143.0 GB")
+    chk(not _HAN124.search(_d124) and "free / 953.9 GB total" in _d124
+        and '"File"' in _d124 and not _HAN124.search(_d124b)
+        and _d124b.endswith("28.4 GB free / 143.0 GB total"),
+        "盘符下拉：带卷标 / 不带卷标两种「可用/共」模板都翻（%r）" % _d124)
+
+    _g124 = _I124.translate("E:/Games/a.exe  →  高性能（独立显卡）")
+    chk(_g124.endswith("High performance (discrete GPU)") and "a.exe" in _g124,
+        "GPU 偏好行：路径保留、箭头后的偏好名翻成英文")
+
+    _c124 = _I124.translate("1 颗：12th Gen Intel(R) Core(TM) i5-12500H（12 核 16 线程）")
+    chk(_c124 == "CPU: 12th Gen Intel(R) Core(TM) i5-12500H (12 cores, 16 threads)",
+        "CPU 摘要：1 颗：…（12 核 16 线程）→ CPU: … (12 cores, 16 threads)（%r）"
+        % _c124)
+
+    _t124 = _I124.translate(
+        "读取失败：本机未读到空闲阈值（IDLEPROMOTE/IDLEDEMOTE），可能被系统隐藏")
+    chk("Read failed: Idle thresholds" in _t124 and not _HAN124.search(_t124),
+        "空闲阈值报错：模板捕获 41 字中文报错也能再翻（上限 64）")
+
+    _h124 = _I124.translate(
+        "近 7 天热节流事件：2 次（最近 2027-01-01 10:00） · 内存压缩：启用 · 页面合并：禁用")
+    chk(not _HAN124.search(_h124)
+        and "Thermal throttling events (last 7 days): 2" in _h124
+        and "Memory compression: on" in _h124 and "Page combining: off" in _h124,
+        "深度体检整行（热节流 + 内存压缩 + 页面合并）全英文（%r）" % _h124)
+
+    import floatwin as _fw124
+    _gs124 = next((ps for gk, gl, ps in _fw124.FloatMonitor._GROUPS
+                   if gk == "disk"), ())
+    _tip124 = _I124.translate(" · ".join("%s（%s）" % (p[1], p[2])
+                                          for p in _gs124))
+    chk(bool(_gs124) and not _HAN124.search(_tip124)
+        and "Temperature (Disk temperature" in _tip124
+        and "Read/Write (Total read / write MB/s" in _tip124,
+        "悬浮窗分组 tooltip：逐段拆开翻译，短模板不再把整串吞成乱码")
+
+    _src124 = io.open(os.path.join(_root, "i18n.py"), encoding="utf-8").read()
+    chk("_composite_translate" in _src124
+        and "not in rx.pattern" in _src124 and "len(g) <= 64" in _src124,
+        "i18n 源码：多行只认含换行模板 + 复合 tooltip 拆段 + 组翻译上限 64")
+
+    _vals124 = "\n".join(_loc124.values()).lower()
+    chk("nuclear" not in _vals124 and "batty" not in _vals124
+        and "drop package" not in _vals124 and "radicalism" not in _vals124
+        and "manager required" not in _vals124,
+        "词库：nuclear / Batty / drop package / Radicalism / Manager required 等初版机翻已清零")
+    _I124.switch_language("zh")
+except Exception as _e124:
+    chk(False, "124 断言异常：%r" % _e124)
+finally:
+    try:
+        _I124.switch_language("zh")
+    except Exception:
+        pass
+
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
     for f in FAIL:
