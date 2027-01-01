@@ -5437,6 +5437,14 @@ chk(_ci_src != "" and "TARGETS" in _ci_src and "--skip-tests" in _ci_src
     "tools/ci_deliver.py 存在（TARGETS / --skip-tests / %TEMP% 打包）")
 chk("os.remove" in _ci_src and "md5" in _ci_src and "sys.exit(1)" in _ci_src,
     "交付脚本：覆盖前删除 / md5 六处核验 / 任一步失败退出 1")
+_rel_src = io.open(os.path.join(_root, "tools", "sync_release.py"), encoding="utf-8").read() \
+    if os.path.isfile(os.path.join(_root, "tools", "sync_release.py")) else ""
+chk("uploads.github.com" in _rel_src and "git credential fill" in _rel_src
+    and "releases" in _rel_src and "WinToolbox-v%s.exe" in _rel_src,
+    "tools/sync_release.py 存在（REST API / 凭据现取 / 上传资产 / 回读）")
+chk("sync_release.py" in io.open(os.path.join(_root, "tools", "sync_source_package.py"),
+                                  encoding="utf-8").read(),
+    "tools/sync_source_package.py 的 TOOLS_FLAT 含 sync_release.py")
 # ② 进程表增量刷新（diff_fill_table）
 chk(hasattr(_K, "diff_fill_table"), "ui_kit 有 diff_fill_table()")
 _got_src = _method_src(_app_only, "    def _got_procs(self, lst):")

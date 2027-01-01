@@ -41,10 +41,10 @@ FILES = [
 # 整目录同步（vendor/ 已随 FPS 监测功能移除，不再同步）
 DIRS = ["docs", "services", "tests", "web", "pages"]
 
-# tools/：1.6 可用的工具。ci_deliver 收尾链路 import 了 sync_source_package/make_zip，
-# 所以这俩必须进包，否则源码包里的 ci_deliver.py 跑不起来。
+# tools/：ci_deliver 收尾链路 import 了 sync_source_package/make_zip，
+# 所以这俩必须进包；sync_release.py 负责 GitHub Release 同步，也进包。
 TOOLS_FLAT = ["ci_deliver.py", "make_previews.py", "protected_strings.txt",
-              "sync_source_package.py", "make_zip.py"]
+              "sync_source_package.py", "sync_release.py", "make_zip.py"]
 
 SKIP_DIRS = {"__pycache__", ".workbuddy", "dist", "build", "WinToolbox_Data",
              ".git"}
