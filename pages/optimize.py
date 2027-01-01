@@ -1676,7 +1676,10 @@ class OptimizePage(Page):
             lb.setText("勾选后点「应用所选」才生效")
 
     def clear_sel(self):
-        self.sel = {}
+        # 2027-01-01：必须**显式**全置 False（含已配置项）。只清 self.sel 的话，
+        # _effective_checked() 会把 state=True 的已配置项又自动打勾 ——
+        # 用户点「全不选」后仍剩几十项勾着，与按钮语义矛盾（回归测试抓出）。
+        self.sel = {r["id"]: False for r in self.rules if not r.get("readonly")}
         if self.current_cat:
             self.build_items()
         else:

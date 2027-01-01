@@ -384,14 +384,15 @@ def wait_until(pred, sec=90.0):
 
 
 def checked(table):
-    """表格第 0 列已勾选行数 / 总行数。"""
-    k = 0
+    """表格第 0 列已勾选行数 / 可勾选行数（不含「仅报告」这类不可勾的行）。"""
+    k = n = 0
     for r in range(table.rowCount()):
         it = table.item(r, 0)
-        if it is not None and (it.flags() & Qt.ItemIsUserCheckable) \
-                and it.checkState() == Qt.Checked:
-            k += 1
-    return k, table.rowCount()
+        if it is not None and (it.flags() & Qt.ItemIsUserCheckable):
+            n += 1
+            if it.checkState() == Qt.Checked:
+                k += 1
+    return k, n
 
 
 pump(0.5)
@@ -750,8 +751,8 @@ ul.query()
 wait_until(lambda: ul.table.rowCount() > 0, 8)
 check("文件解锁：查出 2 行", lambda: need(ul.table.rowCount() == 2,
     "行数=%d" % ul.table.rowCount()))
-check("文件解锁：默认全不勾选", lambda: need(checked(ul.table) == (0, 2),
-    "勾选=%s" % str(checked(ul.table))))
+check("文件解锁：默认全不勾选", lambda: need(checked(ul.table) == (0, 1),
+    "勾选=%s（2 行里 csrss 受保护不可勾，仅 1 行可勾）" % str(checked(ul.table))))
 
 
 def _csrss_row():
