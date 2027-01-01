@@ -4108,7 +4108,10 @@ try:
     _vsrc = io.open(_vp, encoding="utf-8").read()
     # version.py 里的 APP_VER 字面量唯一且非空（它就是真源）
     _v_lits = _re.findall(r'^APP_VER\s*=\s*["\']([^"\']+)["\']', _vsrc, _re.M)
-    chk(_v_lits == [_VER.APP_VER], "version.py 是唯一字面量源 APP_VER = %r" % (_v_lits,))
+    chk(_v_lits == [_VER.APP_VER],
+        "version.py 是唯一字面量源 APP_VER = %r" % (_v_lits,))
+    chk(_v_lits == ["1.8"],
+        "1.8 升版已落地：version.py APP_VER 必须为 1.8（实际 %r）" % (_v_lits,))
     # 三个消费方都必须 `from version import APP_VER`，且不再各自硬编码版本字面量
     _ver_consumers = (
         ("ui_base", "ui_base.py"),
