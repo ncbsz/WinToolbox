@@ -4108,7 +4108,7 @@ try:
     _vsrc = io.open(_vp, encoding="utf-8").read()
     # version.py 里的 APP_VER 字面量唯一且非空（它就是真源）
     _v_lits = _re.findall(r'^APP_VER\s*=\s*["\']([^"\']+)["\']', _vsrc, _re.M)
-    chk(_v_lits == ["1.7"], "version.py 是唯一字面量源 APP_VER = %r" % (_v_lits,))
+    chk(_v_lits == [_VER.APP_VER], "version.py 是唯一字面量源 APP_VER = %r" % (_v_lits,))
     # 三个消费方都必须 `from version import APP_VER`，且不再各自硬编码版本字面量
     _ver_consumers = (
         ("ui_base", "ui_base.py"),
@@ -4167,7 +4167,7 @@ print()
 print("㊸ README 版本段篇幅")
 try:
     _rd = io.open(os.path.join(_root, "README.md"), encoding="utf-8").read()
-    for _v in ("v1.7", "v1.6"):
+    for _v in ("v1.8", "v1.7"):
         _i = _rd.index("## " + _v)
         _j = _rd.index("## ", _i + 5)          # 下一个版本标题
         _n = len(re.sub(r"\s", "", _rd[_i:_j].replace("## " + _v, "", 1)))
