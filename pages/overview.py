@@ -73,6 +73,122 @@ def _metric_pos(key, i, cols):
     return (i // cols, i % cols, 1, 1)
 
 
+# ---- 指标卡片排序 / 隐藏（#15）----
+_METRIC_SPECS = (
+    ("cpu",   "CPU",       "%",  "cpu",  "ACCENT_CPU", "cputune"),
+    ("mem",   "内存",      "",   "mem",  "ACCENT_MEM", "perf"),
+    ("gpu",   "GPU",       "",   "gpu",  "ACCENT_GPU", "gpu"),
+    ("diskc", "磁盘",       "%",  "disk", "ACCENT_DISK", "cleanup"),
+    ("ping",  "网络",    "Mbps", "net",  "ACCENT_NET", "network"),
+    ("trash", "垃圾待清理", "",  "warn", "WARN",       "cleanup"),
+)
+_OV_DEFAULT_ORDER = [s[0] for s in _METRIC_SPECS]
+_METRIC_LABELS = {s[0]: s[1] for s in _METRIC_SPECS}
+
+
+def _ov_layout_path():
+    return os.path.join(S.DATA_ROOT, "state", "overview_layout.json")
+
+
+def _ov_layout_load():
+    """读概览卡片布局 → (order, hidden)。缺 / 坏 / 越界一律回默认（全显示、默认顺序）。"""
+    order, hidden = list(_OV_DEFAULT_ORDER), []
+    try:
+        with open(_ov_layout_path(), encoding="utf-8") as f:
+            d = json.load(f)
+        if isinstance(d, dict):
+            o = [k for k in (d.get("order") or []) if k in _OV_DEFAULT_ORDER]
+            o += [k for k in _OV_DEFAULT_ORDER if k not in o]
+            h = [k for k in (d.get("hidden") or []) if k in _OV_DEFAULT_ORDER]
+            if len(h) >= len(o):
+                h = h[:len(o) - 1]           # 至少留一张卡
+            order, hidden = o, h
+    except (OSError, ValueError):
+        pass                                # 刻意静默：没配过 / 文件坏 → 默认布局
+    return order, hidden
+
+
+def _ov_layout_save(order, hidden):
+    p = _ov_layout_path()
+    try:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"order": list(order), "hidden": list(hidden)}, f, ensure_ascii=False)
+        os.replace(tmp, p)                  # 原子写
+        return True
+    except OSError:
+        return False
+
+
+class _CardLayoutDialog(QDialog):
+    """概览指标卡：排序（上移/下移）+ 显示/隐藏（勾选）。"""
+
+    def __init__(self, parent, order, hidden):
+        super().__init__(parent)
+        self.setWindowTitle("概览卡片设置")
+        self.resize(360, 420)
+        self._result = None
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 14, 16, 14)
+        root.setSpacing(8)
+        tip = QLabel("勾选 = 显示，取消勾选 = 隐藏；上移 / 下移调整顺序。")
+        tip.setObjectName("Muted")
+        tip.setWordWrap(True)
+        root.addWidget(tip)
+        self.lw = QListWidget()
+        self._fill(order, hidden)
+        root.addWidget(self.lw, 1)
+        hb = QHBoxLayout()
+        hb.addWidget(btn("上移", on_click=lambda: self._move(-1)))
+        hb.addWidget(btn("下移", on_click=lambda: self._move(1)))
+        hb.addWidget(btn("恢复默认", on_click=self._reset))
+        hb.addStretch(1)
+        root.addLayout(hb)
+        hb2 = QHBoxLayout()
+        hb2.addStretch(1)
+        hb2.addWidget(btn("取消", on_click=self.reject))
+        hb2.addWidget(btn("保存", "Primary", on_click=self._save_ok))
+        root.addLayout(hb2)
+
+    def _fill(self, order, hidden):
+        while self.lw.count():
+            self.lw.takeItem(0)
+        for k in order:
+            it = QListWidgetItem(_METRIC_LABELS.get(k, k))
+            it.setData(Qt.UserRole, k)
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Unchecked if k in hidden else Qt.Checked)
+            self.lw.addItem(it)
+
+    def _move(self, delta):
+        r = self.lw.currentRow()
+        nr = r + delta
+        if r < 0 or nr < 0 or nr >= self.lw.count():
+            return
+        it = self.lw.takeItem(r)
+        self.lw.insertItem(nr, it)
+        self.lw.setCurrentRow(nr)
+
+    def _reset(self):
+        self._fill(_OV_DEFAULT_ORDER, ())
+
+    def _save_ok(self):
+        order, hidden = [], []
+        for i in range(self.lw.count()):
+            it = self.lw.item(i)
+            k = it.data(Qt.UserRole)
+            if not k:
+                continue
+            order.append(k)
+            if it.checkState() != Qt.Checked:
+                hidden.append(k)
+        if order and len(hidden) >= len(order):
+            hidden = hidden[:len(order) - 1]      # 至少留一张卡
+        self._result = (order, hidden)
+        self.accept()
+
+
 class OverviewPage(Page):
     title = "概览"
 
@@ -133,6 +249,9 @@ class OverviewPage(Page):
         self._btn_report = btn("导出概览报告", on_click=self.export_report)
         self._btn_report.setToolTip("把当前检测结果导出成 HTML 报告（可直接打印成 PDF）")
         hl2.addWidget(self._btn_report, 0, Qt.AlignVCenter)
+        self._btn_cards = btn("卡片…", on_click=self.open_card_settings,
+                              tip="排序 / 隐藏概览页的指标卡片（重启后保持）")
+        hl2.addWidget(self._btn_cards, 0, Qt.AlignVCenter)
         self._hero_disk = None
         self._hero_disk_name = "系统盘"
         root.addWidget(hero)
@@ -165,15 +284,13 @@ class OverviewPage(Page):
         grid = QGridLayout(); grid.setSpacing(6)
         self._grid = grid
         self._metric_cols = 0    # 当前列数（3 或 2），_relayout_metrics 维护
-        self._metric_order = ["cpu", "mem", "gpu", "diskc", "ping", "trash"]
+        # 卡片排序 / 隐藏（#15）：读 state/overview_layout.json；没配过 = 默认顺序全显示
+        self._layout_order, self._layout_hidden = _ov_layout_load()
+        self._custom_layout = (bool(self._layout_hidden)
+                               or self._layout_order != list(_OV_DEFAULT_ORDER))
+        self._metric_order = [k for k in self._layout_order if k not in self._layout_hidden]
         metric_frames = []
-        for i, (key, label, unit, cls, acc, goto_key) in enumerate((
-                ("cpu",   "CPU",       "%",  "cpu",  "ACCENT_CPU", "cputune"),
-                ("mem",   "内存",      "",   "mem",  "ACCENT_MEM", "perf"),
-                ("gpu",   "GPU",       "",   "gpu",  "ACCENT_GPU", "gpu"),
-                ("diskc", "磁盘",       "%",  "disk", "ACCENT_DISK", "cleanup"),
-                ("ping",  "网络",    "Mbps", "net",  "ACCENT_NET", "network"),
-                ("trash", "垃圾待清理", "",  "warn", "WARN",       "cleanup"))):
+        for key, label, unit, cls, acc, goto_key in _METRIC_SPECS:
             f = QFrame(); f.setObjectName("StatCard")
             f.setProperty("metric", cls)      # QSS 域色顶线
             # 宽度由网格 columnStretch 均分，但**保留内容最小宽**（不要设 Ignored）：
@@ -295,8 +412,9 @@ class OverviewPage(Page):
                 "cls": cls,
                 "tween": NumberTween(v, fmt, parent=self),
             }
-            grid.addWidget(f, *_metric_pos(key, i, 3))
-            metric_frames.append(f)
+            if key in self._metric_order:          # 被隐藏的卡照常建（数据更新不崩），只是不进网格
+                grid.addWidget(f, *self._mpos(key, self._metric_order.index(key), 3))
+                metric_frames.append(f)
         for _c in range(3):
             grid.setColumnStretch(_c, 1)
         self._metric_cols = 3
@@ -763,6 +881,44 @@ class OverviewPage(Page):
         except (RuntimeError, AttributeError):
             pass                                 # 定时器回调时页面可能已被销毁
 
+    def _mpos(self, key, i, cols):
+        """指标卡的网格位置（#15）：自定义过排序/隐藏就不再套宽屏 2×2 仪表盘版式，
+        统一按顺序普通网格排（不然重排后位置仍被 _METRIC_DASH 钉死，识别不出顺序变化）。"""
+        if cols >= 3 and not self._custom_layout:
+            return _METRIC_DASH.get(key, (i // cols, i % cols, 1, 1))
+        return (i // cols, i % cols, 1, 1)
+
+    def open_card_settings(self):
+        """概览卡片设置（#15）：勾选显示 / 隐藏 + 上移 / 下移，落 state/overview_layout.json。"""
+        dlg = _CardLayoutDialog(self, list(self._layout_order), set(self._layout_hidden))
+        if dlg.exec() != QDialog.Accepted or not dlg._result:
+            return
+        order, hidden = dlg._result
+        self._apply_layout(order, hidden)
+        if not _ov_layout_save(self._layout_order, sorted(self._layout_hidden)):
+            warn(self, "保存失败", "布局没写进 WinToolbox_Data\\state\\overview_layout.json（目录不可写？）")
+
+    def _apply_layout(self, order, hidden):
+        """应用新的卡片顺序/隐藏并立即重排（也用于初始化后的恢复）。"""
+        allk = list(_OV_DEFAULT_ORDER)
+        o = [k for k in order if k in allk]
+        o += [k for k in allk if k not in o]
+        hid = set(hidden)
+        h = [k for k in o if k in hid]
+        if len(h) >= len(o):
+            h = h[:-1]                          # 至少留一张卡
+        self._layout_order = o
+        self._layout_hidden = set(h)
+        self._custom_layout = bool(h) or o != allk
+        self._metric_order = [k for k in o if k not in self._layout_hidden]
+        for k in allk:
+            cell = self.metrics[k]["cell"]
+            self._grid.removeWidget(cell)
+            cell.setVisible(k not in self._layout_hidden)
+        self._metric_cols = -1                  # 强制 _relayout_metrics 走一遍重排
+        self._relayout_metrics()
+        QTimer.singleShot(120, self._relayout_metrics_later)
+
     def _relayout_metrics(self):
         """响应式列数：宽屏 3 列 / 中屏 2 列 / 小屏（800×600 一类）1 列。
         左右并排根本放不下，降到 1 列，高度由整页滚动兜底。"""
@@ -785,7 +941,7 @@ class OverviewPage(Page):
         for i, k in enumerate(self._metric_order):
             cell = self.metrics[k]["cell"]
             self._grid.removeWidget(cell)
-            self._grid.addWidget(cell, *_metric_pos(k, i, cols))
+            self._grid.addWidget(cell, *self._mpos(k, i, cols))
         for c in range(3):
             self._grid.setColumnStretch(c, 1 if c < cols else 0)
 

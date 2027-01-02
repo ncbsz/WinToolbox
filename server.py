@@ -464,6 +464,8 @@ from services.inspect import (
     fmt_text as inspect_fmt_text,
     report_html as inspect_report_html,
     report_md as inspect_report_md,
+    inspect_history,
+    inspect_compare,
     _verdict_from_collect as inspect_verdict_from_collect,
     capacity_mismatch_text as inspect_capacity_mismatch,
 )

@@ -1051,8 +1051,11 @@ chk("_stub = QWidget()" in _ov_src and "_stub.hide()" in _ov_src,
     "隐藏桩 _stub 恢复（详细信息/存储分析移出可视区但喂值链保留）")
 chk("def _hub_ft_refresh" in _ov_src,
     "快捷入口脚注喂值链 _hub_ft_refresh 恢复")
-chk('_metric_order = ["cpu", "mem", "gpu", "diskc", "ping", "trash"]' in _ov_src,
-    "6 指标卡恢复（cpu/mem/gpu/diskc/ping/trash）")
+chk('_OV_DEFAULT_ORDER = [s[0] for s in _METRIC_SPECS]' in _src_app2
+    and '("trash", "垃圾待清理"' in _src_app2
+    and "for key, label, unit, cls, acc, goto_key in _METRIC_SPECS:" in _ov_src
+    and "self._metric_order = [k for k in self._layout_order" in _ov_src,
+    "6 指标卡恢复（cpu/mem/gpu/diskc/ping/trash，由 _METRIC_SPECS 派生）")
 chk("from version import APP_VER" in io.open(
         os.path.join(os.path.dirname(A.__file__), "pages", "overview.py"),
         encoding="utf-8").read(),
@@ -9793,6 +9796,56 @@ try:
         "优化页：列表标签 / 勾选框 tooltip / 应用确认框提示 三处都提示受保护")
 except Exception as _e126:
     chk(False, "126 断言异常：%r" % _e126)
+
+# ================= 127. 1.8 续四项（#9 / #5 / #15 / #20）=================
+try:
+    def _r127(*parts):
+        return io.open(os.path.join(_root, *parts), encoding="utf-8").read()
+
+    _ins_srv127 = _r127("services", "inspect.py")
+    _ins_pg127 = _r127("pages", "inspect.py")
+    _srv127 = _r127("server.py")
+    chk("def inspect_history(" in _ins_srv127 and "def inspect_compare(" in _ins_srv127
+        and "_inspect_hist_path" in _ins_srv127,
+        "#9 验机：services/inspect 提供 inspect_history / inspect_compare")
+    chk("inspect_history," in _srv127 and "inspect_compare," in _srv127,
+        "#9 验机：server 导出 inspect_history / inspect_compare")
+    chk("_cmp_prev" in _ins_pg127 and "S.inspect_compare(" in _ins_pg127
+        and "S.inspect_history(append=d)" in _ins_pg127 and "与上次对比" in _ins_pg127,
+        "#9 验机：页面先取上次基线再写历史，并渲染「与上次对比」卡")
+
+    import services.inspect as _I127
+    _rr127 = _I127.inspect_compare(
+        {"硬盘": {"data": [{"health": "Healthy"}], "errors": []}},
+        {"硬盘": {"data": [{"health": "Warning"}], "errors": []}})
+    chk(len(_rr127) == 1 and _rr127[0].get("kind") == "changed",
+        "#9 验机：inspect_compare 识别健康状态变化（实际 %r）" % (_rr127[:1],))
+
+    _dlg127 = _r127("pages", "dialogs.py")
+    chk("class IgnoreListDialog(QDialog)" in _dlg127 and "def _open_ignore_list" in _dlg127
+        and "排除列表…" in _dlg127 and "S.ignore_remove(" in _dlg127,
+        "#5 排除列表：ResidualDialog 有「排除列表…」入口 + IgnoreListDialog 可移除/清空")
+    chk("ignore_load," in _srv127 and "ignore_remove," in _srv127,
+        "#5 排除列表：server 导出 ignore_load / ignore_remove")
+
+    _ov127 = _r127("pages", "overview.py")
+    chk("_ov_layout_load" in _ov127 and "_ov_layout_save" in _ov127
+        and "overview_layout.json" in _ov127 and "class _CardLayoutDialog(QDialog)" in _ov127,
+        "#15 概览：卡片布局读写 state/overview_layout.json + 设置对话框")
+    chk("def open_card_settings(" in _ov127 and "def _apply_layout(" in _ov127
+        and "def _mpos(" in _ov127 and 'btn("卡片…"' in _ov127,
+        "#15 概览：hero 有「卡片…」入口，应用布局后重排（_apply_layout/_mpos）")
+    _ovp127 = win.pages.get("overview")
+    chk(_ovp127 is not None and hasattr(_ovp127, "_layout_order")
+        and hasattr(_ovp127, "_layout_hidden") and len(getattr(_ovp127, "_metric_order", [])) >= 1,
+        "#15 概览：运行时存在 _layout_order/_layout_hidden/_metric_order")
+
+    _ci127 = _r127("tools", "ci_deliver.py")
+    chk("def run_multiconfig(" in _ci127 and "multiconfig_sim.py" in _ci127
+        and '多分辨率矩阵' in _ci127 and "run_multiconfig)" in _ci127,
+        "#20 CI：ci_deliver 接入多分辨率矩阵（run_multiconfig 步骤，--skip-tests 时跳过）")
+except Exception as _e127:
+    chk(False, "127 断言异常：%r" % _e127)
 
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:

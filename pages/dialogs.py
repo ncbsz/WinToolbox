@@ -251,6 +251,8 @@ class ResidualDialog(QDialog):
         bar.addWidget(btn("忽略所选", on_click=self._ignore_selected,
                           tip="标记为「没问题」：以后全机扫描不再列出这些项 "
                               "（存在 WinToolbox_Data\\state\\ignore.json，可手动找回）"))
+        bar.addWidget(btn("排除列表…", on_click=self._open_ignore_list,
+                          tip="查看 / 移除已忽略的项（移除后下次扫描会重新检查）"))
         root.addLayout(bar)
 
         # --- 清单：单张表，勾选状态跟行走 ---
@@ -355,6 +357,10 @@ class ResidualDialog(QDialog):
         self._sync_sel()
 
     # ---------- 清单填充 / 过滤 / 选择 ----------
+
+    def _open_ignore_list(self):
+        """打开排除列表管理（#5）：看 / 移除「忽略所选」记下的项。"""
+        IgnoreListDialog(self).exec()
 
     def _ignore_selected(self):
         """把勾选的行加入忽略列表（下次全机扫描不再列出）。"""
@@ -847,6 +853,82 @@ def _app_pixmap(it, size=72):
         return pm if (pm is not None and not pm.isNull()) else None
     except Exception:                                        # noqa: BLE001
         return None
+
+
+class IgnoreListDialog(QDialog):
+    """排除列表管理（#5）：查看 / 移除「忽略所选」记下的残留项。
+
+    落盘就是 WinToolbox_Data\\state\\ignore.json（S.ignore_load / S.ignore_remove）；
+    残留扫描会按 kind:key 过滤这些项，所以移除后下次扫描会重新检查。
+    """
+
+    KIND_LABEL = {"dir": "目录", "file": "文件", "reg": "注册表",
+                  "cred": "凭据", "task": "任务"}
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("排除列表")
+        self.resize(760, 480)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 14, 16, 14)
+        root.setSpacing(8)
+        tip = QLabel("扫描残留时会忽略下列项（来自「忽略所选」）；移除后下次扫描会重新检查。")
+        tip.setObjectName("Muted")
+        tip.setWordWrap(True)
+        root.addWidget(tip)
+        self.tbl = make_table(["类型", "内容"], multi=True)
+        self.tbl.set_empty_text("排除列表是空的 —— 扫描时会列出全部残留项。")
+        root.addWidget(self.tbl, 1)
+        self.lb_n = QLabel("")
+        self.lb_n.setObjectName("Muted")
+        root.addWidget(self.lb_n)
+        hb = QHBoxLayout()
+        self.btn_rm = btn("移除所选", on_click=self._remove_selected)
+        hb.addWidget(self.btn_rm)
+        self.btn_clear = btn("清空全部", "Danger", on_click=self._clear_all)
+        hb.addWidget(self.btn_clear)
+        hb.addStretch(1)
+        hb.addWidget(btn("关闭", on_click=self.accept))
+        root.addLayout(hb)
+        self._reload()
+
+    def _reload(self):
+        items = list(S.ignore_load() or [])
+        rows = [[self.KIND_LABEL.get(str(it.get("kind") or ""), str(it.get("kind") or "")),
+                 str(it.get("key") or "")] for it in items]
+        fill_table(self.tbl, rows)
+        self.lb_n.setText("共 %d 项" % len(items))
+        self.btn_rm.setEnabled(bool(items))
+        self.btn_clear.setEnabled(bool(items))
+
+    def _remove_selected(self):
+        items = list(S.ignore_load() or [])
+        rows = sorted({i.row() for i in self.tbl.selectedIndexes()})
+        if not rows:
+            return info(self, "先选中要移除的项。")
+        ok = 0
+        for r in rows:
+            if 0 <= r < len(items):
+                if S.ignore_remove(items[r].get("kind") or "", items[r].get("key") or ""):
+                    ok += 1
+        if not ok:
+            return warn(self, "移除失败（配置目录不可写？）")
+        info(self, "已移除 %d 项，下次扫描会重新检查。" % ok)
+        self._reload()
+
+    def _clear_all(self):
+        items = list(S.ignore_load() or [])
+        if not items:
+            return
+        if not confirm(self, "清空排除列表",
+                       "将移除全部 %d 项，下次扫描会重新检查它们。" % len(items), danger=True):
+            return
+        ok = 0
+        for it in items:
+            if S.ignore_remove(it.get("kind") or "", it.get("key") or ""):
+                ok += 1
+        info(self, "已清空排除列表（%d 项）。" % ok)
+        self._reload()
 
 
 class SoftwareDetailDialog(QDialog):

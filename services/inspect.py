@@ -763,3 +763,91 @@ def report_md(d):
         lines.append("```")
         lines.append("")
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- 检测历史 + 两次对比（#9）
+def _inspect_hist_path():
+    """验机历史文件：WinToolbox_Data/state/inspect_history.json（最近 10 次）。"""
+    return os.path.join(_srv().DATA_ROOT, "state", "inspect_history.json")
+
+
+def inspect_history(append=None, keep=10):
+    """读/追加验机历史：[{"ts", "sections"}, ...]。
+
+    读坏了当没有（刻意静默）；写不进去也静默（历史只是对比参考，
+    任何异常都不该让检测本身失败）。同一 ts 重复检测只留最后一条。
+    """
+    path = _inspect_hist_path()
+    data = []
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, list):
+            data = []
+    except (OSError, ValueError):
+        data = []                      # 刻意静默：历史坏了就当没有
+    if append is not None:
+        ts = append.get("ts") or time.strftime("%Y-%m-%d %H:%M:%S")
+        rec = {"ts": ts, "sections": append.get("sections") or {}}
+        if data and isinstance(data[-1], dict) and data[-1].get("ts") == ts:
+            data[-1] = rec             # 同一秒重复检测只留最后一条
+        else:
+            data.append(rec)
+        data = data[-max(2, int(keep)):]
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False)
+            os.replace(tmp, path)      # 原子写
+        except OSError:
+            pass                       # 写不进去也不该让检测失败
+    return data
+
+
+def _flat_leaves(obj, prefix, out):
+    """把（已本地化的）分区数据摊平成 {路径: 叶子值}，列表用 [i]、字典用 . 连接。"""
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            _flat_leaves(v, ("%s.%s" % (prefix, k)) if prefix else str(k), out)
+    elif isinstance(obj, (list, tuple)):
+        for i, v in enumerate(obj):
+            _flat_leaves(v, "%s[%d]" % (prefix, i), out)
+    else:
+        out[prefix] = obj
+
+
+def _cmp_disp(v):
+    if v is None or v == "":
+        return "—"
+    if isinstance(v, bool):
+        return "是" if v else "否"
+    return str(v)
+
+
+def inspect_compare(prev_sections, cur_sections):
+    """对比两次 collect() 的分区数据 → 差异行 [{"path","old","new","kind"}]。
+
+    kind = changed / added / removed。先 localize_section()：隐藏字段不参与、
+    值带中文单位（与页面/导出口径一致）。空值统一显示「—」。任何异常吞掉返回 []
+    （对比失败不能影响检测本身）。
+    """
+    try:
+        a, b = {}, {}
+        for name, sect in (prev_sections or {}).items():
+            _flat_leaves(localize_section((sect or {}).get("data")), str(name), a)
+        for name, sect in (cur_sections or {}).items():
+            _flat_leaves(localize_section((sect or {}).get("data")), str(name), b)
+        rows = []
+        for k in sorted(set(a) | set(b)):
+            if k not in a:
+                rows.append({"path": k, "old": "—", "new": _cmp_disp(b.get(k)), "kind": "added"})
+            elif k not in b:
+                rows.append({"path": k, "old": _cmp_disp(a.get(k)), "new": "—", "kind": "removed"})
+            else:
+                oa, ob = _cmp_disp(a.get(k)), _cmp_disp(b.get(k))
+                if oa != ob:
+                    rows.append({"path": k, "old": oa, "new": ob, "kind": "changed"})
+        return rows
+    except Exception:
+        return []

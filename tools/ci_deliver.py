@@ -17,6 +17,7 @@
 import argparse
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -39,6 +40,7 @@ BASE = os.path.dirname(ROOT)                        # D:\\桌面\\电脑调试�
 AUDIT_TIMEOUT = 900
 REGRESS_TIMEOUT = 1800
 SMOKE_BTN_TIMEOUT = 600
+MULTICONFIG_TIMEOUT = 1800
 BUILD_TIMEOUT = 1800
 MAX_EXE_MB = 40
 
@@ -210,6 +212,33 @@ def run_smoke_buttons():
     return m.group(0)
 
 
+def run_multiconfig():
+    """多分辨率 × 深浅主题矩阵（#20）：1366×728 / 1600×860 / 1920×1000 / 1280×690 / 2560×1300 逐页加载检查。
+
+    判据：rc==0，输出含「合计：N/M 通过，0 失败」，且无 [FAIL]。
+    段错误 flaky 自愈（同 run_regress / run_smoke_buttons）：rc≠0 且无 [FAIL] → 自动重试一次。
+    """
+    def _run():
+        rc, out = _run_cmd([PY, "-u", os.path.join("tests", "multiconfig_sim.py")],
+                           MULTICONFIG_TIMEOUT)
+        try:
+            os.remove(os.path.join(ROOT, "tests", "_multiconfig_result.txt"))
+        except OSError:
+            pass
+        return rc, out
+
+    rc, out = _run()
+    if rc not in (0, -1) and "[FAIL]" not in out:
+        _log("⚠️ 多分辨率矩阵进程异常退出（rc=%d）且无 [FAIL]，疑似 flaky 段错误，重试一次..." % rc)
+        rc, out = _run()
+    m = re.search(r"合计：\d+/\d+ 通过，0 失败", out)
+    if rc != 0 or "[FAIL]" in out or not m:
+        _log("多分辨率矩阵输出尾部：\n" + out[-1600:])
+        raise RuntimeError("多分辨率矩阵未通过（rc=%d）" % rc)
+    _log("多分辨率矩阵通过（%s）" % m.group(0))
+    return m.group(0)
+
+
 def run_build(tmp):
     upx = build_exe.ensure_upx()
     _log("UPX：%s" % upx)
@@ -313,11 +342,12 @@ def main():
         return
 
     if args.skip_tests:
-        _log("\n⚠️  --skip-tests：跳过代码审计 / 回归 / 按钮穷举 —— 本交付物未跑测试！")
+        _log("\n⚠️  --skip-tests：跳过代码审计 / 回归 / 按钮穷举 / 多分辨率矩阵 —— 本交付物未跑测试！")
     else:
         _step("代码审计", run_audit)
         _step("回归测试", run_regress)
         _step("按钮穷举冒烟", run_smoke_buttons)
+        _step("多分辨率矩阵", run_multiconfig)
 
     tmp = tempfile.mkdtemp(prefix="wtb_ci_")
     _log("临时构建目录：%s" % tmp)
@@ -347,7 +377,7 @@ def main():
     if args.skip_tests:
         _log("  测试：已跳过（--skip-tests）")
     else:
-        _log("  测试：审计 + 回归 + 按钮穷举 均已通过")
+        _log("  测试：审计 + 回归 + 按钮穷举 + 多分辨率矩阵 均已通过")
     _log("交付完成")
 
 

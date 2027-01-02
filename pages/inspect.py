@@ -105,6 +105,7 @@ class InspectPage(Page):
         root.addStretch(1)
 
         self._data = None
+        self._cmp_prev = None      # 上一次检测（#9：与上次对比）
 
     def refresh(self):
         # 进页不自动跑（磁盘 SMART 要 1~2s 的 PowerShell 往返），等用户点「开始检测」。
@@ -127,6 +128,15 @@ class InspectPage(Page):
         self.btn_go.setEnabled(True)
         self.win.idle()
         self._data = d
+        # 先取上次历史做对比基线，再把本次写进历史（inspect_history 读坏/写坏都静默）
+        self._cmp_prev = None
+        try:
+            hist = S.inspect_history()
+            if hist and isinstance(hist[-1], dict) and hist[-1].get("ts") != (d or {}).get("ts"):
+                self._cmp_prev = hist[-1]
+            S.inspect_history(append=d)
+        except Exception:
+            self._cmp_prev = None
         verdict = self._judge_from(d)
         self._paint(verdict)
 
@@ -186,6 +196,22 @@ class InspectPage(Page):
         v.addWidget(notice(
             "不做烤机 / 压力测试、不诊断显存、不判矿卡（只看 SMART 与外观）。", "info"))
         self.sec_box.addWidget(f)
+        # 与上次对比（#9）：第一次检测没有历史就不显示这张卡
+        prev = self._cmp_prev
+        if isinstance(prev, dict):
+            rows = S.inspect_compare(prev.get("sections") or {}, sections)
+            f2, v2 = card("与上次对比（%s）" % (prev.get("ts") or "上次"))
+            if rows:
+                v2.addWidget(notice("与上次检测相比有 %d 处变化：" % len(rows), "info"))
+                for r in rows[:15]:
+                    lb = QLabel("%s：%s → %s" % (r["path"], r["old"], r["new"]))
+                    lb.setWordWrap(True)
+                    v2.addWidget(lb)
+                if len(rows) > 15:
+                    v2.addWidget(notice("另有 %d 处差异未逐条列出。" % (len(rows) - 15), "info"))
+            else:
+                v2.addWidget(notice("与上次检测一致，没有变化。", "info"))
+            self.sec_box.addWidget(f2)
 
     def _clear_sections(self):
         while self.sec_box.count():
