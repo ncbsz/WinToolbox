@@ -65,6 +65,8 @@ class HealthCheckPage(Page):
         v1.addLayout(row)
         r1 = QHBoxLayout()
         r1.addWidget(btn("重新体检", "Primary", on_click=self.reload))
+        r1.addWidget(btn("一键修复并复检", on_click=self.loop_fix,
+                         tip="先自动建系统快照 → 修复所有可自修项 → 再体检一次做前后对比"))
         r1.addWidget(btn("导出报告", on_click=self.export_report))
         r1.addWidget(btn("权重", on_click=self.open_weights))
         r1.addStretch(1)
@@ -105,10 +107,32 @@ class HealthCheckPage(Page):
         v3.addWidget(self.lb_deep)
         root.addWidget(f3)
 
+        # 修复闭环（H2）：一键修复前自动快照 → 修复 → 复检 → 可回滚 / 可导出报告
+        f4, v4 = card("修复闭环")
+        v4.addWidget(notice("一键修复前自动建快照并复检对比，可回滚到修复前。", "info"))
+        self._loop_rec = None
+        self.lb_loop = QLabel("尚未执行过修复闭环")
+        self.lb_loop.setObjectName("Muted")
+        self.lb_loop.setWordWrap(True)
+        v4.addWidget(self.lb_loop)
+        h4 = QHBoxLayout()
+        self.btn_loop_rollback = btn("回滚到修复前", "Danger",
+                                     on_click=self.loop_rollback)
+        self.btn_loop_report = btn("导出闭环报告", on_click=self.export_loop_report)
+        self.btn_loop_rollback.setEnabled(False)
+        self.btn_loop_report.setEnabled(False)
+        h4.addWidget(self.btn_loop_rollback)
+        h4.addWidget(self.btn_loop_report)
+        h4.addStretch(1)
+        v4.addLayout(h4)
+        root.addWidget(f4)
+
         self.progress.connect(self._on_progress)
 
     # ---------- 生命周期 ----------
     def refresh(self):
+        self._loop_rec = S.health_loop_last()
+        self._paint_loop()
         self.win.busy("正在体检…")
         weights = health_weights_get(self.win.settings)
         Tasks.run(self,
@@ -366,3 +390,85 @@ class HealthCheckPage(Page):
         r = r or {}
         info(self, "完成" if r.get("ok") else "未完成", r.get("msg") or "")
         self.reload()
+
+    # ---------- 修复闭环（H2） ----------
+    def _paint_loop(self):
+        rec = getattr(self, "_loop_rec", None)
+        has = bool(rec)
+        self.btn_loop_rollback.setEnabled(has and bool(rec.get("snap_id")))
+        self.btn_loop_report.setEnabled(has)
+        if not has:
+            self.lb_loop.setText("尚未执行过修复闭环")
+            return
+        b, a = rec.get("before") or {}, rec.get("after") or {}
+        self.lb_loop.setText(
+            "最近一次：%s · 得分 %s → %s · 修复 %d / 失败 %d / 需手工 %d · 快照 %s"
+            % (rec.get("time") or "", b.get("score", "--"), a.get("score", "--"),
+               len(rec.get("fixed") or []), len(rec.get("failed") or []),
+               len(rec.get("skipped") or []), rec.get("snap_id") or "未创建"))
+
+    def loop_fix(self):
+        if not self.win.admin_mode:
+            return self.win._warn_readonly()
+        if not confirm(self, "一键修复并复检",
+                       "将自动修复所有可自动修复的问题，并重新体检一次做前后对比。\n"
+                       "修复前会先创建系统快照，可随时回滚到修复前。\n\n确认执行？",
+                       danger=True):
+            return
+        self.win.busy("正在修复并复检…")
+        weights = health_weights_get(self.win.settings)
+        Tasks.run(self, lambda: S.health_loop_fix(weights=weights), self._loop_done,
+                  on_fail=lambda m: (self.win.idle(), warn(self, m))[1])
+
+    def _loop_done(self, rec):
+        self.win.idle()
+        rec = rec or {}
+        self._loop_rec = rec
+        self._paint_loop()
+        b, a = rec.get("before") or {}, rec.get("after") or {}
+        info(self, "修复闭环完成",
+             "修复 %d 项，失败 %d 项，需到对应页面处理 %d 项\n得分：%s → %s（%s → %s）\n修复前快照：%s"
+             % (len(rec.get("fixed") or []), len(rec.get("failed") or []),
+                len(rec.get("skipped") or []), b.get("score", "--"), a.get("score", "--"),
+                b.get("grade") or "--", a.get("grade") or "--",
+                rec.get("snap_id") or ("未创建（%s）" % (rec.get("snap_err") or ""))))
+        self.reload()
+
+    def loop_rollback(self):
+        rec = getattr(self, "_loop_rec", None)
+        if not rec:
+            return info(self, "还没有可回滚的修复记录。")
+        if not self.win.admin_mode:
+            return self.win._warn_readonly()
+        if not confirm(self, "回滚修复",
+                       "将回滚到 %s 修复前的系统快照：\n快照：%s\n\n确认回滚？"
+                       % (rec.get("time") or "", rec.get("snap_id") or ""), danger=True):
+            return
+        self.win.busy("正在回滚…")
+
+        def done(r):
+            self.win.idle()
+            r = r or {}
+            if r.get("ok"):
+                info(self, "回滚完成", r.get("msg") or "")
+            else:
+                warn(self, r.get("msg") or "回滚未全部成功")
+            self.reload()
+
+        Tasks.run(self, lambda: S.health_loop_rollback(rec), done,
+                  on_fail=lambda m: (self.win.idle(), warn(self, m))[1])
+
+    def export_loop_report(self):
+        rec = getattr(self, "_loop_rec", None) or S.health_loop_last()
+        if not rec:
+            return info(self, "还没有修复闭环记录，先点「一键修复并复检」。")
+        p, _f = QFileDialog.getSaveFileName(self, "导出闭环报告", "体检修复闭环报告.md",
+                                            "Markdown (*.md)")
+        if not p:
+            return
+        try:
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(S.health_loop_report_md(rec))
+            info(self, "已导出闭环报告：%s" % p)
+        except OSError as e:
+            warn(self, "导出失败：%s" % e)

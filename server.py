@@ -437,6 +437,39 @@ from services.journal import (
     restore_rules,
 )
 
+# 1.8 高难档（H1~H5）：规则库在线更新 / 体检闭环 / 场景模式 / 定时自动化 / 历史趋势
+from services.ruleupdate import (
+    local_rules_info as rules_local_info,
+    validate_rules as rules_validate,
+    check_rules_update as rules_check_update,
+    apply_rules_update as rules_apply_update,
+)
+from services.healthloop import (
+    health_loop_fix,
+    health_loop_last,
+    health_loop_rollback,
+    health_loop_report_md,
+)
+from services.scenes import (
+    scene_list,
+    scene_active,
+    scene_apply,
+    scene_exit,
+)
+from services.automation import (
+    automation_tasks,
+    automation_save,
+    automation_run_now,
+    automation_run_task,
+    automation_tick,
+    automation_next_run,
+)
+from services.trend import (
+    trend_sample,
+    trend_read,
+    trend_summary,
+)
+
 # 撤销中心（1.6 / R05）：批次索引 + 适配器表。**只记账，不自己写系统** ——
 # 所有还原都转发到上面这些既有函数，写回逻辑只存在一份。
 # 两套名字都导出：短名（设计文档 §3.1 的 `batch_begin`）与长名
@@ -14853,6 +14886,9 @@ def _cache_targets():
          "path": os.path.join(DATA_ROOT, "smart_history.json"), "note": "SMART 采样历史"},
         {"id": "disk_health", "name": "磁盘健康度曲线", "kind": "file", "path": DISK_HIST,
          "note": "state\\disk_health.json 采样点"},
+        {"id": "trend", "name": "历史趋势采样", "kind": "file",
+         "path": os.path.join(DATA_ROOT, "state", "trend.jsonl"),
+         "note": "state\\trend.jsonl 每分钟 CPU/内存/磁盘采样"},
     ]
 
 

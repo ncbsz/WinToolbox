@@ -277,6 +277,13 @@ class SettingsPage(Page):
         v5.addWidget(self.lb_perf)
         root.addWidget(f5)
 
+        # ---- 规则库在线更新（H1）+ 定时自动化（H4）：两张 1.8 新卡 ----
+        from pages.autocards import make_rule_update_card, make_automation_card
+        self._rule_card, self._rule_api = make_rule_update_card(self)
+        root.addWidget(self._rule_card)
+        self._auto_card, self._auto_api = make_automation_card(self)
+        root.addWidget(self._auto_card)
+
         # ---- 系统修复：重启进「高级启动」（Windows 修复菜单） ----
         # 从「CPU 调试」页迁过来的：它是系统级修复入口，不是 CPU 功能，
         # 放「设置」页和「关于」挨着更合理。
@@ -490,6 +497,12 @@ class SettingsPage(Page):
             self.load_backups()
         if hasattr(self, "tb_cache"):
             self.paint_cache()
+        for _api in (getattr(self, "_rule_api", None), getattr(self, "_auto_api", None)):
+            if _api:
+                try:
+                    _api["refresh"]()
+                except Exception:
+                    pass
 
     def paint_cache(self, *_a):
         """刷新缓存清单（只列存在的缓存项；整目录/整文件可删）。"""

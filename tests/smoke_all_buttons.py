@@ -283,6 +283,21 @@ STUBS = {
     # Hosts 编辑器写操作（apply/添加分组/恢复默认）——都是真写 System32 的，必须桩
     "hosts_write": {"ok": True, "msg": "stub", "backup": ""},
     "hosts_restore_default": {"ok": True, "msg": "stub", "backup": ""},
+    # 1.8 高难档（H1~H5）：联网 / 写状态文件 / 写系统 一律桩掉，不碰用户数据
+    "automation_save": True,
+    "automation_run_now": {"ok": True, "msg": "stub"},
+    "automation_run_task": {"ok": True, "msg": "stub"},
+    "rules_check_update": {"ok": False, "local_version": "", "local_count": 0,
+                           "remote_version": "", "remote_count": 0, "has_new": False,
+                           "via": "", "err": "stub", "tried": []},
+    "rules_apply_update": {"ok": True, "msg": "stub"},
+    "health_loop_fix": {"time": "2027-01-02 00:00:00", "snap_id": "", "snap_err": "",
+                        "before": {"score": 80, "grade": "", "issues": 0},
+                        "after": {"score": 80, "grade": "", "issues": 0},
+                        "fixed": [], "failed": [], "skipped": []},
+    "health_loop_rollback": {"ok": True, "msg": "stub"},
+    "scene_apply": {"ok": True, "msg": "stub"},
+    "scene_exit": {"ok": True, "msg": "stub"},
 }
 for fn, ret in STUBS.items():
     if hasattr(S, fn):

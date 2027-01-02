@@ -301,6 +301,21 @@ STUBS = {
     # 保持唤醒（防睡眠）写操作打桩
     "sleep_timeout_set": {"ok": True, "ac": 0, "dc": 0, "backup": "", "msg": "stub"},
     "sleep_timeout_restore": {"ok": True, "ac": 300, "dc": 600, "msg": "stub"},
+    # 1.8 高难档（H1~H5）：联网 / 写状态文件 / 写系统 一律桩掉，不碰用户数据
+    "automation_save": True,
+    "automation_run_now": {"ok": True, "msg": "stub"},
+    "automation_run_task": {"ok": True, "msg": "stub"},
+    "rules_check_update": {"ok": False, "local_version": "", "local_count": 0,
+                           "remote_version": "", "remote_count": 0, "has_new": False,
+                           "via": "", "err": "stub", "tried": []},
+    "rules_apply_update": {"ok": True, "msg": "stub"},
+    "health_loop_fix": {"time": "2027-01-02 00:00:00", "snap_id": "", "snap_err": "",
+                        "before": {"score": 80, "grade": "", "issues": 0},
+                        "after": {"score": 80, "grade": "", "issues": 0},
+                        "fixed": [], "failed": [], "skipped": []},
+    "health_loop_rollback": {"ok": True, "msg": "stub"},
+    "scene_apply": {"ok": True, "msg": "stub"},
+    "scene_exit": {"ok": True, "msg": "stub"},
 }
 for fn, ret in STUBS.items():
     if hasattr(S, fn):

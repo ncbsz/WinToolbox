@@ -152,6 +152,8 @@ def _pi_static_imports():
     import pages.syshub            # noqa: F401  1.7 系统调试大类入口
     import pages.piles             # noqa: F401  1.7 其余 4 个大类入口（硬/网/安/软）
     import pages.settings          # noqa: F401
+    import pages.autocards         # noqa: F401  1.8 设置页两张新卡（规则库更新 / 定时自动化）
+    import pages.trenddlg         # noqa: F401  1.8 历史趋势窗口
     import floatwin                # noqa: F401  1.7 悬浮窗（app 里是函数内 import）
 
 
@@ -2723,8 +2725,47 @@ def main():
     _nq_timer.timeout.connect(w._net_quality_tick)
     _nq_timer.start(600000)
     QTimer.singleShot(40000, w._net_quality_tick)
+    # 历史趋势采样（H5）：启动 35 秒后第一拍，之后每 60 秒一条（写 state\trend.jsonl）。
+    # 与自动化一样放 main()：回归测试反复建窗口时不该每次起一个采样器。
+    try:
+        from services import trend as _trend_mod
+        _trend_timer = QTimer(w)
+        _trend_timer.timeout.connect(_trend_mod.trend_sample)
+        _trend_timer.start(60000)
+        QTimer.singleShot(35000, _trend_mod.trend_sample)
+    except Exception:
+        pass
+    # 定时自动化（H4）：每 60 秒查一次到点任务；后台线程跑，不卡界面。
+    _auto_timer = QTimer(w)
+    _auto_timer.timeout.connect(lambda: _auto_tick(w))
+    _auto_timer.start(60000)
+    QTimer.singleShot(20000, lambda: _auto_tick(w))
 
     sys.exit(app.exec())
+
+
+def _auto_tick(win):
+    """定时自动化的一次检查（后台线程）：只跑「到点且启用」的任务。"""
+    if getattr(win, "_auto_busy", False):
+        return
+    win._auto_busy = True
+
+    def _work():
+        try:
+            from services import automation as _am
+            _am.automation_tick()
+        except Exception:
+            pass                    # 刻意静默：定时任务失败不能影响主程序
+        finally:
+            try:
+                win._auto_busy = False
+            except Exception:
+                pass
+
+    try:
+        threading.Thread(target=_work, daemon=True).start()
+    except Exception:
+        win._auto_busy = False
 
 
 if __name__ == "__main__":

@@ -1204,7 +1204,11 @@ class OverviewPage(Page):
         c2.addWidget(r["frame"]); ref.update({"opt_sub": r["sub"]})
 
         r = make_row("tools", "系统快照", "点击查看 / 回滚系统快照", "打开",
-                     click=lambda: self.win.goto("snapshot"), last=True)
+                     click=lambda: self.win.goto("snapshot"))
+        c2.addWidget(r["frame"])
+
+        r = make_row("performance", "历史趋势", "近 24 小时 CPU / 内存 / 磁盘占用", "查看",
+                     click=self._open_trends, last=True)
         c2.addWidget(r["frame"])
 
         # ===== 外观 =====
@@ -1225,6 +1229,14 @@ class OverviewPage(Page):
         # ===== 底部松手（参考 A 无底部按钮栏：体检/导出入口在「系统体检」行与右键/导出报告已有）
         lay.addStretch(1)
         self._ref_sync()
+
+    def _open_trends(self):
+        """历史趋势窗口（H5）：读 state\\trend.jsonl 画 CPU / 内存 / 系统盘折线。"""
+        try:
+            from pages.trenddlg import TrendDialog
+            TrendDialog(self).exec()
+        except Exception as e:                 # noqa: BLE001 对话框打不开不能掀翻概览页
+            print("[overview] TrendDialog: %r" % (e,))
 
     def _ref_on_theme(self, on):
         """参考 A 的月光开关：切浅色 / 深色主题。"""

@@ -7082,9 +7082,9 @@ try:
     _sc = S.cache_scan()
     _ids = [it.get("id") for it in (_sc.get("items") or [])]
     chk(_sc.get("ok") and _ids == ["log", "diag", "reports", "net_quality",
-                                   "battery_history", "smart_history", "disk_health"]
+                                   "battery_history", "smart_history", "disk_health", "trend"]
         and all(("size" in it and "files" in it and "exists" in it) for it in _sc["items"]),
-        "cache_scan：7 类白名单缓存（日志/诊断包/报告/4 份历史采样）+ size/files/exists")
+        "cache_scan：8 类白名单缓存（日志/诊断包/报告/4 份历史采样 + 趋势采样）+ size/files/exists")
     _sp = win.pages.get("settings")
     chk(_sp is not None and hasattr(_sp, "tb_cache") and hasattr(_sp, "paint_cache")
         and hasattr(_sp, "clean_cache") and getattr(_sp, "btn_cache_clean", None) is not None,
@@ -9874,6 +9874,192 @@ try:
         "#128 概览 UI：旧 page_scroll 隐藏、新 _ref_scroll 可见")
 except Exception as _e128:
     chk(False, "128 断言异常：%r" % _e128)
+
+# ================= 129. 1.8 高难档 H1~H5（规则库在线更新 / 修复闭环 / 场景模式 / 定时自动化 / 历史趋势）=================
+try:
+    def _r129(*parts):
+        return io.open(os.path.join(_root, *parts), encoding="utf-8").read()
+
+    import tempfile as _tf129
+    import shutil as _sh129
+    import services.ruleupdate as _RU129
+    import services.healthloop as _HL129
+    import services.scenes as _SC129
+    import services.automation as _AM129
+    import services.trend as _TR129
+    _tmp129 = _tf129.mkdtemp(prefix="wtb129_")
+    try:
+        _srv129 = _r129("server.py")
+        for _sym in ("rules_check_update", "rules_apply_update", "health_loop_fix",
+                     "scene_list", "scene_apply", "scene_exit", "automation_tick",
+                     "automation_next_run", "trend_sample", "trend_summary"):
+            chk(_sym in _srv129, "#129 server 导出 %s" % _sym)
+
+        # ---- H1 规则库在线更新 ----
+        chk("def check_rules_update(" in _r129("services", "ruleupdate.py")
+            and "def apply_rules_update(" in _r129("services", "ruleupdate.py")
+            and "def validate_rules(" in _r129("services", "ruleupdate.py"),
+            "#129 H1 ruleupdate：校验 / 检查 / 应用 三个函数存在")
+        chk(_RU129.validate_rules({"version": "9.9", "rules": []})[0] is False,
+            "#129 H1 validate_rules 拒绝空规则库")
+        chk(_RU129.validate_rules({"version": "9.9", "rules": [{"id": "a"}, {"id": "a"}]})[0] is False,
+            "#129 H1 validate_rules 拒绝重复 id")
+        chk(_RU129.validate_rules({"version": "9.9", "rules": [{"id": "a", "optimize": [], "restore": []}]})[0] is True,
+            "#129 H1 validate_rules 接受合法规则库")
+        _old_rf, _old_rb = _RU129.RULES_FILE, _RU129.RULES_BACKUP_DIR
+        _old_lw129 = _RU129.log_write
+        _RU129.log_write = lambda *a, **k: None      # 审计不往真实日志里写测试记录
+        try:
+            _RU129.RULES_FILE = os.path.join(_tmp129, "rules.json")
+            _RU129.RULES_BACKUP_DIR = os.path.join(_tmp129, "bk")
+            with open(_RU129.RULES_FILE, "w", encoding="utf-8") as _f:
+                json.dump({"version": "1.8", "rules": [{"id": "x", "optimize": [], "restore": []}]}, _f)
+            _ra129 = _RU129.apply_rules_update({"version": "1.9", "rules": [
+                {"id": "y", "optimize": [], "restore": []},
+                {"id": "z", "optimize": [], "restore": []}]})
+            chk(_ra129.get("ok") and _ra129.get("count") == 2
+                and _ra129.get("backup") and os.path.isfile(_ra129["backup"])
+                and _RU129.local_rules_info().get("version") == "1.9",
+                "#129 H1 apply_rules_update：先备份旧文件、原子替换、回读版本 1.9")
+            chk(_RU129.apply_rules_update({"version": "2.0", "rules": []}).get("ok") is False,
+                "#129 H1 apply_rules_update 拒绝非法规则库（不覆盖）")
+        finally:
+            _RU129.RULES_FILE, _RU129.RULES_BACKUP_DIR = _old_rf, _old_rb
+            _RU129.log_write = _old_lw129
+
+        # ---- H2 修复闭环 ----
+        _hl_pg129 = _r129("pages", "healthcheck.py")
+        chk("def loop_fix(" in _hl_pg129 and "def loop_rollback(" in _hl_pg129
+            and "def export_loop_report(" in _hl_pg129 and "S.health_loop_fix(" in _hl_pg129,
+            "#129 H2 体检页：一键修复并复检 / 回滚 / 导出闭环报告 三方法齐备")
+        chk("def health_loop_fix(" in _r129("services", "healthloop.py")
+            and "snapshot_capture(" in _r129("services", "healthloop.py")
+            and "def health_loop_rollback(" in _r129("services", "healthloop.py")
+            and "def health_loop_report_md(" in _r129("services", "healthloop.py"),
+            "#129 H2 healthloop：修复前快照 + 复检 + 回滚 + 报告")
+        _old_lf = _HL129.LOOP_FILE
+        try:
+            _HL129.LOOP_FILE = os.path.join(_tmp129, "loop.json")
+            chk(_HL129.health_loop_last() is None, "#129 H2 无记录时 health_loop_last 返回 None")
+            _rec129 = {"time": "2027-01-02 10:00:00", "snap_id": "s1",
+                       "before": {"score": 70, "grade": "一般", "issues": 2},
+                       "after": {"score": 90, "grade": "良好", "issues": 0},
+                       "fixed": [{"name": "DNS 响应偏慢", "msg": "已设置"}],
+                       "failed": [], "skipped": []}
+            with open(_HL129.LOOP_FILE, "w", encoding="utf-8") as _f:
+                json.dump([_rec129], _f, ensure_ascii=False)
+            _md129 = _HL129.health_loop_report_md()
+            chk(_HL129.health_loop_last().get("snap_id") == "s1"
+                and "得分 70" in _md129 and "DNS 响应偏慢" in _md129,
+                "#129 H2 闭环记录读写 + 报告包含前后分数与修复项")
+        finally:
+            _HL129.LOOP_FILE = _old_lf
+
+        # ---- H3 场景模式 ----
+        chk("def scene_apply(" in _r129("services", "scenes.py")
+            and "def scene_exit(" in _r129("services", "scenes.py")
+            and "snapshot_and_apply(" in _r129("services", "scenes.py")
+            and "snapshot_restore(" in _r129("services", "scenes.py"),
+            "#129 H3 scenes：套用走 snapshot_and_apply、退出走 snapshot_restore")
+        _sc_pg129 = _r129("pages", "optimize.py")
+        chk("场景模式" in _sc_pg129 and "def _scene_apply(" in _sc_pg129
+            and "def _scene_exit(" in _sc_pg129 and "S.scene_list()" in _sc_pg129,
+            "#129 H3 优化页：场景模式卡 + 套用/退出方法")
+        _old_ss = _SC129.SCENE_STATE
+        try:
+            _SC129.SCENE_STATE = os.path.join(_tmp129, "scene.json")
+            _slist129 = S.scene_list()
+            chk(len(_slist129) == 4 and all(x["rule_count"] > 0 and not x["missing"] for x in _slist129),
+                "#129 H3 四个场景的规则 id 全部存在于 rules.json（%r）"
+                % [(x["id"], x["rule_count"]) for x in _slist129])
+            chk(_SC129.scene_active() is None, "#129 H3 未套用时 scene_active 返回 None")
+            with open(_SC129.SCENE_STATE, "w", encoding="utf-8") as _f:
+                json.dump({"id": "game", "name": "游戏模式", "snap_id": "x"}, _f)
+            _sa129 = _SC129.scene_apply("office")
+            chk(_sa129.get("ok") is False and "生效中" in _sa129.get("msg", ""),
+                "#129 H3 已激活时再套用被拒（不写系统）")
+        finally:
+            _SC129.SCENE_STATE = _old_ss
+
+        # ---- H4 定时自动化 ----
+        _am_src129 = _r129("services", "automation.py")
+        chk("def automation_tick(" in _am_src129 and "def automation_run_now(" in _am_src129
+            and "def next_run_text(" in _am_src129,
+            "#129 H4 automation：tick / run_now / next_run_text 存在")
+        _app129 = _r129("app.py")
+        chk("_auto_tick" in _app129 and "_auto_timer" in _app129 and "_trend_timer" in _app129,
+            "#129 app：main() 接上定时自动化 + 历史趋势两个定时器")
+        chk("pages.autocards" in _app129 and "pages.trenddlg" in _app129,
+            "#129 app：_pi_static_imports 补 autocards / trenddlg")
+        _set_pg129 = _r129("pages", "settings.py")
+        chk("make_rule_update_card" in _set_pg129 and "make_automation_card" in _set_pg129,
+            "#129 设置页接上规则库更新 + 定时自动化两张卡")
+        _old_af = _AM129.AUTO_FILE
+        try:
+            _AM129.AUTO_FILE = os.path.join(_tmp129, "automation.json")
+            _tk129 = _AM129.automation_tasks()
+            chk(len(_tk129) == 5 and all(not t["enabled"] for t in _tk129),
+                "#129 H4 默认 5 个任务且全部未启用（不擅自跑）")
+            _t129 = next(x for x in _tk129 if x["kind"] == "junk_clean")
+            _lt129 = time.localtime()
+            def _ts129(h, m):
+                return time.mktime((_lt129.tm_year, _lt129.tm_mon, _lt129.tm_mday, h, m, 0, 0, 0, -1))
+            chk(_AM129._due(_t129, _ts129(4, 0))[0] is False, "#129 H4 未启用任务不到点")
+            _t129["enabled"] = True
+            chk(_AM129._due(_t129, _ts129(4, 0)) == (True, ""), "#129 H4 每天 03:00 任务在 04:00 到点")
+            chk(_AM129._due(_t129, _ts129(8, 0)) == (False, "missed"), "#129 H4 错过 >3 小时不补跑")
+            chk(bool(_AM129.next_run_text(_t129, _ts129(4, 0))), "#129 H4 next_run_text 有可读输出")
+            chk(_AM129.automation_run_task("不存在").get("ok") is False, "#129 H4 未知任务如实失败")
+        finally:
+            _AM129.AUTO_FILE = _old_af
+
+        # ---- H5 历史趋势 ----
+        _tr_src129 = _r129("services", "trend.py")
+        _td_src129 = _r129("pages", "trenddlg.py")
+        _ov129 = _r129("pages", "overview.py")
+        chk("def trend_sample(" in _tr_src129 and "def trend_read(" in _tr_src129
+            and "def trend_summary(" in _tr_src129,
+            "#129 H5 trend：采样 / 读取 / 统计 三个函数存在")
+        chk("class TrendDialog(QDialog)" in _td_src129 and "class _TrendChart(QWidget)" in _td_src129
+            and "历史趋势" in _ov129 and "def _open_trends(" in _ov129,
+            "#129 H5 概览页有「历史趋势」入口 + TrendDialog 折线窗口")
+        _old_tf = _TR129.TREND_FILE
+        try:
+            _TR129.TREND_FILE = os.path.join(_tmp129, "trend.jsonl")
+            _now129 = int(time.time())
+            with open(_TR129.TREND_FILE, "w", encoding="utf-8") as _f:
+                for _i in range(4):
+                    _f.write(json.dumps({"t": _now129 - (4 - _i) * 3600,
+                                         "cpu": 10 + _i, "mem": 50, "disk": 70}) + "\n")
+            _sm129 = _TR129.trend_summary(24, now=_now129)
+            chk(_sm129["n"] == 4 and _sm129["cpu"]["max"] == 13 and _sm129["cpu"]["min"] == 10,
+                "#129 H5 trend_summary 统计正确（%r）" % (_sm129.get("cpu"),))
+            chk(_TR129.trend_summary(24, now=_now129 + 48 * 3600)["n"] == 0,
+                "#129 H5 超过窗口的采样不返回")
+        finally:
+            _TR129.TREND_FILE = _old_tf
+
+        # ---- 运行时：新 UI 已建 ----
+        _sp129 = win.pages.get("settings")
+        chk(_sp129 is not None and getattr(_sp129, "_rule_card", None) is not None
+            and getattr(_sp129, "_auto_card", None) is not None
+            and bool(getattr(_sp129, "_rule_api", None)) and bool(getattr(_sp129, "_auto_api", None)),
+            "#129 运行时：设置页两张新卡已建（_rule_card / _auto_card）")
+        _op129 = win.pages.get("optimize")
+        chk(_op129 is not None and sorted(getattr(_op129, "_sc_btns", {}).keys())
+            == ["game", "office", "privacy", "saver"],
+            "#129 运行时：优化页场景模式 4 个按钮已建")
+        _hc129 = win.pages.get("healthcheck")
+        chk(_hc129 is not None and hasattr(_hc129, "btn_loop_rollback")
+            and hasattr(_hc129, "lb_loop") and hasattr(_hc129, "_loop_rec"),
+            "#129 运行时：体检页修复闭环控件已建")
+        _ovp129 = win.pages.get("overview")
+        chk(_ovp129 is not None and hasattr(_ovp129, "_open_trends"),
+            "#129 运行时：概览页历史趋势入口已接")
+    finally:
+        _sh129.rmtree(_tmp129, ignore_errors=True)
+except Exception as _e129:
+    chk(False, "129 断言异常：%r" % _e129)
 
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:

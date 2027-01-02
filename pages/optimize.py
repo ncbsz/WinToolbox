@@ -143,6 +143,35 @@ class OptimizePage(Page):
         v_gm.addWidget(self.gm_note)
         self._blk["gm"] = f_gm
 
+        # ---- 场景模式（H3）：规则组合 + 电源计划，一键套用 / 一键还原 ----
+        f_sc, v_sc = card("场景模式")
+        v_sc.addWidget(notice(
+            "一键套用「规则组合 + 电源计划」，套用前自动建快照，退出即还原。", "info"))
+        hb_sc = QHBoxLayout()
+        self.sc_pill = pill("未启用", "")
+        hb_sc.addWidget(self.sc_pill)
+        hb_sc.addStretch(1)
+        self.btn_sc_exit = btn("退出当前场景", "Danger", on_click=self._scene_exit,
+                               tip="回滚到套用场景前的系统快照（规则 / 电源计划一并还原）")
+        self.btn_sc_exit.setEnabled(False)
+        hb_sc.addWidget(self.btn_sc_exit)
+        v_sc.addLayout(hb_sc)
+        sc_grid = QGridLayout()
+        sc_grid.setSpacing(6)
+        self._sc_btns = {}
+        for _i, _sc in enumerate(S.scene_list()):
+            _b = btn("%s（%d 条）" % (_sc["name"], _sc["rule_count"]),
+                     on_click=(lambda _sid=_sc["id"]: self._scene_apply(_sid)),
+                     tip=_sc["desc"])
+            sc_grid.addWidget(_b, _i // 2, _i % 2)
+            self._sc_btns[_sc["id"]] = _b
+        v_sc.addLayout(sc_grid)
+        self.sc_note = QLabel("")
+        self.sc_note.setObjectName("Muted")
+        self.sc_note.setWordWrap(True)
+        v_sc.addWidget(self.sc_note)
+        self._blk["scene"] = f_sc
+
         # ---- 一键开关（更新 / Defender，普通模式灰显） ----
         self._upd_enabled = None
         self._upd_blocked = False
@@ -473,6 +502,7 @@ class OptimizePage(Page):
         self._sec_gm = self._ub_section("② 一键预设")
         root.addWidget(self._sec_gm)
         root.addWidget(self._blk["gm"])
+        root.addWidget(self._blk["scene"])
 
         # ③ 其它单项开关（收纳，默认收起）
         self._sw_bar = QWidget()
@@ -510,7 +540,7 @@ class OptimizePage(Page):
         #    必须一起收 —— 漏掉它时，只要用户展开过一次，进小类后这些「关闭类」卡片
         #    仍排在规则明细前面，看起来就像「小类里全是关闭功能」（2026-12-13 反馈）。
         self._root_only = [self._sec_cats, self._blk["cats"], self._sec_gm,
-                           self._blk["gm"], self._sw_bar, self.sw_body]
+                           self._blk["gm"], self._blk["scene"], self._sw_bar, self.sw_body]
 
     def _sw_toggle(self):
         self._sw_open = not self._sw_open
@@ -547,6 +577,7 @@ class OptimizePage(Page):
         Tasks.run_cached(self, "rules", S.load_rules_with_state, got)
         self._load_toggles()
         self._game_mode_load()
+        self._scene_load()
         self._mit_load()
         self._vbs_load()
         self._mmcss_load()
@@ -608,6 +639,82 @@ class OptimizePage(Page):
             self._game_mode_load()
         Tasks.run(self, S.game_mode_exit, done,
                   on_fail=lambda m: (self.win.idle(), warn(self, m))[1])
+
+    # ---------- 场景模式（H3：规则组合 + 电源计划） ----------
+    def _scene_load(self):
+        st = S.scene_active() or {}
+        if st:
+            self.sc_pill.setText("生效中：%s" % (st.get("name") or st.get("id")))
+            self.sc_pill.setObjectName("PillOk")
+            self.sc_note.setText("已生效（%s）：%s 条规则；%s" % (
+                st.get("since") or "", st.get("rules_ok") or 0,
+                st.get("power") or "未切电源计划"))
+            self.btn_sc_exit.setEnabled(True)
+        else:
+            self.sc_pill.setText("未启用")
+            self.sc_pill.setObjectName("")
+            self.sc_note.setText("未启用：点上面的按钮套用（套用前自动建快照，可一键还原）。")
+            self.btn_sc_exit.setEnabled(False)
+        for b in self._sc_btns.values():
+            b.setEnabled(not st)
+        for p in (self.sc_pill,):
+            try:
+                p.style().unpolish(p); p.style().polish(p)
+            except Exception:
+                pass
+
+    def _scene_apply(self, sid):
+        if not self.win.admin_mode:
+            return self.win._warn_readonly()
+        sc = next((x for x in S.scene_list() if x["id"] == sid), None)
+        if not sc:
+            return
+        extra = "，并切换电源计划" if sc.get("power") else ""
+        if not confirm(self, "套用场景：%s" % sc["name"],
+                       "将套用：%s\n共 %d 条规则%s。\n"
+                       "套用前会自动创建系统快照，可点「退出当前场景」还原。\n\n确认执行？"
+                       % (sc.get("desc") or "", sc.get("rule_count") or 0, extra),
+                       danger=True):
+            return
+        self.win.busy("正在套用场景…")
+
+        def done(r):
+            self.win.idle()
+            r = r or {}
+            if r.get("ok"):
+                info(self, "场景已套用", r.get("msg") or "")
+            else:
+                warn(self, r.get("msg") or "场景套用部分失败")
+            self._scene_load()
+            self.refresh()
+
+        Tasks.run(self, lambda: S.scene_apply(sid), done,
+                  on_fail=lambda m: (self.win.idle(), self._scene_load(), warn(self, m))[1])
+
+    def _scene_exit(self):
+        if not self.win.admin_mode:
+            return self.win._warn_readonly()
+        st = S.scene_active() or {}
+        if not st:
+            return info(self, "当前没有生效中的场景。")
+        if not confirm(self, "退出场景",
+                       "将回滚到套用「%s」前的系统快照：\n规则 / 电源计划一并还原。\n\n确认退出？"
+                       % (st.get("name") or ""), danger=True):
+            return
+        self.win.busy("正在退出场景…")
+
+        def done(r):
+            self.win.idle()
+            r = r or {}
+            if r.get("ok"):
+                info(self, "已退出场景", r.get("msg") or "")
+            else:
+                warn(self, r.get("msg") or "退出场景未全部成功")
+            self._scene_load()
+            self.refresh()
+
+        Tasks.run(self, S.scene_exit, done,
+                  on_fail=lambda m: (self.win.idle(), self._scene_load(), warn(self, m))[1])
 
     def _gm_result_text(self, r):
         fails = [x for x in (r.get("results") or []) if not x.get("ok")]
