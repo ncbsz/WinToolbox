@@ -1,5 +1,14 @@
 {
 "pairs": {
+"设备状态": "Device status",
+"维护": "Maintenance",
+"存储": "Storage",
+"系统体检": "System checkup",
+"月光模式": "Moonlight mode",
+"界面语言": "Interface language",
+"关闭时为日光（浅色）": "Off = daylight (light)",
+"开启后为月光（深色）": "On = moonlight (dark)",
+"点击查看 / 回滚系统快照": "Click to view / roll back snapshots",
 "卡片…": "Cards…",
 "排序 / 隐藏概览页的指标卡片（重启后保持）": "Reorder / hide overview metric cards (persists across restarts)",
 "概览卡片设置": "Overview card settings",

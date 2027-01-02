@@ -686,6 +686,31 @@ QPushButton#NavItem[domain="ACCENT_NET"]:checked {{
     background: {bg("ACCENT_NET_SOFT")}; border-left: {s(3)} solid {P["ACCENT_NET"]};
 }}
 
+/* ---------- 参考 A：概览分组列表（v1.8 UI refresh，pages/overview.py 的 _ref_*） ---------- */
+QWidget#RefBody {{ background: {bg("BG")}; }}
+QLabel#RefGLab {{
+    font-size: {f(12.5)}; font-weight: 600; color: {P["TEXT"]};
+    background: transparent; padding: 0 0 0 {s(2)};
+}}
+QFrame#RefCard {{
+    background: {bg("CARD")}; border: {s(1)} solid {bgl("LINE")}; border-radius: {s(6)};
+}}
+QFrame#RefRow {{
+    background: transparent; border: none;
+    border-bottom: {s(1)} solid {bgl("LINE")};
+}}
+QFrame#RefRow[last="true"] {{ border-bottom: none; }}
+QFrame#RefRow[clickable="true"]:hover {{ background: {bg("CARD2")}; }}
+QLabel#RefIcon {{ background: transparent; }}
+QLabel#RefTT {{ font-size: {f(14)}; color: {P["TEXT"]}; background: transparent; }}
+QLabel#RefTS {{ font-size: {f(12)}; color: {P["TEXT3"]}; background: transparent; }}
+QLabel#RefVal {{ font-size: {f(13)}; color: {P["TEXT2"]}; background: transparent; }}
+QLabel#RefChev {{ font-size: {f(15)}; color: {P["TEXT3"]}; background: transparent; }}
+QLabel#RefPill {{
+    font-size: {f(12)}; color: {P["OK"]}; background: {bg("OK_BG")};
+    border-radius: {s(4)}; padding: {s(2)} {s(8)};
+}}
+
 /* 页级域色（v1.6 P1）：页面根 widget 由 app.py 写入 domain 属性后，
    该页所有一级卡片顶部出现 3px 域色顶线 —— 「一眼分清这页属于哪类」。 */
 QWidget[domain="OK"] QFrame#Card, QWidget[domain="OK"] QFrame#HubCard {{

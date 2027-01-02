@@ -9847,6 +9847,31 @@ try:
 except Exception as _e127:
     chk(False, "127 断言异常：%r" % _e127)
 
+# ================= 128. 概览 UI 刷新（参考 A · Win11 设置式分组列表）=================
+try:
+    _ov128 = io.open(os.path.join(_root, "pages", "overview.py"), encoding="utf-8").read()
+    _th128 = io.open(os.path.join(_root, "theme.py"), encoding="utf-8").read()
+    chk("class _RefRow(QFrame)" in _ov128 and "class _RefSwitch(QWidget)" in _ov128,
+        "#128 概览 UI：_RefRow / _RefSwitch 组件存在")
+    chk("def _ref_build(" in _ov128 and "def _ref_sync(" in _ov128
+        and "def _ref_on_theme(" in _ov128,
+        "#128 概览 UI：_ref_build / _ref_sync / _ref_on_theme 方法存在")
+    chk("self.page_scroll.setVisible(False)" in _ov128 and "self._ref_build()" in _ov128
+        and "self._ref_sync()" in _ov128,
+        "#128 概览 UI：旧仪表盘隐藏保留数据链、新 UI 构建并接入 1s 心跳同步")
+    chk("QFrame#RefCard" in _th128 and "QFrame#RefRow" in _th128 and "QLabel#RefGLab" in _th128,
+        "#128 概览 UI：theme.py 有 RefCard / RefRow / RefGLab 样式")
+    _ovp128 = win.pages.get("overview")
+    chk(_ovp128 is not None and hasattr(_ovp128, "_ref_scroll")
+        and hasattr(_ovp128, "_ref") and isinstance(_ovp128._ref, dict)
+        and "cpu_val" in _ovp128._ref and "sw" in _ovp128._ref,
+        "#128 概览 UI：运行时 _ref 新 UI 已建（cpu_val / sw 存在）")
+    chk(_ovp128 is not None and _ovp128.page_scroll.isHidden()
+        and not _ovp128._ref_scroll.isHidden(),
+        "#128 概览 UI：旧 page_scroll 隐藏、新 _ref_scroll 可见")
+except Exception as _e128:
+    chk(False, "128 断言异常：%r" % _e128)
+
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
     for f in FAIL:

@@ -9,7 +9,7 @@ import json
 import queue
 import threading
 from PySide6.QtCore import Qt, QTimer, QThread, Signal
-from PySide6.QtGui import QBrush, QColor, QFontMetrics, QFont, QIcon, QPixmap
+from PySide6.QtGui import QBrush, QColor, QFontMetrics, QFont, QIcon, QPixmap, QPainter
 from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
                                QLabel, QPushButton, QCheckBox, QComboBox,
                                QSpinBox, QLineEdit, QTableWidget,
@@ -187,6 +187,73 @@ class _CardLayoutDialog(QDialog):
             hidden = hidden[:len(order) - 1]      # 至少留一张卡
         self._result = (order, hidden)
         self.accept()
+
+
+class _RefRow(QFrame):
+    """参考 A（Win11 设置式）分组列表行：整行可点。"""
+
+    def __init__(self, on_click=None):
+        super().__init__()
+        self.setObjectName("RefRow")
+        self._cb = on_click
+        self.setAttribute(Qt.WA_Hover, True)
+        if on_click is not None:
+            self.setCursor(Qt.PointingHandCursor)
+            self.setProperty("clickable", "true")
+
+    def mouseReleaseEvent(self, ev):
+        if self._cb is not None and ev.button() == Qt.LeftButton:
+            self._cb()
+        super().mouseReleaseEvent(ev)
+
+
+class _RefSwitch(QWidget):
+    """参考 A 的开关（月光模式）：40×22 圆角轨道 + 白圆点。"""
+
+    toggled = Signal(bool)
+
+    def __init__(self, parent=None, checked=False):
+        super().__init__(parent)
+        self._on = bool(checked)
+        self._dark = False
+        self.setFixedSize(40, 22)
+        self.setCursor(Qt.PointingHandCursor)
+
+    def isChecked(self):
+        return self._on
+
+    def setChecked(self, on):
+        on = bool(on)
+        if on != self._on:
+            self._on = on
+            self.update()
+
+    def set_dark(self, dark):
+        if bool(dark) != self._dark:
+            self._dark = bool(dark)
+            self.update()
+
+    def mouseReleaseEvent(self, ev):
+        if ev.button() == Qt.LeftButton and self.isEnabled():
+            self._on = not self._on
+            self.update()
+            self.toggled.emit(self._on)
+        super().mouseReleaseEvent(ev)
+
+    def paintEvent(self, _ev):
+        p = QPainter(self)
+        try:
+            p.setRenderHint(QPainter.Antialiasing, True)
+            track = QColor(T.get_color("BLUE", self._dark)) if self._on \
+                else QColor("#4A5563" if self._dark else "#C9C9C9")
+            p.setPen(Qt.NoPen)
+            p.setBrush(track)
+            p.drawRoundedRect(self.rect(), 11, 11)
+            p.setBrush(QColor("#FFFFFF"))
+            x = self.width() - 19 if self._on else 3
+            p.drawEllipse(x, 3, 16, 16)
+        finally:
+            p.end()
 
 
 class OverviewPage(Page):
@@ -673,6 +740,8 @@ class OverviewPage(Page):
         self._fix_metric_widths()
         self.tick()
         self.tick_perf()
+        # v1.8 UI 参考 A：Win11 设置式分组列表（旧仪表盘隐藏但数据链照跑）
+        self._ref_build()
 
     def _refresh_top3(self):
         """拉进程快照 → 排序取 CPU 前 3 → 填进 CPU 大卡底部。"""
@@ -944,6 +1013,267 @@ class OverviewPage(Page):
             self._grid.addWidget(cell, *self._mpos(k, i, cols))
         for c in range(3):
             self._grid.setColumnStretch(c, 1 if c < cols else 0)
+
+    # ---------------- v1.8 UI 参考 A：Win11 设置式分组列表 ----------------
+    def _ref_build(self):
+        """按 docs/UI参考-A-带温度曲线.png 重做概览可视层（2027-01-02）。
+
+        旧仪表盘（hero / 6 指标卡 / 快捷入口 / 右栏）整块隐藏但**照常跑数据链**
+        （定时器、#15 卡片设置、体检、安全读数全部照旧）；新 UI 在 _ref_sync()
+        里搬旧控件的文字 + 温度/占用曲线，数据源零改动。
+        """
+        try:
+            self.page_scroll.setVisible(False)
+        except Exception:
+            pass
+        outer = self.layout()
+        if outer is None:
+            return
+        sc = QScrollArea(self)
+        sc.setWidgetResizable(True)
+        sc.setFrameShape(QFrame.NoFrame)
+        sc.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        body = QWidget(); body.setObjectName("RefBody")
+        lay = QVBoxLayout(body)
+        lay.setContentsMargins(40, 16, 40, 24); lay.setSpacing(0)
+        sc.setWidget(body)
+        outer.addWidget(sc, 1)
+        self._ref_scroll = sc
+        ref = {}
+        self._ref = ref
+        dark = bool(getattr(self.win, "dark", False))
+        icon_col = T.get_color("TEXT2", dark)
+
+        def _icon(name):
+            lb = QLabel(); lb.setObjectName("RefIcon"); lb.setFixedSize(20, 20)
+            try:
+                lb.setPixmap(_UI.pixmap(name, icon_col, 20, 1.5))
+            except Exception:
+                pass
+            return lb
+
+        def make_row(icon_name, title, sub="—", value="", chev=True, click=None, last=False):
+            f = _RefRow(click)
+            if last:
+                f.setProperty("last", "true")
+            h = QHBoxLayout(f)
+            h.setContentsMargins(16, 9, 16, 9); h.setSpacing(14)
+            h.addWidget(_icon(icon_name))
+            tv = QVBoxLayout(); tv.setSpacing(3)
+            tt = QLabel(title); tt.setObjectName("RefTT")
+            ts = QLabel(sub); ts.setObjectName("RefTS"); ts.setWordWrap(True)
+            tv.addWidget(tt); tv.addWidget(ts)
+            h.addLayout(tv, 1)
+            row = {"frame": f, "h": h, "title": tt, "sub": ts}
+            if value:
+                v = QLabel(value); v.setObjectName("RefVal")
+                h.addWidget(v)
+                row["val"] = v
+            if chev:
+                ch = QLabel("›"); ch.setObjectName("RefChev")
+                h.addWidget(ch)
+                row["chev"] = ch
+            return row
+
+        def begin_card():
+            f = QFrame(); f.setObjectName("RefCard")
+            v = QVBoxLayout(f); v.setContentsMargins(0, 0, 0, 0); v.setSpacing(0)
+            lay.addWidget(f)
+            return v
+
+        def glab(t, first=False):
+            if not first:
+                lay.addSpacing(12)
+            lb = QLabel(t); lb.setObjectName("RefGLab")
+            lay.addWidget(lb); lay.addSpacing(6)
+
+        # ===== 设备状态 =====
+        glab("设备状态", first=True)
+        c1 = begin_card()
+        r = make_row("performance", "处理器", "—", chev=False,
+                     click=lambda: self.win.goto("cputune"))
+        sp_cpu = Sparkline(r["frame"], accent="ACCENT_CPU", dark=dark, height=24, points=60)
+        sp_cpu.setFixedWidth(86)
+        r["h"].addWidget(sp_cpu)
+        v = QLabel("—"); v.setObjectName("RefVal"); r["h"].addWidget(v)
+        ch = QLabel("›"); ch.setObjectName("RefChev"); r["h"].addWidget(ch)
+        c1.addWidget(r["frame"])
+        ref.update({"cpu_sub": r["sub"], "cpu_val": v, "spark_cpu": sp_cpu})
+
+        r = make_row("memory", "内存", "—", "—", click=lambda: self.win.goto("performance"))
+        c1.addWidget(r["frame"])
+        ref.update({"mem_sub": r["sub"], "mem_val": r["val"]})
+
+        r = make_row("gpu", "显卡", "—", chev=False, click=lambda: self.win.goto("gpu"))
+        sp_gpu = Sparkline(r["frame"], accent="ACCENT_GPU", dark=dark, height=24, points=60)
+        sp_gpu.setFixedWidth(86)
+        r["h"].addWidget(sp_gpu)
+        v2 = QLabel("—"); v2.setObjectName("RefVal"); r["h"].addWidget(v2)
+        ch2 = QLabel("›"); ch2.setObjectName("RefChev"); r["h"].addWidget(ch2)
+        c1.addWidget(r["frame"])
+        ref.update({"gpu_sub": r["sub"], "gpu_val": v2, "spark_gpu": sp_gpu})
+
+        r = make_row("system", "存储", "—", "—", click=lambda: self.win.goto("cleanup"), last=True)
+        c1.addWidget(r["frame"])
+        ref.update({"disk_sub": r["sub"], "disk_val": r["val"]})
+
+        # ===== 维护 =====
+        glab("维护")
+        c2 = begin_card()
+        r = make_row("goal", "系统体检", "—", chev=False,
+                     click=lambda: self.win.goto("healthcheck"))
+        pill_lb = QLabel("—"); pill_lb.setObjectName("RefPill")
+        r["h"].addWidget(pill_lb)
+        ch3 = QLabel("›"); ch3.setObjectName("RefChev"); r["h"].addWidget(ch3)
+        c2.addWidget(r["frame"])
+        ref.update({"health_sub": r["sub"], "health_pill": pill_lb})
+
+        r = make_row("cleanup", "垃圾清理", "—", "扫描", click=lambda: self.win.goto("cleanup"))
+        c2.addWidget(r["frame"]); ref.update({"clean_sub": r["sub"]})
+
+        r = make_row("sliders", "系统优化", "—", "打开", click=lambda: self.win.goto("optimize"))
+        c2.addWidget(r["frame"]); ref.update({"opt_sub": r["sub"]})
+
+        r = make_row("tools", "系统快照", "点击查看 / 回滚系统快照", "打开",
+                     click=lambda: self.win.goto("snapshot"), last=True)
+        c2.addWidget(r["frame"])
+
+        # ===== 外观 =====
+        glab("外观")
+        c3 = begin_card()
+        r = make_row("power", "月光模式", "关闭时为日光（浅色）", chev=False)
+        sw = _RefSwitch(r["frame"], checked=dark)
+        r["h"].addWidget(sw)
+        c3.addWidget(r["frame"])
+        sw.toggled.connect(self._ref_on_theme)
+        ref.update({"theme_sub": r["sub"], "sw": sw})
+
+        r = make_row("settings", "界面语言", "简体中文",
+                     click=lambda: self.win.goto("settings"), last=True)
+        c3.addWidget(r["frame"])
+        ref.update({"lang_sub": r["sub"]})
+
+        # ===== 底部按钮 =====
+        lay.addSpacing(18)
+        ft = QHBoxLayout(); ft.setSpacing(10)
+        ft.addWidget(btn("重新体检", "Primary", on_click=lambda: self.win.goto("healthcheck")))
+        ft.addWidget(btn("导出报告", on_click=self.export_report))
+        ft.addStretch(1)
+        lay.addLayout(ft)
+        lay.addStretch(1)
+        self._ref_sync()
+
+    def _ref_on_theme(self, on):
+        """参考 A 的月光开关：切浅色 / 深色主题。"""
+        try:
+            self.win.set_theme_mode("dark" if on else "light")
+        except Exception:
+            pass
+
+    def _ref_sync(self):
+        """把旧仪表盘控件的文字同步进参考 A 新 UI（1s 心跳尾部调用；不做任何 IO）。"""
+        r = getattr(self, "_ref", None)
+        if not r:
+            return
+
+        def _t(w):
+            try:
+                return (w.text() or "").strip()
+            except Exception:
+                return ""
+        try:
+            m = self.metrics
+            # 处理器
+            cv, cu = _t(m["cpu"]["val"]), _t(m["cpu"]["unit"])
+            s = (cv + cu) if cv and cv != "—" else "—"
+            ct = getattr(self, "_cpu_temp", None)
+            try:
+                if ct is not None:
+                    s += " · %.0f°C" % float(ct)
+            except Exception:
+                pass
+            r["cpu_val"].setText(s)
+            r["cpu_sub"].setText(_t(m["cpu"]["meta"]) or "—")
+            try:
+                if cv and cv != "—":
+                    r["spark_cpu"].push(float(cv))
+            except Exception:
+                pass
+            # 内存
+            mv, mu = _t(m["mem"]["val"]), _t(m["mem"]["unit"])
+            mp = getattr(self, "mem_pct", None)
+            s = ("%s %s" % (mv, mu)) if mv and mv != "—" else "—"
+            try:
+                if mp is not None:
+                    s += "（%.0f%%）" % float(mp)
+            except Exception:
+                pass
+            r["mem_val"].setText(s)
+            try:
+                _ml = self._mem_line()
+                if _ml and _ml != "—":
+                    r["mem_sub"].setText(_ml)
+            except Exception:
+                pass
+            # 显卡
+            gv, gu, gm = _t(m["gpu"]["val"]), _t(m["gpu"]["unit"]), _t(m["gpu"]["meta"])
+            s = (gv + gu) if gv and gv != "—" else "—"
+            if gm:
+                s += " · " + gm
+            r["gpu_val"].setText(s)
+            try:
+                if gv and gv != "—":
+                    r["spark_gpu"].push(float(gv))
+            except Exception:
+                pass
+            try:
+                pk = m["gpu"].get("pick")
+                r["gpu_sub"].setText((pk.currentText() if pk is not None else "") or "—")
+            except Exception:
+                pass
+            # 存储
+            dv, du, dm = _t(m["diskc"]["val"]), _t(m["diskc"]["unit"]), _t(m["diskc"]["meta"])
+            s = (dv + du) if dv and dv != "—" else "—"
+            if dm:
+                s += " · " + dm
+            r["disk_val"].setText(s)
+            try:
+                _dl = self._disk_line()
+                if _dl and _dl != "—":
+                    r["disk_sub"].setText(_dl)
+            except Exception:
+                pass
+            # 维护 · 系统体检
+            r["health_sub"].setText(_t(self.hero_desc) or "—")
+            hs = _t(self.hero_score)
+            r["health_pill"].setText(hs if hs in ("", "—") else hs + " 分")
+            # 维护 · 垃圾清理
+            r["clean_sub"].setText(_t(self.hub_fts.get("cleanup")) or "—")
+            # 维护 · 系统优化（规则数只算一次，读到就填）
+            if _t(r["opt_sub"]) in ("", "—"):
+                try:
+                    rules = S.load_rules() or []
+                    applied = S.optimize_applied_list() or []
+                    if rules:
+                        r["opt_sub"].setText("%d 条规则 · 已配置 %d 项" % (
+                            len(rules), len(applied)))
+                except Exception:
+                    pass
+            # 外观
+            dark = bool(getattr(self.win, "dark", False))
+            sw = r["sw"]
+            sw.set_dark(dark)
+            if sw.isChecked() != dark:
+                sw.setChecked(dark)
+            r["theme_sub"].setText("开启后为月光（深色）" if dark else "关闭时为日光（浅色）")
+            lang = "zh"
+            try:
+                lang = str((self.win.settings or {}).get("lang", "zh")).lower()
+            except Exception:
+                pass
+            r["lang_sub"].setText("English" if lang == "en" else "简体中文")
+        except Exception:
+            pass
 
     def eventFilter(self, obj, ev):
         """指标卡 / 快捷入口大卡点击直达对应功能页（方案：点卡片直达）。"""
@@ -1736,6 +2066,10 @@ footer{color:#9CA3AF;font-size:11px;margin-top:22px;text-align:center}
             mt["spark"].push(_used / 1024.0 ** 3)   # 与数字同口径（GB），别画百分比
             # 雷达卡已按方案移出概览页：不再有 _update_radar 调用（方法保留兼容旧引用）
             self._refresh_card_tips()      # 卡片级悬停提示：具体硬件参数
+        except Exception:
+            pass
+        try:
+            self._ref_sync()               # 参考 A 新 UI 跟着旧数据链刷新
         except Exception:
             pass
     def _paint_net(self):
