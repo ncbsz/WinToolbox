@@ -588,7 +588,7 @@ class MainWindow(FramelessWindow):
         outer.addWidget(body, 1)
 
         nav = QFrame(); nav.setObjectName("Nav")
-        self._nav_w_wide = max(190, int(228 * _bs))
+        self._nav_w_wide = max(190, int(252 * _bs))
         self._nav_w_narrow = max(58, int(64 * _bs))
         self._nav_w_rail = max(52, int(60 * _bs))   # 手动折叠为图标栏的宽度
         nav.setFixedWidth(self._nav_w_wide)
@@ -654,6 +654,14 @@ class MainWindow(FramelessWindow):
         self._nav_top_w.setObjectName("NavTop")
         self._nav_top_w.setLayout(self._nav_top_row)
         nv.addWidget(self._nav_top_w)                       # 0
+        # 参考 A（2027-01-02）：顶部改成「‹ 设置」返回行；≡ 折叠按钮与顶部品牌收起
+        self._nav_top_w.setVisible(False)
+        self._nav_back = QPushButton("‹ 设置")
+        self._nav_back.setObjectName("NavBack")
+        self._nav_back.setCursor(Qt.PointingHandCursor)
+        self._nav_back.setToolTip("打开设置")
+        self._nav_back.clicked.connect(lambda: self.goto("settings"))
+        nv.insertWidget(0, self._nav_back)
         nv.addWidget(bw)                                    # 1
         nv.addSpacing(12)                                   # 2
         # R16：「常用」置顶区标题（有置顶项时才入布局显示）
@@ -696,11 +704,8 @@ class MainWindow(FramelessWindow):
                 _dom = self.NAV_DOMAINS.get(key)
                 if _dom:
                     b.setProperty("domain", _dom)
-                    # 侧栏图标：ui_icons 线性图（域色），配不到就退回圆点。
-                    # 颜色在构造时画死 → 主题切换要在 _reskin_tree 里重画。
-                    b.setIcon(self._nav_icon(key, _dom))
-                    _isz = int(14 * (getattr(self, "scale", 1.0) or 1.0))
-                    b.setIconSize(QSize(_isz, _isz))
+                    # 参考 A（2027-01-02）：侧栏纯文字，不再给导航按钮画图标
+                    # （_nav_icon 方法保留，设置页/其它地方仍可能引用）
                 b.setCursor(Qt.PointingHandCursor)
                 # 按钮 id = NAV 下标（跳过隐藏项后 id 不连续，QButtonGroup 允许）
                 self.group.addButton(b, i)
@@ -740,8 +745,21 @@ class MainWindow(FramelessWindow):
         self.admin_lb = QLabel("权限检测中…"); self.admin_lb.setObjectName("Muted3")
         self.admin_lb.setWordWrap(True)
         nv.addWidget(self.admin_lb)
+        # 参考 A：底部用户块（蓝色 W 圆 + WinToolbox / v1.8），admin_lb 保留但隐藏
+        self.admin_lb.setVisible(False)
+        self._nav_user = QWidget(); self._nav_user.setObjectName("NavUser")
+        _uh = QHBoxLayout(self._nav_user)
+        _uh.setContentsMargins(8, 8, 8, 8); _uh.setSpacing(10)
+        _av = QLabel("W"); _av.setObjectName("NavAvatar")
+        _av.setFixedSize(28, 28); _av.setAlignment(Qt.AlignCenter)
+        _uv = QVBoxLayout(); _uv.setSpacing(0)
+        _un = QLabel("WinToolbox"); _un.setObjectName("NavUserName")
+        _uver = QLabel("v" + APP_VER); _uver.setObjectName("NavUserVer")
+        _uv.addWidget(_un); _uv.addWidget(_uver)
+        _uh.addWidget(_av); _uh.addLayout(_uv); _uh.addStretch(1)
+        nv.addWidget(self._nav_user)
         self._nav_vbox = nv                 # R16：重排/折叠要用
-        self._nav_dyn_at = 3                # 动态区起点：0=顶行(≡) 1=品牌 2=间距
+        self._nav_dyn_at = 4                # 动态区起点：0=‹设置 1=顶行(≡隐藏) 2=品牌(隐藏) 3=间距
         self._nav_apply_mode()
         h.addWidget(nav)
 
@@ -749,6 +767,7 @@ class MainWindow(FramelessWindow):
         right.setAttribute(Qt.WA_StyledBackground, True)
         rv = QVBoxLayout(right); rv.setContentsMargins(0, 0, 0, 0); rv.setSpacing(0)
         top = QFrame(); top.setObjectName("TopBar"); top.setFixedHeight(58)
+        self._topbar = top
         tv = QHBoxLayout(top); tv.setContentsMargins(20, 0, 20, 0); tv.setSpacing(10)
         # 二级页（从大类进去的）在这里给一个「← 返回 …」。
         # 放在顶部栏而不是各页自己加：一处实现，所有二级页（含以后新增的）都有，
@@ -1348,10 +1367,7 @@ class MainWindow(FramelessWindow):
                         fn(self.dark)
                     except Exception:
                         pass
-        # 侧栏图标重画（图标里的颜色是构造时画死的）—— 要带 key 才能重算图标名
-        for _k, b, _nm in self._nav_btns:
-            _d = b.property("domain")
-            b.setIcon(self._nav_icon(_k, _d))
+        # 参考 A：侧栏纯文字（不再画图标）；保留 _nav_icon 方法兼容其它入口
         _bt = getattr(self, "btn_nav_toggle", None)
         if _bt is not None:
             _bt.setIcon(self._nav_toggle_icon())    # 折叠按钮图标也随主题重画
@@ -1554,7 +1570,7 @@ class MainWindow(FramelessWindow):
             b.style().polish(b)
         _bw = getattr(self, "_brand_w", None)
         if _bw is not None:
-            _bw.setVisible(mode == "wide")       # 图标栏/窄栏时整行品牌（W + 名称）收起
+            _bw.setVisible(False)                # 参考 A：品牌移到侧栏底部用户块，顶部不再显示
         _tr = getattr(self, "_nav_top_row", None)
         if _tr is not None:
             _tr.setStretch(0, 0 if mode == "wide" else 1)   # 窄栏 ≡ 居中
@@ -1656,6 +1672,10 @@ class MainWindow(FramelessWindow):
 
         for _k, b, _n in self._nav_btns:
             b.setVisible(True)
+        # 参考 A：设置改为顶部「‹ 设置」，列表里不再出现「设置」项
+        _sb = self._nav_btn_by_key.get("settings")
+        if _sb is not None:
+            _sb.setVisible(False)
         if not compact:
             for gn in col_set:
                 g = self._nav_groups.get(gn)
@@ -1663,7 +1683,7 @@ class MainWindow(FramelessWindow):
                     for k in g["keys"]:
                         if k not in pinned:
                             self._nav_btn_by_key[k].setVisible(False)
-        self._nav_pin_lb.setVisible(bool(pinned) and not compact)
+        self._nav_pin_lb.setVisible(False)     # 参考 A：不再显示「常用」分组标题
 
     def _nav_toggle_group(self, gname):
         """点组标题：折叠 / 展开该组（状态存 settings，重启保持）。"""
@@ -1889,6 +1909,12 @@ class MainWindow(FramelessWindow):
                                              or k in self.HUB_OF.values()):
                     _cr = ""
                 self.crumb_lb.setText(_cr)
+                # 参考 A（2027-01-02）：概览页用自己的「系统 › 概览 + 系统概览」大标题，
+                # 顶部 TopBar 在这页隐藏（其它页照旧）；离开时恢复。
+                try:
+                    self._topbar.setVisible(key != "overview")
+                except Exception:
+                    pass
                 self._set_foot_src(k)      # 底部状态条按页换数据来源
                 # 二级页：显示「← 返回 <大类名>」
                 _par = self.HUB_OF.get(k)

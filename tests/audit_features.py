@@ -6779,17 +6779,18 @@ try:
         "再点展开恢复")
     win.settings["nav_pinned"] = ["nethub"]
     win._apply_nav_state()
-    chk(not win._nav_pin_lb.isHidden()
-        and not win._nav_btn_by_key["nethub"].isHidden(),
-        "置顶 nethub → 常用区显示")
+    chk(win._nav_btn_by_key["nethub"].isHidden() is False
+        and win._nav_pin_lb.isHidden(),
+        "置顶 nethub → 按钮可见（参考 A：常用标题不显示）")
     win.settings["nav_pinned"] = []
     win._apply_nav_state()
     chk(win._nav_pin_lb.isHidden(), "置顶清空后 常用区隐藏")
     win.settings.pop("nav_pinned", None)
     win.settings.pop("nav_collapsed", None)
     win._apply_nav_state()
-    chk(not win._nav_pin_lb.isHidden(),
-        "删掉 nav_pinned 键 → 回到默认常用 6 项（6 个一摞大类）")
+    chk(win._nav_pinned_keys() == list(win.NAV_PINNED)
+        and all(not win._nav_btn_by_key[k].isHidden() for k in win.NAV_PINNED),
+        "删掉 nav_pinned 键 → 回到默认 6 个一摞大类（按钮全可见）")
     chk(hasattr(S, "startup_level")
         and S.startup_level("Steam", "Valve")[0] == "慎关"
         and S.startup_level("Realtek HD Audio", "Realtek")[0] == "别碰"
@@ -6823,9 +6824,8 @@ try:
         "rail 状态写入 settings[\"nav_rail\"]")
     win._nav_toggle_rail()
     chk(win._nav_mode != "rail"
-        and win._nav_btn_by_key["overview"].text() != ""
-        and not win._brand_w.isHidden(),
-        "再点 ≡ → 恢复非 rail 模式（文字与品牌行回来）")
+        and win._nav_btn_by_key["overview"].text() != "",
+        "再点 ≡ → 恢复非 rail 模式（文字回来；参考 A 品牌行已移到底部用户块）")
     import ui_icons as _UIx
     _pm = _UIx.icon("menu", "#888888", 16).pixmap(16, 16)
     _d = float(_pm.devicePixelRatio() or 1)
@@ -6854,8 +6854,9 @@ try:
     _ex = S.wu_explain("fail 0x80070003 and 0x80070070 and 0x80070003")
     chk(len(_ex) == 2 and _ex[0][0] == "0x80070003" and "路径不存在" in _ex[0][1],
         "错误码翻译：0x80070003 → 路径不存在，去重")
-    chk(win._nav_vbox.indexOf(win.admin_lb) == win._nav_vbox.count() - 1,
-        "侧栏布局：权限行在最后（_nav_items 不重复插入按钮 —— 修过 order 57 vs 33 的错位 bug）")
+    chk(win._nav_vbox.indexOf(getattr(win, "_nav_user", None)) == win._nav_vbox.count() - 1
+        and win.admin_lb.isHidden(),
+        "侧栏布局：底部用户块在最后（参考 A；admin_lb 隐藏保留）")
     # ---- 页签 7「运行环境检测」（DirectX / VC++ 运行时 / .NET / WebView2）----
     chk(hasattr(_srp, "tb_env") and hasattr(_srp, "btn_env")
         and hasattr(_srp, "copy_env_report") and hasattr(_srp, "_env_apply_widths")
@@ -8438,12 +8439,13 @@ try:
     chk(tuple(win.NAV_COLLAPSED) == () and win._nav_collapsed_groups() == [],
         "默认不折叠任何组（大类全在常用区，组标题本就不占行）")
     chk(win._nav_pinned_keys() == list(win.NAV_PINNED)
-        and not win._nav_pin_lb.isHidden(),
-        "settings 无 nav_pinned → 按默认 6 项置顶，「常用」标题显示")
+        and win._nav_pin_lb.isHidden(),
+        "settings 无 nav_pinned → 按默认 6 项置顶（参考 A：常用标题不显示）")
     _vis106 = [k for k, _b, _n in win._nav_btns if not _b.isHidden()]
     chk(_vis106 == ["overview", "hardhub", "syshub", "hub", "nethub",
-                    "safehub", "apphub", "settings"],
-        "默认侧栏只剩 8 行：概览 + 6 个大类 + 设置（实际 %s）" % _vis106)
+                    "safehub", "apphub"]
+        and win._nav_btn_by_key["settings"].isHidden(),
+        "默认侧栏 7 行：概览 + 6 个大类；「设置」改顶部「‹ 设置」入口（实际 %s）" % _vis106)
     chk(all(win._nav_groups[g]["btn"].isHidden() for g in win._nav_groups),
         "所有分组标题都不占行（组内可见项为 0）")
     # 取消置顶 apphub → 「软件与启动」组出现并默认展开（不在折叠名单里），带数量
@@ -8875,8 +8877,9 @@ try:
         "PIN_ALIAS：旧置顶子页 key 都能折到所属大类")
     _vis111 = [k for k, _b, _n in win._nav_btns if not _b.isHidden()]
     chk(_vis111 == ["overview", "hardhub", "syshub", "hub", "nethub",
-                    "safehub", "apphub", "settings"],
-        "侧栏按钮只剩 8 个（%s）" % _vis111)
+                    "safehub", "apphub"]
+        and win._nav_btn_by_key["settings"].isHidden(),
+        "侧栏按钮只剩 8 个（参考 A：可见 7 = 概览 + 6 大类，设置改顶部「‹ 设置」；%s）" % _vis111)
     chk(len(win.group.buttons()) == 8
         and len(win.NAV) - len(win.HIDDEN_NAV) == 8,
         "侧栏按钮数 = NAV - HIDDEN_NAV = 8（%d / %d - %d）"

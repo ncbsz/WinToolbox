@@ -9,7 +9,8 @@ import json
 import queue
 import threading
 from PySide6.QtCore import Qt, QTimer, QThread, Signal
-from PySide6.QtGui import QBrush, QColor, QFontMetrics, QFont, QIcon, QPixmap, QPainter
+from PySide6.QtGui import (QBrush, QColor, QFontMetrics, QFont, QIcon, QPixmap, QPainter,
+                           QPen, QPainterPath)
 from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
                                QLabel, QPushButton, QCheckBox, QComboBox,
                                QSpinBox, QLineEdit, QTableWidget,
@@ -252,6 +253,70 @@ class _RefSwitch(QWidget):
             p.setBrush(QColor("#FFFFFF"))
             x = self.width() - 19 if self._on else 3
             p.drawEllipse(x, 3, 16, 16)
+        finally:
+            p.end()
+
+
+class _RefSpark(QWidget):
+    """参考 A 的迷你折线：主值实线 + 温度虚线（两条各自独立归一化）。"""
+
+    def __init__(self, parent=None, c1="#0067C0", c2="#B45309", points=40, height=24, width=86):
+        super().__init__(parent)
+        self._a, self._b = [], []
+        self._cap = int(points)
+        self._c1, self._c2 = c1, c2
+        self.setFixedSize(width, height)
+
+    def set_colors(self, c1, c2):
+        self._c1, self._c2 = c1, c2
+        self.update()
+
+    def push(self, a=None, b=None):
+        try:
+            if a is not None:
+                self._a.append(float(a))
+                self._a = self._a[-self._cap:]
+            if b is not None:
+                self._b.append(float(b))
+                self._b = self._b[-self._cap:]
+            self.update()
+        except (TypeError, ValueError):
+            pass
+
+    @staticmethod
+    def _norm(buf):
+        if len(buf) < 2:
+            return []
+        lo, hi = min(buf), max(buf)
+        span = hi - lo
+        if span < 1e-6:
+            lo, span = lo - 0.5, 1.0
+        return [(v - lo) / span for v in buf]
+
+    def paintEvent(self, _ev):
+        p = QPainter(self)
+        try:
+            p.setRenderHint(QPainter.Antialiasing, True)
+            w, h = self.width(), self.height()
+            for buf, col, dashed in ((self._a, self._c1, False), (self._b, self._c2, True)):
+                ns = self._norm(buf)
+                if len(ns) < 2:
+                    continue
+                pen = QPen(QColor(col))
+                pen.setWidthF(1.1 if dashed else 1.4)
+                if dashed:
+                    pen.setStyle(Qt.DashLine)
+                p.setPen(pen)
+                path = QPainterPath()
+                n = len(ns)
+                for i, v in enumerate(ns):
+                    x = 1.0 + (w - 2.0) * i / (n - 1)
+                    y = 2.0 + (h - 4.0) * (1.0 - v)
+                    if i == 0:
+                        path.moveTo(x, y)
+                    else:
+                        path.lineTo(x, y)
+                p.drawPath(path)
         finally:
             p.end()
 
@@ -1087,13 +1152,18 @@ class OverviewPage(Page):
             lb = QLabel(t); lb.setObjectName("RefGLab")
             lay.addWidget(lb); lay.addSpacing(6)
 
+        # 顶部：面包屑 + 大标题（参考 A；TopBar 在概览页由 app.goto 隐藏）
+        crumb = QLabel("系统 › 概览"); crumb.setObjectName("RefCrumb")
+        lay.addWidget(crumb)
+        h1 = QLabel("系统概览"); h1.setObjectName("RefH1")
+        lay.addWidget(h1)
+        lay.addSpacing(14)
         # ===== 设备状态 =====
         glab("设备状态", first=True)
         c1 = begin_card()
         r = make_row("performance", "处理器", "—", chev=False,
                      click=lambda: self.win.goto("cputune"))
-        sp_cpu = Sparkline(r["frame"], accent="ACCENT_CPU", dark=dark, height=24, points=60)
-        sp_cpu.setFixedWidth(86)
+        sp_cpu = _RefSpark(r["frame"], c1=T.get_color("ACCENT_CPU", dark), c2="#B45309")
         r["h"].addWidget(sp_cpu)
         v = QLabel("—"); v.setObjectName("RefVal"); r["h"].addWidget(v)
         ch = QLabel("›"); ch.setObjectName("RefChev"); r["h"].addWidget(ch)
@@ -1105,8 +1175,7 @@ class OverviewPage(Page):
         ref.update({"mem_sub": r["sub"], "mem_val": r["val"]})
 
         r = make_row("gpu", "显卡", "—", chev=False, click=lambda: self.win.goto("gpu"))
-        sp_gpu = Sparkline(r["frame"], accent="ACCENT_GPU", dark=dark, height=24, points=60)
-        sp_gpu.setFixedWidth(86)
+        sp_gpu = _RefSpark(r["frame"], c1=T.get_color("OK", dark), c2="#B45309")
         r["h"].addWidget(sp_gpu)
         v2 = QLabel("—"); v2.setObjectName("RefVal"); r["h"].addWidget(v2)
         ch2 = QLabel("›"); ch2.setObjectName("RefChev"); r["h"].addWidget(ch2)
@@ -1153,13 +1222,7 @@ class OverviewPage(Page):
         c3.addWidget(r["frame"])
         ref.update({"lang_sub": r["sub"]})
 
-        # ===== 底部按钮 =====
-        lay.addSpacing(18)
-        ft = QHBoxLayout(); ft.setSpacing(10)
-        ft.addWidget(btn("重新体检", "Primary", on_click=lambda: self.win.goto("healthcheck")))
-        ft.addWidget(btn("导出报告", on_click=self.export_report))
-        ft.addStretch(1)
-        lay.addLayout(ft)
+        # ===== 底部松手（参考 A 无底部按钮栏：体检/导出入口在「系统体检」行与右键/导出报告已有）
         lay.addStretch(1)
         self._ref_sync()
 
@@ -1193,21 +1256,32 @@ class OverviewPage(Page):
             except Exception:
                 pass
             r["cpu_val"].setText(s)
-            r["cpu_sub"].setText(_t(m["cpu"]["meta"]) or "—")
+            _csub = _t(m["cpu"]["meta"])
+            if not getattr(self, "_ref_cpu_name", ""):
+                try:
+                    self._ref_cpu_name = (S.sys_basic() or {}).get("cpu") or ""
+                except Exception:
+                    self._ref_cpu_name = ""
+            if self._ref_cpu_name:
+                _csub = self._ref_cpu_name
+            r["cpu_sub"].setText(_csub or "—")
             try:
                 if cv and cv != "—":
-                    r["spark_cpu"].push(float(cv))
+                    r["spark_cpu"].push(float(cv), ct if ct is not None else None)
             except Exception:
                 pass
             # 内存
             mv, mu = _t(m["mem"]["val"]), _t(m["mem"]["unit"])
             mp = getattr(self, "mem_pct", None)
-            s = ("%s %s" % (mv, mu)) if mv and mv != "—" else "—"
             try:
-                if mp is not None:
-                    s += "（%.0f%%）" % float(mp)
+                if mv and mv != "—" and mp is not None:
+                    s = "%s GB 已用（%.0f%%）" % (mv, float(mp))
+                elif mv and mv != "—":
+                    s = "%s %s" % (mv, mu)
+                else:
+                    s = "—"
             except Exception:
-                pass
+                s = "%s %s" % (mv, mu)
             r["mem_val"].setText(s)
             try:
                 _ml = self._mem_line()
@@ -1217,13 +1291,28 @@ class OverviewPage(Page):
                 pass
             # 显卡
             gv, gu, gm = _t(m["gpu"]["val"]), _t(m["gpu"]["unit"]), _t(m["gpu"]["meta"])
-            s = (gv + gu) if gv and gv != "—" else "—"
-            if gm:
-                s += " · " + gm
-            r["gpu_val"].setText(s)
+            _use, _gt = None, None
+            try:
+                _uv = getattr(self, "_v_gpu", None)
+                if _uv is not None:
+                    _use = float(_uv)
+            except Exception:
+                _use = None
             try:
                 if gv and gv != "—":
-                    r["spark_gpu"].push(float(gv))
+                    _gt = float(gv)
+            except Exception:
+                _gt = None
+            if _use is not None and _gt is not None:
+                r["gpu_val"].setText("%.0f%% · %.0f°C" % (_use, _gt))
+            elif _gt is not None:
+                r["gpu_val"].setText("%.0f°C" % _gt)
+            elif _use is not None:
+                r["gpu_val"].setText("%.0f%%" % _use)
+            else:
+                r["gpu_val"].setText("—")
+            try:
+                r["spark_gpu"].push(_use, _gt)
             except Exception:
                 pass
             try:
@@ -1233,10 +1322,7 @@ class OverviewPage(Page):
                 pass
             # 存储
             dv, du, dm = _t(m["diskc"]["val"]), _t(m["diskc"]["unit"]), _t(m["diskc"]["meta"])
-            s = (dv + du) if dv and dv != "—" else "—"
-            if dm:
-                s += " · " + dm
-            r["disk_val"].setText(s)
+            r["disk_val"].setText(("C: %s%%" % dv) if dv and dv != "—" else "—")
             try:
                 _dl = self._disk_line()
                 if _dl and _dl != "—":
@@ -1245,8 +1331,16 @@ class OverviewPage(Page):
                 pass
             # 维护 · 系统体检
             r["health_sub"].setText(_t(self.hero_desc) or "—")
-            hs = _t(self.hero_score)
-            r["health_pill"].setText(hs if hs in ("", "—") else hs + " 分")
+            _grade = ""
+            try:
+                _grade = str((S.last_health_result() or {}).get("grade") or "").strip()
+            except Exception:
+                _grade = ""
+            if _grade:
+                r["health_pill"].setText(_grade)
+            else:
+                hs = _t(self.hero_score)
+                r["health_pill"].setText(hs if hs in ("", "—") else hs + " 分")
             # 维护 · 垃圾清理
             r["clean_sub"].setText(_t(self.hub_fts.get("cleanup")) or "—")
             # 维护 · 系统优化（规则数只算一次，读到就填）

@@ -519,7 +519,7 @@ QPushButton#TitleBtnClose:hover {{ background: {P["ERR"]}; color: #FFFFFF; }}
 QPushButton#TitleBtnClose:pressed {{ background: #A8261A; color: #FFFFFF; }}
 
 /* ---------- layout ---------- */
-QFrame#Nav         {{ background: {bg("PANEL")}; border-top-left-radius: {s(R_SHELL)}; border-bottom-left-radius: {s(R_SHELL)}; border-right: {s(1)} solid {bgl("LINE")}; }}
+QFrame#Nav         {{ background: {bg("BG")}; border-top-left-radius: {s(R_SHELL)}; border-bottom-left-radius: {s(R_SHELL)}; border-right: {s(1)} solid {bgl("LINE")}; }}
 QFrame#Nav[maximized="true"] {{ border-top-left-radius: 0px; }}
 QFrame#TopBar      {{ background: {bg("PANEL")}; border-bottom: {s(1)} solid {bgl("LINE")}; }}
 
@@ -644,6 +644,7 @@ QPushButton#NavItem {{
     border-top-right-radius: {s(R_CTL)}; border-bottom-right-radius: {s(R_CTL)};
     border-top-left-radius: 0px; border-bottom-left-radius: 0px;
     background: transparent; color: {P["TEXT2"]}; font-size: {f(13.5)};
+    icon-size: 0px;
 }}
 QPushButton#NavItem:hover   {{ background: {bg("CARD2")}; color: {P["TEXT"]}; }}
 /* 窄侧栏（图标栏）模式：[compact="true"] 由 app.py 的 _set_nav_compact() 写入。
@@ -685,6 +686,35 @@ QPushButton#NavItem[domain="ACCENT_DISK"]:checked {{
 QPushButton#NavItem[domain="ACCENT_NET"]:checked {{
     background: {bg("ACCENT_NET_SOFT")}; border-left: {s(3)} solid {P["ACCENT_NET"]};
 }}
+
+/* ---------- 参考 A：侧栏（2027-01-02 · Win11 设置式，‹ 设置 / 无图标 / 底部用户块） ---------- */
+QPushButton#NavBack {{
+    text-align: left; border: none; background: transparent;
+    color: {P["TEXT"]}; font-size: {f(14)}; padding: {s(10)} {s(12)};
+    border-radius: {s(5)};
+}}
+QPushButton#NavBack:hover {{ background: {bg("CARD2")}; }}
+QWidget#NavUser {{ background: transparent; }}
+QLabel#NavAvatar {{
+    background: {P["BLUE"]}; color: {P["ON_ACCENT"]}; border-radius: 14px;
+    font-size: {f(12)}; font-weight: 700;
+}}
+QLabel#NavUserName {{ font-size: {f(13)}; color: {P["TEXT"]}; background: transparent; }}
+QLabel#NavUserVer {{ font-size: {f(11)}; color: {P["TEXT3"]}; background: transparent; }}
+/* 选中态统一：中性底 + accent 左条（覆盖上面的域色变体，后写优先） */
+QPushButton#NavItem:checked,
+QPushButton#NavItem[domain="OK"]:checked,
+QPushButton#NavItem[domain="WARN"]:checked,
+QPushButton#NavItem[domain="ACCENT_CPU"]:checked,
+QPushButton#NavItem[domain="ACCENT_MEM"]:checked,
+QPushButton#NavItem[domain="ACCENT_GPU"]:checked,
+QPushButton#NavItem[domain="ACCENT_DISK"]:checked,
+QPushButton#NavItem[domain="ACCENT_NET"]:checked {{
+    background: {bg("CARD2")}; color: {P["TEXT"]}; font-weight: 600;
+    border-left: {s(3)} solid {P["BLUE"]};
+}}
+QLabel#RefCrumb {{ font-size: {f(12)}; color: {P["TEXT3"]}; background: transparent; }}
+QLabel#RefH1 {{ font-size: {f(26)}; font-weight: 600; color: {P["TEXT"]}; background: transparent; }}
 
 /* ---------- 参考 A：概览分组列表（v1.8 UI refresh，pages/overview.py 的 _ref_*） ---------- */
 QWidget#RefBody {{ background: {bg("BG")}; }}
