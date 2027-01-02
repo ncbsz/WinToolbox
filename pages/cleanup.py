@@ -39,6 +39,21 @@ from ui_widgets import (NumberTween, BarTween, Sparkline, HueBar, page_active,
                         _rich_text_height, fit_label)
 from ui_base import settings_save
 
+# ---- 缓存清理（2027-01-02 用户要求）：从主表拆出来单独列 ----
+# 显卡缓存（GPU 着色器 / 驱动缓存）与软件缓存（浏览器 / 应用 / 系统缓存）
+_GPU_CACHE_IDS = ("nv_shader", "nv_nvcache", "d3dscache", "chrome_gpu",
+                  "edge_gpu", "discord_gpu")
+_SOFT_CACHE_GROUPS = ("浏览器缓存", "应用缓存", "系统缓存")
+
+
+def _cache_kind(x):
+    """'' = 主表（垃圾 / 残留 / 仅报告）；'gpu' = 显卡缓存；'soft' = 软件缓存。"""
+    if (x.get("id") or "") in _GPU_CACHE_IDS:
+        return "gpu"
+    if (x.get("group") or "") in _SOFT_CACHE_GROUPS:
+        return "soft"
+    return ""
+
 class CleanupPage(Page):
     title = "垃圾清理"
 
@@ -115,19 +130,45 @@ class CleanupPage(Page):
         v.addWidget(self.table, 1)
         root.addWidget(f, 1)
 
-        # ---- 着色器缓存清理（#14）：可再生缓存，直接删安全 ----
-        f_sh, v_sh = card("着色器缓存")
-        v_sh.addWidget(notice(
-            "可再生缓存：删后首次进游戏会重新编译、可能短暂卡顿。只删文件，不删目录。", "info"))
-        self.lb_shader = QLabel("尚未扫描。")
+        # ---- 缓存清理（用户要求：缓存单独列，显卡缓存 / 软件缓存 分开，同页） ----
+        f_ca, v_ca = card("缓存清理")
+        v_ca.addWidget(notice(
+            "缓存单独列在这里：显卡缓存与软件缓存分开；缓存可再生，删后会自动重建。", "info"))
+        lbl_g = QLabel("显卡缓存（着色器 / GPU 缓存）")
+        lbl_g.setObjectName("CardTitle")
+        v_ca.addWidget(lbl_g)
+        self.tb_gpu_cache = self._make_cache_table()
+        v_ca.addWidget(self.tb_gpu_cache, 1)
+        # 着色器缓存（#14）：额外的显卡着色器目录，直接删文件不删目录
+        self.lb_shader = QLabel("着色器缓存：尚未扫描。")
         self.lb_shader.setObjectName("Muted"); self.lb_shader.setWordWrap(True)
-        v_sh.addWidget(self.lb_shader)
+        v_ca.addWidget(self.lb_shader)
         r_sh = QHBoxLayout()
-        r_sh.addWidget(btn("扫描体积", on_click=self._shader_scan))
+        r_sh.addWidget(btn("扫描着色器缓存", on_click=self._shader_scan))
         r_sh.addWidget(btn("清理着色器缓存", "Danger", on_click=self._shader_clean))
         r_sh.addStretch(1)
-        v_sh.addLayout(r_sh)
-        root.addWidget(f_sh)
+        v_ca.addLayout(r_sh)
+        lbl_s = QLabel("软件缓存（浏览器 / 应用 / 系统缓存）")
+        lbl_s.setObjectName("CardTitle")
+        v_ca.addWidget(lbl_s)
+        self.tb_soft_cache = self._make_cache_table()
+        v_ca.addWidget(self.tb_soft_cache, 1)
+        h_ca = QHBoxLayout()
+        self.cache_sum = pill("未扫描", "")
+        h_ca.addWidget(self.cache_sum)
+        h_ca.addStretch(1)
+        self.btn_cache_all_gpu = select_all_button(
+            self.tb_gpu_cache, on_changed=self.update_cache_sum)
+        self.btn_cache_all_soft = select_all_button(
+            self.tb_soft_cache, on_changed=self.update_cache_sum)
+        h_ca.addWidget(self.btn_cache_all_gpu)
+        h_ca.addWidget(self.btn_cache_all_soft)
+        self.btn_cache_clean = btn("清理缓存所选", "Danger", on_click=self.clean_cache)
+        self.btn_cache_clean.setEnabled(self.win.admin_mode)
+        h_ca.addWidget(self.btn_cache_clean)
+        v_ca.addLayout(h_ca)
+        self._cache_items = {"gpu": [], "soft": []}
+        root.addWidget(f_ca)
 
         # ---- 自定义清理项（用户自己的目录，纳进清理） ----
         f_cu, v_cu = card("自定义清理项")
@@ -226,6 +267,12 @@ class CleanupPage(Page):
         self._scan_token = getattr(self, "_scan_token", 0) + 1   # 作废进行中的扫描
         self.items = []
         self.table.setRowCount(0)
+        for _t in (getattr(self, "tb_gpu_cache", None), getattr(self, "tb_soft_cache", None)):
+            if _t is not None:
+                _t.setRowCount(0)
+        self._cache_items = {"gpu": [], "soft": []}
+        if hasattr(self, "cache_sum"):
+            self.cache_sum.setText("未扫描")
         self.prog_row.setVisible(False)
         self.sum.setText("未扫描")
         self.sum.setObjectName("Pill")
@@ -318,6 +365,11 @@ class CleanupPage(Page):
         order = [t["id"] for t in S.junk_targets(self._age_scale())] + ["recyclebin"]
         items = [self._res[i] for i in order if i in self._res]
         self.items = items
+        # 缓存拆到下面「缓存清理」两张表；主表只留垃圾 / 残留 / 仅报告
+        main_items = [x for x in items if not _cache_kind(x)]
+        gpu_items = [x for x in items if _cache_kind(x) == "gpu"]
+        soft_items = [x for x in items if _cache_kind(x) == "soft"]
+        self._cache_items = {"gpu": gpu_items, "soft": soft_items}
         # 休眠已关闭 → 显示「恢复休眠」按钮（休眠开着时不需要）
         _hib = next((x for x in items if x.get("id") == "hiberfil"), None)
         if _hib is not None and getattr(self, "btn_hiber", None) is not None:
@@ -325,7 +377,7 @@ class CleanupPage(Page):
         # 扫完一次性填表（填表期间关排序，避免行错位）
         self.table.setSortingEnabled(False)
         self.table.setRowCount(0)
-        for x in items:
+        for x in main_items:
             i = self.table.rowCount()
             self.table.insertRow(i)
             lv = x.get("level") or "ok"
@@ -344,7 +396,7 @@ class CleanupPage(Page):
             it_grp = SortItem(grp)
             it_grp.setFlags(it_grp.flags() & ~Qt.ItemIsEditable)
             it_grp.setData(Qt.UserRole + 1,
-                           {"常规清理": 0, "浏览器缓存": 1, "系统缓存": 2,
+                           {"常规清理": 0, "系统残留": 1, "自定义": 2,
                             "仅报告": 9}.get(grp, 3))
             self.table.setItem(i, 1, it_grp)
 
@@ -386,6 +438,10 @@ class CleanupPage(Page):
         self.table.setColumnWidth(5, 88)
         self.table.setColumnWidth(6, 64)
         self.table.setColumnWidth(7, 300)
+        # 缓存两张表：显卡缓存 / 软件缓存
+        self._fill_cache_table(self.tb_gpu_cache, gpu_items)
+        self._fill_cache_table(self.tb_soft_cache, soft_items)
+        self.update_cache_sum()
         self.prog_lb.setText("扫描完成（%d 项）" % len(items))
         # 侧栏角标 + 持久化（效果图的 .cnt）：待清理总量上脸，重启后仍在
         try:
@@ -427,6 +483,109 @@ class CleanupPage(Page):
         self.prog_row.setVisible(False)
         self.win.idle()
         self.update_sum()
+
+    # ---------- 缓存清理（显卡缓存 / 软件缓存 两张独立表） ----------
+    def _make_cache_table(self):
+        t = make_table(["", "项目", "路径", "体积", "文件数", "说明"], sortable=True)
+        attach_reveal(t, lambda tb, r: tb.item(r, 2).text())       # 第 2 列是路径
+        t.setColumnWidth(0, 30)
+        t.setColumnWidth(1, 190)
+        t.setColumnWidth(2, 210)
+        t.setColumnWidth(3, 82)
+        t.setColumnWidth(4, 60)
+        t.setColumnWidth(5, 260)
+        t.setMinimumHeight(92)
+        t.setMaximumHeight(164)
+        t.set_empty_text("还没有扫描结果 —— 点上方「开始扫描」按钮")
+        t.itemChanged.connect(lambda *_: self.update_cache_sum())
+        return t
+
+    def _fill_cache_table(self, tbl, items):
+        tbl.setSortingEnabled(False)
+        tbl.setRowCount(0)
+        for x in items:
+            i = tbl.rowCount()
+            tbl.insertRow(i)
+            lv = x.get("level") or "ok"
+            cb = QTableWidgetItem()
+            if lv == "info":
+                cb.setFlags(Qt.ItemIsEnabled)
+            else:
+                cb.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
+                cb.setCheckState(Qt.Unchecked if lv == "caution" else Qt.Checked)
+            cb.setData(Qt.UserRole, x["id"])
+            tbl.setItem(i, 0, cb)
+            for col, val in ((1, x.get("name") or ""), (2, x.get("path") or ""),
+                             (3, fmt_bytes(x.get("size") or 0)),
+                             (4, x.get("files") or 0), (5, x.get("what") or "")):
+                it = SortItem(str(val))
+                it.setFlags(it.flags() & ~Qt.ItemIsEditable)
+                num = _sort_num(val)
+                if num is not None:
+                    it.setData(Qt.UserRole + 1, num)
+                it.setToolTip(str(val))
+                if col == 5:
+                    it.setForeground(QBrush(QColor(T.get_color("TEXT3", self.win.dark))))
+                tbl.setItem(i, col, it)
+            tbl.setRowHeight(i, 34)
+        tbl.setSortingEnabled(True)
+
+    def update_cache_sum(self):
+        total = 0
+        for key, tbl in (("gpu", self.tb_gpu_cache), ("soft", self.tb_soft_cache)):
+            by_id = {x["id"]: x for x in self._cache_items.get(key, [])}
+            for r in range(tbl.rowCount()):
+                it = tbl.item(r, 0)
+                if it is not None and it.checkState() == Qt.Checked:
+                    x = by_id.get(it.data(Qt.UserRole))
+                    if x:
+                        total += int(x.get("size") or 0)
+        self.cache_sum.setText("缓存可清理 " + fmt_bytes(total))
+        for b in (getattr(self, "btn_cache_all_gpu", None),
+                  getattr(self, "btn_cache_all_soft", None)):
+            if b is not None:
+                b._refresh()
+
+    def clean_cache(self):
+        """只清理「缓存清理」两张表里勾选的项（不动主表）。"""
+        if not self.win.admin_mode:
+            return self._need_admin()
+        ids, total = [], 0
+        all_by_id = {}
+        for key, tbl in (("gpu", self.tb_gpu_cache), ("soft", self.tb_soft_cache)):
+            by_id = {x["id"]: x for x in self._cache_items.get(key, [])}
+            all_by_id.update(by_id)
+            for r in range(tbl.rowCount()):
+                it = tbl.item(r, 0)
+                if it is not None and it.checkState() == Qt.Checked:
+                    tid = it.data(Qt.UserRole)
+                    x = by_id.get(tid)
+                    if x and int(x.get("size") or 0) > 0:
+                        ids.append(tid)
+                        total += int(x["size"])
+        if not ids:
+            return info(self, "没有勾选任何缓存项。")
+        n_files = sum(int(all_by_id[i].get("files") or 0) for i in ids)
+        if not confirm(
+                self, "清理缓存",
+                "将清理 %d 项缓存，约 %s（%d 个文件）。\n"
+                "文件年龄：%s\n\n缓存删后会自动重建（首次加载可能稍慢）。确认清理？"
+                % (len(ids), fmt_bytes(total), n_files,
+                   S.JUNK_AGE_LABELS.get(self.combo_age.currentData(), "")),
+                danger=True):
+            return
+        self.win.busy("正在清理缓存…")
+        scale = self._age_scale()
+
+        def _done(r):
+            self.win.idle()
+            freed = sum(x.get("freed", 0) for x in (r or []))
+            self.scan()
+            self.win.notify_changed("overview")
+            info(self, "缓存清理完成，释放 %s" % fmt_bytes(freed))
+
+        Tasks.run(self, lambda: S.clean_junk(ids, scale, False), _done,
+                  on_fail=lambda m: (self.win.idle(), warn(self, m))[1])
 
     def update_sum(self):
         total = 0

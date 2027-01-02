@@ -1328,8 +1328,13 @@ class OverviewPage(Page):
             except Exception:
                 pass
             try:
-                pk = m["gpu"].get("pick")
-                r["gpu_sub"].setText((pk.currentText() if pk is not None else "") or "—")
+                # 显卡副标题显示真实型号（2027-01-02 用户反馈：之前显示成下拉项「GPU0」）
+                _gn = str(getattr(self, "gpu_metric_sel", "") or "").strip()
+                if not _gn:
+                    pk = m["gpu"].get("pick")
+                    _gn = ((pk.currentText() if pk is not None else "") or "").strip()
+                if _gn and _gn != "—":
+                    r["gpu_sub"].setText(_gn)
             except Exception:
                 pass
             # 存储

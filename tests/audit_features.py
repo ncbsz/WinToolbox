@@ -10061,6 +10061,99 @@ try:
 except Exception as _e129:
     chk(False, "129 断言异常：%r" % _e129)
 
+# ================= 130. 2027-01-02 晚四项返修（头像菜单去退出 / 概览显卡名 / 缓存分栏 / hosts 补全）=================
+try:
+    import inspect as _insp130
+
+    # 1) 头像菜单不再有「退出」
+    _um_src130 = _insp130.getsource(type(win)._popup_user_menu)
+    chk('addAction("退出"' not in _um_src130 and 'addAction("设置"' in _um_src130
+        and "电源计划" in _um_src130,
+        "#130 头像菜单只有 设置/悬浮窗/电源计划，「退出」已删（不是登录账号）")
+
+    # 2) 概览显卡副标题用真实型号，不再显示 GPU0
+    _ovp130 = win.pages.get("overview")
+    _rs_src130 = _insp130.getsource(type(_ovp130)._ref_sync) if _ovp130 else ""
+    chk("gpu_metric_sel" in _rs_src130 and 'pk.currentText()' in _rs_src130,
+        "#130 概览 _ref_sync：显卡副标题优先取 gpu_metric_sel 真实型号（下拉项仅兜底）")
+
+    # 3) 垃圾清理：缓存拆两张表（显卡缓存 / 软件缓存），主表不含缓存
+    _cl_src130 = io.open(os.path.join(_root, "pages", "cleanup.py"), encoding="utf-8").read()
+    chk("_GPU_CACHE_IDS" in _cl_src130 and "def _cache_kind(" in _cl_src130
+        and "def _make_cache_table(" in _cl_src130 and "def _fill_cache_table(" in _cl_src130
+        and "def clean_cache(" in _cl_src130 and "def update_cache_sum(" in _cl_src130,
+        "#130 清理页：缓存分栏（_cache_kind / 两张缓存表 / 单独清理）函数齐全")
+    chk("tb_gpu_cache" in _cl_src130 and "tb_soft_cache" in _cl_src130
+        and "显卡缓存（着色器 / GPU 缓存）" in _cl_src130
+        and "软件缓存（浏览器 / 应用 / 系统缓存）" in _cl_src130
+        and "main_items = [x for x in items if not _cache_kind(x)]" in _cl_src130,
+        "#130 清理页：主表只留垃圾/残留/仅报告，缓存走 显卡缓存 + 软件缓存 两表")
+    _clp130 = win.pages.get("cleanup")
+    import pages.cleanup as _CLM130
+    chk(_clp130 is not None and hasattr(_clp130, "tb_gpu_cache")
+        and hasattr(_clp130, "tb_soft_cache") and hasattr(_clp130, "clean_cache")
+        and getattr(_clp130, "btn_cache_clean", None) is not None,
+        "#130 运行时：清理页有 tb_gpu_cache / tb_soft_cache / btn_cache_clean")
+    chk(_CLM130._cache_kind({"id": "nv_shader", "group": "系统缓存"}) == "gpu"
+        and _CLM130._cache_kind({"id": "d3dscache", "group": "系统缓存"}) == "gpu"
+        and _CLM130._cache_kind({"id": "chrome_gpu", "group": "浏览器缓存"}) == "gpu"
+        and _CLM130._cache_kind({"id": "chrome", "group": "浏览器缓存"}) == "soft"
+        and _CLM130._cache_kind({"id": "wechat_cache", "group": "应用缓存"}) == "soft"
+        and _CLM130._cache_kind({"id": "store_cache", "group": "系统缓存"}) == "soft"
+        and _CLM130._cache_kind({"id": "user_temp", "group": "常规清理"}) == ""
+        and _CLM130._cache_kind({"id": "hiberfil", "group": "系统残留"}) == "",
+        "#130 _cache_kind 归类正确（GPU 缓存 6 项 / 软件缓存 / 主表项）")
+
+    # 4) hosts：IP 正则不把纯数字当 IP；#22 备份注释能正确解析且往返不丢
+    import services.net as _N130
+    chk(not _N130._HOSTS_IP_RE.match("22") and _N130._HOSTS_IP_RE.match("127.0.0.1")
+        and _N130._HOSTS_IP_RE.match("::1") and _N130._HOSTS_IP_RE.match("fe80::1"),
+        "#130 hosts IP 正则：IPv4 / IPv6 都认，纯数字 22 不再当 IP")
+    _ht130 = "127.0.0.3 c.com\n#22 127.0.0.1 a.com\n# 127.0.0.2 b.com\n"
+    _hh130, _hg130 = S.hosts_parse(_ht130)
+    _he130 = _hg130[0]["entries"] if _hg130 else []
+    chk(len(_he130) == 3 and _he130[1]["ip"] == "127.0.0.1"
+        and _he130[1]["domain"] == "a.com" and _he130[1]["enabled"] is False
+        and _he130[1]["prefix"] == "#22 " and _he130[2]["prefix"] == "# ",
+        "#130 hosts 解析：`#22 127.0.0.1 domain` → 已禁用条目 ip/domain 正确、前缀保留")
+    _hr130 = S.hosts_render(_hh130, _hg130)
+    chk("#22 127.0.0.1 a.com" in _hr130 and "# 127.0.0.2 b.com" in _hr130
+        and _hr130.startswith("127.0.0.3 c.com"),
+        "#130 hosts 渲染：禁用行保留原注释前缀，启用行正常")
+    # 往返原样：带 Steam++ 标记 + Windows 默认头的样例
+    _hs130 = ("# Copyright (c) 1993-2009 Microsoft Corp.\n#\n"
+              "# localhost name resolution is handled within DNS itself.\n"
+              "#\t127.0.0.1       localhost\n#\t::1             localhost\n\n"
+              "# Steam++ Start\n127.0.0.1 github.com\n# Steam++ End\n"
+              "# Steam++ Backup Start\n#22 127.0.0.1 github.com\n# Steam++ Backup End\n")
+    _ha130, _hbg130 = S.hosts_parse(_hs130)
+    chk(S.hosts_render(_ha130, _hbg130) == _hs130 and len(_hbg130) == 1
+        and len(_hbg130[0]["entries"]) == 2,
+        "#130 hosts 往返：Steam++ 标记/备份注释原样保留（应用未改时不变）")
+    _net_pg130 = win.pages.get("network")
+    _net_src130 = io.open(os.path.join(_root, "pages", "network.py"), encoding="utf-8").read()
+    chk(_net_pg130 is not None and hasattr(_net_pg130, "_hosts_show_group")
+        and hasattr(_net_pg130, "hosts_view_selected")
+        and "查看条目…" in _net_src130 and "cellDoubleClicked.connect" in _net_src130
+        and _net_pg130.hosts_table.columnCount() == 4,
+        "#130 hosts 编辑器：有「查看条目…」+ 双击明细窗（状态/IP/域名/备注），表格仍 4 列")
+    # 本机真实 hosts：启用的条目一条不漏
+    _hreal = S.hosts_read()
+    if _hreal is None:
+        chk(True, "#130 本机 hosts 读不到（跳过完整性核验，不谎报）")
+    else:
+        _hdr2, _grp2 = S.hosts_parse(_hreal)
+        _ents2 = [e for gg in _grp2 for e in gg["entries"]]
+        _raw_active = [ln for ln in _hreal.splitlines()
+                       if ln.strip() and not ln.strip().startswith("#")
+                       and len(ln.split()) >= 2 and _N130._HOSTS_IP_RE.match(ln.split()[0])]
+        chk(sum(1 for e in _ents2 if e.get("enabled")) == len(_raw_active)
+            and not [e for e in _ents2 if e.get("ip") == "22"],
+            "#130 本机 hosts 全量列出：启用 %d 条 == 原文启用行 %d 条，无误解析"
+            % (sum(1 for e in _ents2 if e.get("enabled")), len(_raw_active)))
+except Exception as _e130:
+    chk(False, "130 断言异常：%r" % _e130)
+
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
     for f in FAIL:

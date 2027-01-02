@@ -1817,7 +1817,10 @@ def wifi_status():
 
 _HOSTS_BK_DIR = os.path.join(DATA_ROOT, "backup", "hosts")
 _HOSTS_GROUP_RE = re.compile(r"^\s*#\s*=+\s*(.+?)\s*=+\s*$")
-_HOSTS_IP_RE = re.compile(r"^(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9a-fA-F:]{2,})$")
+# IPv4 或 IPv6（必须带冒号）。旧写法 `[0-9a-fA-F:]{2,}` 会把纯数字的 "22" 当成 IP，
+# 于是 Steam++ 的备份注释 `#22 127.0.0.1 domain` 被误解析成 ip=22 / domain=127.0.0.1。
+_HOSTS_IP_RE = re.compile(
+    r"^(?:\d{1,3}(?:\.\d{1,3}){3}|(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4})$")
 
 
 def hosts_file():
@@ -1863,15 +1866,32 @@ def hosts_default_text():
 
 
 def _hosts_entry(ln):
-    """解析一行 → dict(ip, domain, comment, enabled, raw) 或 None（不是条目行）。"""
+    """解析一行 → dict(ip, domain, comment, enabled, prefix, raw) 或 None（不是条目行）。
+
+    prefix = 禁用该行时的注释前缀：普通 `# IP 域名` → "# "；带编号的注释
+    （Steam++ 写的 `#22 127.0.0.1 domain`）→ "#22 "，写回时原样保留。
+    """
     s = ln.strip()
     if not s:
         return None
     disabled = False
+    prefix = ""
     body = s
     if body.startswith("#"):
         disabled = True
-        body = body[1:].strip()
+        after = body[1:]
+        m = re.match(r"^\s*\d+\s+(.+)$", after)
+        if m:
+            _tok = m.group(1).split(None, 1)[0]
+            if _HOSTS_IP_RE.match(_tok):
+                prefix = "#" + after[:after.find(m.group(1))]
+                body = m.group(1).strip()
+            else:
+                prefix = "# " if after[:1].isspace() else "#"
+                body = after.strip()
+        else:
+            prefix = "# " if after[:1].isspace() else "#"
+            body = after.strip()
         if not body:
             return None
     parts = body.split(None, 2)          # ip, domain, 其余
@@ -1886,7 +1906,7 @@ def _hosts_entry(ln):
     elif rest:
         comment = rest.strip()
     return {"ip": ip, "domain": domain, "comment": comment,
-            "enabled": not disabled, "raw": ln}
+            "enabled": not disabled, "prefix": prefix, "raw": ln}
 
 
 def hosts_parse(text):
@@ -1898,26 +1918,56 @@ def hosts_parse(text):
     「已禁用条目」。"""
     header, groups, cur = [], [], None
     in_entries = False
-    for ln in (text or "").splitlines():
+    raw = text or ""
+    # 带 Windows 默认注释头的 hosts：头里那些 `# 127.0.0.1 localhost` /
+    # 示例行（`# 102.54.94.97 rhino.acme.com`）不是条目，要留在 header。
+    # 头区边界 = 「localhost name resolution…」标记之后的第一个空行。
+    win_header = "localhost name resolution is handled within DNS itself" in raw
+    seen_footer = False
+    footer_done = False
+    pending = []                # 条目区里先出现的注释/空行（如 "# Steam++ Start"）
+
+    def _new_group(name):
+        nonlocal pending
+        g = {"name": name, "entries": [], "flow": [{"_note": _x} for _x in pending]}
+        pending = []
+        groups.append(g)
+        return g
+
+    for ln in raw.splitlines():
         m = _HOSTS_GROUP_RE.match(ln)
         if m:
             in_entries = True
-            cur = {"name": m.group(1).strip(), "entries": []}
-            groups.append(cur)
+            cur = _new_group(m.group(1).strip())
             continue
         e = _hosts_entry(ln)
         if e is not None:
-            if e.get("enabled"):
-                in_entries = True
-            if in_entries:
-                if cur is None:
-                    cur = {"name": "自定义条目", "entries": []}
-                    groups.append(cur)
-                cur["entries"].append(e)
-            else:
-                header.append(ln)        # 头注释里的示例行
-        elif not in_entries and ln.strip():
+            # 还没出 Windows 头区：被注释的示例/本机行留在 header；启用的行直接开条目区
+            if (not in_entries) and win_header and not footer_done and (not e.get("enabled")):
+                header.append(ln)
+                continue
+            in_entries = True
+            if cur is None:
+                cur = _new_group("自定义条目")
+            cur["entries"].append(e)
+            cur["flow"].append(e)
+            continue
+        if not in_entries:
+            if win_header:
+                if "localhost name resolution is handled within DNS itself" in ln:
+                    seen_footer = True
+                if seen_footer and not ln.strip():
+                    footer_done = True
+                    in_entries = True
+                    continue
             header.append(ln)
+        else:
+            # 条目区里的普通注释 / 空行原样保留（Steam++ 的 Start/End 标记靠这个
+            # 不被 hosts_render 吃掉；否则用户一点「应用更改」就会丢标记）
+            if cur is None:
+                pending.append(ln)
+            else:
+                cur["flow"].append({"_note": ln})
     return header, groups
 
 
@@ -1927,13 +1977,19 @@ def hosts_render(header, groups):
     if out and out[-1].strip():
         out.append("")
     for g in groups:
-        out.append("# ==== %s ====" % g["name"])
-        for e in g["entries"]:
+        # 「自定义条目」是无标记条目归出来的隐含组，写回时不额外插分组标记
+        # （real hosts 里这类条目直接跟在注释标记后面，插一行会导致「没改也变」）
+        if g.get("name") != "自定义条目":
+            out.append("# ==== %s ====" % g["name"])
+        for e in (g.get("flow") or g["entries"]):
+            if "_note" in e:
+                out.append(e.get("_note") or "")
+                continue
             line = "%s %s" % (e["ip"], e["domain"])
             if e.get("comment"):
                 line += "  # %s" % e["comment"]
             if not e.get("enabled", True):
-                line = "# " + line
+                line = (e.get("prefix") or "# ") + line
             out.append(line)
         out.append("")
     return "\n".join(out).rstrip("\n") + "\n"

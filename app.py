@@ -1033,7 +1033,10 @@ class MainWindow(FramelessWindow):
 
     # ---------- 电源计划：托盘菜单 + 快捷键（C10） ----------
     def _popup_user_menu(self):
-        """侧栏底部用户块点击 → 与托盘/任务栏右键同款菜单（设置 / 悬浮窗 / 电源计划 / 退出）。"""
+        """侧栏底部用户块点击 → 快捷菜单（设置 / 悬浮窗 / 电源计划）。
+
+        2027-01-02 用户反馈：点头像不该蹦「退出」——这里不是登录账号，没有登出语义；
+        退出仍在托盘右键菜单里。"""
         m = QMenu(self)
         style_menu(m, self.dark)
         m.addAction("设置", self._open_settings)
@@ -1043,8 +1046,6 @@ class MainWindow(FramelessWindow):
         act.toggled.connect(self._toggle_float)
         sub = m.addMenu("电源计划")
         sub.aboutToShow.connect(lambda _m=sub: self._fill_tray_plans(_m))
-        m.addSeparator()
-        m.addAction("退出", self._real_close)
         try:
             pos = self._nav_user.mapToGlobal(QPoint(0, -m.sizeHint().height()))
             m.exec(pos)

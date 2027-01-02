@@ -13,13 +13,13 @@ from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
                                QSpinBox, QLineEdit, QTableWidget,
                                QTableWidgetItem, QFrame, QScrollArea,
                                QGridLayout, QMenu, QProgressBar, QSizePolicy,
-                               QInputDialog)
+                               QInputDialog, QDialog)
 from ui_base import native_file_menu, open_power_control, set_startup, show_file_properties
 import theme as T
 import server as S
 from ui_base import (Page, Tasks, ScanCtl, warn, info, confirm, batch_run,
                      copy_text, reveal_in_explorer, file_icon, safety_confirm,
-                     plain_name, attach_reveal, attach_row_menu)
+                     plain_name, attach_reveal, attach_row_menu, _center_dialog)
 from ui_kit import (btn, card, notice, pill, make_table, fill_table, picked_key,
                     diff_fill_table, fmt_bytes, fmt_pct, fmt_mbps, fmt_rate,
                     fmt_linkspeed, fmt_uptime, fmt_temp, fmt_ghz, SortItem,
@@ -210,13 +210,18 @@ class NetworkPage(Page):
         h_hosts.addWidget(self.hosts_pill)
         h_hosts.addStretch(1)
         h_hosts.addWidget(btn("刷新", on_click=self._hosts_load))
+        h_hosts.addWidget(btn("查看条目…", on_click=self.hosts_view_selected,
+                              tip="列出选中分组（或第一组）的全部 hosts 条目：状态 / IP / 域名 / 备注"))
         h_hosts.addWidget(btn("添加分组…", on_click=self.hosts_add_group))
         h_hosts.addWidget(btn("恢复默认", on_click=self.hosts_restore_default))
         h_hosts.addWidget(btn("应用更改", "Primary", on_click=self.hosts_apply))
         v_hosts.addLayout(h_hosts)
         self.hosts_table = make_table(["", "分组", "条目", "示例"])
         self.hosts_table.setMinimumHeight(120)
+        self.hosts_table.setToolTip("双击某一行 → 查看该组全部条目（状态 / IP / 域名）")
+        self.hosts_table.cellDoubleClicked.connect(self._hosts_view_row)
         v_hosts.addWidget(self.hosts_table)
+        self._hosts_groups = []
         root.addWidget(f_hosts)
         self._hosts_load()
 
@@ -479,24 +484,90 @@ class NetworkPage(Page):
             t.set_empty_text("读取失败：%s" % st.get("path", ""))
             return
         groups = st.get("groups") or []
+        self._hosts_groups = groups
         t.setRowCount(len(groups))
+        total_n = 0
         for i, g in enumerate(groups):
             ents = g.get("entries") or []
+            n_on = sum(1 for e in ents if e.get("enabled"))
+            total_n += len(ents)
             cb = QCheckBox()
             cb.setChecked(any(e.get("enabled") for e in ents))
             cb.setToolTip("勾选 = 该组条目启用；取消 = 整组禁用（行首加 #）")
             t.setCellWidget(i, 0, cb)
             t.setItem(i, 1, QTableWidgetItem(g.get("name", "")))
-            t.setItem(i, 2, QTableWidgetItem(str(len(ents))))
+            it_n = QTableWidgetItem(str(len(ents)))
+            it_n.setToolTip("启用 %d · 已禁用 %d（双击查看全部条目）" % (n_on, len(ents) - n_on))
+            t.setItem(i, 2, it_n)
             sample = ", ".join(e.get("domain", "") for e in ents[:2])
             if len(ents) > 2:
-                sample += " …"
-            t.setItem(i, 3, QTableWidgetItem(sample))
+                sample += " …（共 %d 条）" % len(ents)
+            it_s = QTableWidgetItem(sample)
+            it_s.setToolTip("启用 %d · 已禁用 %d；双击查看全部 %d 条" % (n_on, len(ents) - n_on, len(ents)))
+            t.setItem(i, 3, it_s)
         t.setColumnWidth(0, 40)
-        t.setColumnWidth(2, 50)
+        t.setColumnWidth(2, 58)
         t.setColumnWidth(1, 150)
         t.set_empty_text("还没有自定义条目：点「添加分组…」开始" if not groups else "")
-        self.hosts_pill.setText(("共 %d 组" % len(groups)) if groups else "未设置自定义条目")
+        self.hosts_pill.setText(("共 %d 组 · %d 条" % (len(groups), total_n))
+                                if groups else "未设置自定义条目")
+
+    def _hosts_view_row(self, row, _col=0):
+        """双击分组行 → 弹出该组全部条目明细。"""
+        groups = getattr(self, "_hosts_groups", None) or []
+        if 0 <= row < len(groups):
+            self._hosts_show_group(groups[row])
+
+    def hosts_view_selected(self):
+        """「查看条目…」：查看当前选中行（没选则第一组）的全部条目。"""
+        groups = getattr(self, "_hosts_groups", None) or []
+        if not groups:
+            return info(self, "还没有可查看的 hosts 分组。")
+        row = self.hosts_table.currentRow()
+        if not (0 <= row < len(groups)):
+            row = 0
+        self._hosts_show_group(groups[row])
+
+    def _hosts_show_group(self, g):
+        """只读明细窗：状态 / IP / 域名 / 备注，把这个分组的每条 hosts 都列出来。"""
+        ents = g.get("entries") or []
+        dlg = QDialog(self)
+        dlg.setObjectName("SafetyDialog")
+        dlg.setWindowTitle("Hosts 分组：%s" % (g.get("name") or ""))
+        dlg.setModal(True)
+        dlg.setMinimumWidth(660)
+        dlg.setWindowFlags(Qt.Dialog | Qt.WindowCloseButtonHint)
+        v = QVBoxLayout(dlg)
+        v.setContentsMargins(20, 16, 20, 14)
+        v.setSpacing(8)
+        n_on = sum(1 for e in ents if e.get("enabled"))
+        head = QLabel("共 %d 条：启用 %d · 已禁用（注释）%d" % (len(ents), n_on, len(ents) - n_on))
+        head.setObjectName("Muted")
+        v.addWidget(head)
+        tb = make_table(["状态", "IP", "域名", "备注"])
+        tb.setRowCount(len(ents))
+        for i, e in enumerate(ents):
+            vals = ("启用" if e.get("enabled") else "已禁用", e.get("ip") or "",
+                    e.get("domain") or "", e.get("comment") or "")
+            for c, val in enumerate(vals):
+                it = QTableWidgetItem(str(val))
+                it.setFlags(it.flags() & ~Qt.ItemIsEditable)
+                if c == 0 and not e.get("enabled"):
+                    it.setForeground(QBrush(QColor(T.get_color("TEXT3", self.win.dark))))
+                tb.setItem(i, c, it)
+        tb.setColumnWidth(0, 62)
+        tb.setColumnWidth(1, 120)
+        tb.setColumnWidth(2, 300)
+        tb.setMinimumHeight(280)
+        v.addWidget(tb)
+        hb = QHBoxLayout()
+        hb.addStretch(1)
+        b = btn("关闭")
+        b.clicked.connect(dlg.accept)
+        hb.addWidget(b)
+        v.addLayout(hb)
+        _center_dialog(dlg)
+        dlg.exec()
 
     def hosts_apply(self):
         if not self.win.admin_mode:
