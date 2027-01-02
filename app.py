@@ -2457,6 +2457,22 @@ def cli_main(argv):
     if "--help" in flags or "-h" in flags:
         print(CLI_HELP)
         return 0
+    # 隐藏内部模式（Defender 完整修复的 SYSTEM 步骤）：由临时 SYSTEM 计划任务拉起，
+    # 只跑服务/注册表复位并写结果 JSON，不开窗口、不提权、不加载设置。
+    if "--defender-repair-sys" in flags:
+        _out = _arg_value(argv, "--defender-repair-sys")
+        try:
+            from services import defender_repair as _dr
+            _dr.run_system_fix(_out)
+            return 0
+        except Exception as _e:            # noqa: BLE001
+            if _out:
+                try:
+                    with open(_out, "w", encoding="utf-8") as _f:
+                        json.dump({"ok": False, "error": repr(_e)}, _f)
+                except OSError:
+                    pass
+            return 1
     # 启动耗时：只读 log/startup.log，不起 Qt、不碰系统。放最前面（先于 jobs），
     # 这样 `--startup-log` 单独用时不会顺手去导报告。
     if "--startup-log" in flags:

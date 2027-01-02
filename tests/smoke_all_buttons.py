@@ -298,6 +298,10 @@ STUBS = {
     "health_loop_rollback": {"ok": True, "msg": "stub"},
     "scene_apply": {"ok": True, "msg": "stub"},
     "scene_exit": {"ok": True, "msg": "stub"},
+    "defender_repair_scan": {"ok": True, "issues": [], "state": {}, "running": {},
+                            "core_stopped": [], "needs_reboot": False, "msg": "stub"},
+    "defender_repair_apply": {"ok": True, "msg": "stub", "fixed": [], "remaining": [],
+                              "needs_reboot": False, "system_used": False, "log": []},
 }
 for fn, ret in STUBS.items():
     if hasattr(S, fn):

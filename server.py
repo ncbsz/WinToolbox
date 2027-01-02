@@ -469,6 +469,12 @@ from services.trend import (
     trend_read,
     trend_summary,
 )
+# Defender 完整修复（1.8 续）：清阻断值 / 服务复位 / 策略清理（含临时 SYSTEM 步骤）
+from services.defender_repair import (
+    defender_repair_scan,
+    defender_repair_apply,
+    defender_repair_system_fix,
+)
 
 # 撤销中心（1.6 / R05）：批次索引 + 适配器表。**只记账，不自己写系统** ——
 # 所有还原都转发到上面这些既有函数，写回逻辑只存在一份。

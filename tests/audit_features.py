@@ -10154,6 +10154,80 @@ try:
 except Exception as _e130:
     chk(False, "130 断言异常：%r" % _e130)
 
+# ================= 131. Defender 完整修复（1.8 续：清阻断值 / 服务复位 / SYSTEM 步骤）=================
+try:
+    chk(hasattr(S, "defender_repair_scan") and hasattr(S, "defender_repair_apply")
+        and hasattr(S, "defender_repair_system_fix"),
+        "#131 server 导出 defender_repair_scan / apply / system_fix")
+    import services.defender_repair as _DR131
+    _sd131 = {n: (w, d) for n, w, d in _DR131.SERVICE_DEFAULTS}
+    chk(_sd131.get("WinDefend", (None,))[0] == 2
+        and _sd131.get("SecurityHealthService", (None,))[0] == 2
+        and _sd131.get("wscsvc") == (2, 1)
+        and _sd131.get("WaaSMedicSvc", (None,))[0] == 3
+        and _sd131.get("WdFilter", (None,))[0] == 0
+        and _sd131.get("WdBoot", (None,))[0] == 0,
+        "#131 服务默认值表正确（WinDefend/SHS/wscsvc=自动、wscsvc 延迟启动、WaaSMedic=手动、boot 驱动=0）")
+    _bv131 = {n for _k, n in _DR131.BLOCK_VALUES}
+    for _nm in ("ServiceStartStates", "DisableAntiSpyware", "DisableAntiVirus",
+                "DisableRealtimeMonitoring", "EnableSmartScreen",
+                "ConfigureAppInstallControl", "DisableNotifications"):
+        chk(_nm in _bv131, "#131 阻断值清单含 %s" % _nm)
+    chk("DisableAntiVirus" in _bv131 and any(
+        "Real-Time Protection" in k for k, n in _DR131.BLOCK_VALUES
+        if n == "DisableRealtimeMonitoring"),
+        "#131 主键与策略键两侧的 Disable* 都覆盖")
+
+    _ok_starts = {"WinDefend": 2, "WdNisSvc": 3, "WdNisDrv": 3, "WdFilter": 0,
+                  "WdBoot": 0, "SecurityHealthService": 2, "WaaSMedicSvc": 3,
+                  "wscsvc": 2}
+    chk(_DR131.plan_repair(_ok_starts, {"wscsvc": 1}, {}) == [],
+        "#131 默认状态 → plan_repair 无问题")
+    _bad131 = dict(_ok_starts)
+    _bad131.update({"WinDefend": 4, "SecurityHealthService": 4, "wscsvc": 4})
+    _iss131 = _DR131.plan_repair(
+        _bad131, {"wscsvc": None},
+        {"HKLM\\SOFTWARE\\Microsoft\\Windows Defender\\ServiceStartStates": 11297,
+         "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows Defender\\DisableAntiVirus": 1},
+        appx={"ok": False})
+    _k131 = [x["kind"] for x in _iss131]
+    chk(_k131.count("service") == 3 and _k131.count("value") == 2 and "appx" in _k131,
+        "#131 plan_repair 识别 3 个服务 / 2 个阻断值 / Appx 缺失（实际 %r）" % (_k131,))
+    _svc131 = {x["name"]: x for x in _iss131 if x["kind"] == "service"}
+    chk(_svc131.get("SecurityHealthService", {}).get("want") == 2
+        and _svc131.get("wscsvc", {}).get("want") == 2,
+        "#131 SecurityHealthService/wscsvc 修复目标 = 自动(2)")
+
+    _dr_src131 = io.open(os.path.join(_root, "services", "defender_repair.py"),
+                         encoding="utf-8").read()
+    chk("def run_system_fix(" in _dr_src131 and "schtasks" in _dr_src131
+        and "WinToolbox_DefenderRepair" in _dr_src131 and "/Delete" in _dr_src131
+        and "DelayedAutostart" in _dr_src131,
+        "#131 SYSTEM 步骤：临时计划任务跑完即删 + DelayedAutostart 复位")
+    _app131 = io.open(os.path.join(_root, "app.py"), encoding="utf-8").read()
+    chk('"--defender-repair-sys"' in _app131 and "_dr.run_system_fix" in _app131
+        and "defender_repair_sys.json" in _dr_src131,
+        "#131 app CLI 隐藏模式 --defender-repair-sys 接 run_system_fix")
+    _opt131 = io.open(os.path.join(_root, "pages", "optimize.py"), encoding="utf-8").read()
+    chk("btn_def_fix" in _opt131 and "def repair_defender(" in _opt131
+        and "S.defender_repair_apply(" in _opt131 and "def _defender_repair_done(" in _opt131,
+        "#131 优化页 Defender 卡：修复按钮 + 处理函数（调用 defender_repair_apply）")
+    _opp131 = win.pages.get("optimize")
+    chk(_opp131 is not None and getattr(_opp131, "btn_def_fix", None) is not None
+        and hasattr(_opp131, "repair_defender")
+        and "修复 Defender" in _opp131.btn_def_fix.text(),
+        "#131 运行时：优化页有「修复 Defender（完整恢复）」按钮")
+    for _tf in ("smoke_all_buttons.py", "regress_all.py"):
+        _t131 = io.open(os.path.join(_root, "tests", _tf), encoding="utf-8").read()
+        chk('"defender_repair_apply"' in _t131 and '"defender_repair_scan"' in _t131,
+            "#131 %s 打桩 defender_repair_apply / scan" % _tf)
+    _scan131 = _DR131.defender_repair_scan(include_appx=False)
+    chk(isinstance(_scan131, dict) and "issues" in _scan131 and "core_stopped" in _scan131
+        and _scan131.get("state", {}).get("starts", {}).get("WinDefend") is not None,
+        "#131 defender_repair_scan 只读可用（issues/core_stopped/starts 齐）")
+except Exception as _e131:
+    chk(False, "131 断言异常：%r" % _e131)
+
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
     for f in FAIL:

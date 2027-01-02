@@ -206,6 +206,13 @@ class OptimizePage(Page):
                           tip="关闭 Defender 的 8 个服务/驱动 + 策略 + 4 个计划任务（可还原）")
         self.btn_def.setEnabled(self.win.admin_mode)
         v_def.addWidget(self.btn_def)
+        # 完整修复（1.8 续）：被第三方工具改过 / 普通「恢复」修不回来时用。
+        self.btn_def_fix = btn(
+            "修复 Defender（完整恢复）", on_click=self.repair_defender,
+            tip="清掉 ServiceStartStates / Disable* 等阻断值，把 WinDefend、SecurityHealthService、"
+                "wscsvc（安全中心）等恢复默认启动类型；管理员改不动的键临时用 SYSTEM 权限（用完即删）")
+        self.btn_def_fix.setEnabled(self.win.admin_mode)
+        v_def.addWidget(self.btn_def_fix)
         # 篡改防护开着时在这里如实说明（它会把我们的写入改回去）
         self.def_hint = QLabel("")
         self.def_hint.setObjectName("Muted")
@@ -1171,7 +1178,54 @@ class OptimizePage(Page):
         lines = ["成功 %d / %d 项：" % (len(res) - len(bad), len(res))]
         for x in bad[:6]:
             lines.append("· %s：%s" % (x.get("name") or "?", (x.get("note") or "")[:60]))
+        if verb == "恢复":
+            lines.append("\n若被系统保护拒绝，可点「修复 Defender（完整恢复）」处理"
+                         "（会临时用 SYSTEM 权限清阻断值 + 复位服务，用完即删）。")
         warn(self, "部分项目未成功", "\n".join(lines))
+
+    def repair_defender(self):
+        """Defender 完整修复（1.8 续）：配置复位到 Windows 默认 + 尝试启动服务。"""
+        if not self.win.admin_mode:
+            return self.win._warn_readonly()
+        if not confirm(self, "修复 Defender",
+                       "将把 Defender / Windows 安全中心 恢复到 Windows 默认状态：\n"
+                       "· 删除第三方工具残留的阻断值（ServiceStartStates / Disable* / 策略禁用值）\n"
+                       "· 服务启动类型复位（WinDefend / SecurityHealthService / 安全中心 wscsvc …）\n"
+                       "· 重新启用 4 个 Defender 计划任务并尝试启动服务\n"
+                       "个别系统保护键管理员改不动时，会临时用 SYSTEM 权限处理（一次性任务，用完即删）。\n"
+                       "修复后可能需要重启才生效；若电脑由公司/组织统一管理，请不要使用。\n\n确认修复？",
+                       danger=True):
+            return
+        state = {}
+        spin = ProgressSpin(self.win, state, "正在修复 Defender…")
+        Tasks.run(self,
+                  lambda: S.defender_repair_apply(
+                      progress=lambda m: state.__setitem__("msg", m)),
+                  lambda r: (spin.stop(), self._defender_repair_done(r))[1],
+                  on_fail=lambda m: (spin.stop(), warn(self, "修复失败", m))[1])
+
+    def _defender_repair_done(self, r):
+        r = r or {}
+        self.sess_invalidate("toggles", "rules")
+        self._load_toggles()
+        lines = [r.get("msg") or "完成"]
+        fixed = r.get("fixed") or []
+        for x in fixed[:8]:
+            lines.append("· " + str(x))
+        if len(fixed) > 8:
+            lines.append("… 另有 %d 项" % (len(fixed) - 8))
+        rem = r.get("remaining") or []
+        if rem:
+            lines.append("仍待处理 %d 项：" % len(rem))
+            for x in rem[:6]:
+                lines.append("· %s：%s" % (x.get("title") or "", (x.get("detail") or "")[:70]))
+        if r.get("needs_reboot"):
+            lines.append("提示：Defender 的 boot 驱动要开机加载，重启一次后生效。")
+        text = "\n".join(lines)
+        if r.get("ok"):
+            info(self, "Defender 修复完成", text)
+        else:
+            warn(self, "Defender 修复未全部成功", text)
 
     def toggle_update(self):
         if not self.win.admin_mode:
