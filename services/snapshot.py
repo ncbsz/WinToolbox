@@ -104,7 +104,12 @@ def _optimize_snapshot():
 def snapshot_capture(name=""):
     """捕获当前状态。返回 (ok, snap_id 或 None, 出错信息)。"""
     _ensure_dir()
-    snap_id = time.strftime("%Y%m%d_%H%M%S")
+    base_id = snap_id = time.strftime("%Y%m%d_%H%M%S")
+    # 同秒内连拍两次（场景套用后马上体检闭环等）会撞名覆盖旧快照 → 撞了就加 _2/_3 后缀
+    _n = 2
+    while os.path.exists(_path(snap_id)):
+        snap_id = "%s_%d" % (base_id, _n)
+        _n += 1
     data = {
         "id": snap_id,
         "name": (name or "").strip() or ("快照 %s" % time.strftime("%m-%d %H:%M")),

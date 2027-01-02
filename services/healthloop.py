@@ -55,6 +55,8 @@ def health_loop_fix(weights=None, on_progress=None):
         fix = it.get("fix") or {}
         kind = fix.get("kind")
         if not kind:
+            # 没有自动修复路径的问题也要进清单（以前会静默漏掉，前后问题数对不上）
+            skipped.append({"name": it.get("name") or "", "why": "暂不支持自动修复"})
             continue
         if kind == "goto":
             skipped.append({"name": it.get("name") or "", "why": "需到对应页面处理"})

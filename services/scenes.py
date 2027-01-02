@@ -39,8 +39,9 @@ SCENES = [
 ]
 
 _POWER_KW = {
-    "high": ("高性能", "high performance", "ultimate", "卓越性能"),
-    "saver": ("节能", "power saver", "省电"),
+    # 兼容 OEM 机型的英文计划名（本机就是 Performance / Silent / Turbo 这种）
+    "high": ("高性能", "high performance", "performance", "ultimate", "卓越性能"),
+    "saver": ("节能", "power saver", "省电", "saver"),
     "balanced": ("平衡", "balanced"),
 }
 
@@ -107,7 +108,17 @@ def scene_apply(scene_id):
     rules = S.load_rules()
     have = {r.get("id") for r in rules}
     ids = [i for i in sc["rules"] if i in have]
+    try:
+        _old_ids = {b.get("id") for b in (S.history_list() or [])}
+    except Exception:
+        _old_ids = set()
     results = S.snapshot_and_apply(rules, ids) if ids else []
+    try:
+        _new_ids = [b.get("id") for b in (S.history_list() or [])
+                    if b.get("id") not in _old_ids]
+        _bid = _new_ids[0] if _new_ids else ""
+    except Exception:
+        _bid = ""
     ok_rules = [r for r in results if r.get("ok")]
     bad_rules = [r for r in results if not r.get("ok")]
     pnote = ""
@@ -121,7 +132,7 @@ def scene_apply(scene_id):
     elif sc.get("power"):
         pnote = "本机没找到对应的电源计划，未切换"
     st = {"id": sc["id"], "name": sc["name"], "since": time.strftime("%Y-%m-%d %H:%M:%S"),
-          "snap_id": snap_id, "rules_ok": len(ok_rules),
+          "snap_id": snap_id, "batch_id": _bid, "rules_ok": len(ok_rules),
           "rules_failed": [r.get("name") or r.get("id") for r in bad_rules],
           "power": pnote, "ok_rules": len(ok_rules)}
     try:
@@ -153,6 +164,14 @@ def scene_exit():
     r = S.snapshot_restore(sid) or {}
     ok = bool(r.get("ok"))
     if ok:
+        # 套用时写进撤销中心的批次已被快照回滚抵消 → 标成「已还原」，别在撤销中心留一条可点的旧账
+        try:
+            _bid = st.get("batch_id") or ""
+            if _bid:
+                from services.history import _mark_undone
+                _mark_undone(_bid)
+        except Exception:
+            pass             # 刻意静默：标记失败不影响退出场景
         try:
             os.remove(SCENE_STATE)
         except OSError:

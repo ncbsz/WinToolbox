@@ -745,7 +745,7 @@ class MainWindow(FramelessWindow):
         self._nav_user = QPushButton(); self._nav_user.setObjectName("NavUser")
         self._nav_user.setFlat(True)
         self._nav_user.setCursor(Qt.PointingHandCursor)
-        self._nav_user.setToolTip("设置 / 显示悬浮窗 / 电源计划 / 退出")
+        self._nav_user.setToolTip("设置 / 显示悬浮窗 / 电源计划")
         self._nav_user.clicked.connect(self._popup_user_menu)
         _uh = QHBoxLayout(self._nav_user)
         _uh.setContentsMargins(8, 8, 8, 8); _uh.setSpacing(10)

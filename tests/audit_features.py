@@ -1899,6 +1899,11 @@ _tmp_h = tempfile.mkdtemp(prefix="wtb_hist_")
 _old_h, _old_u = _H.HISTORY, _H.UNDONE
 _H.HISTORY = os.path.join(_tmp_h, "history.json")
 _H.UNDONE = os.path.join(_tmp_h, "undone.json")
+# 隔离真实 journal.json：真机用过优化/场景后里面有 legacy 条目，会被投影进 history_probe /
+# undo_all，导致「空历史应返回 empty」「undo_all 不碰不可还原批次」两条断言误红（2027-01-03 真机验收踩到）
+import services.journal as _J_iso
+_old_jl_iso = _J_iso.journal_load
+_J_iso.journal_load = lambda: []
 try:
     _miss = _H.history_probe()
     chk(_miss["state"] == "empty", "没有记录时 probe 返回 empty（不是 bad）")
@@ -1995,6 +2000,7 @@ try:
         _H._write_list = _old_w
 finally:
     _H.HISTORY, _H.UNDONE = _old_h, _old_u
+    _J_iso.journal_load = _old_jl_iso
     import shutil as _sh2
     _sh2.rmtree(_tmp_h, ignore_errors=True)
 
@@ -10227,6 +10233,68 @@ try:
         "#131 defender_repair_scan 只读可用（issues/core_stopped/starts 齐）")
 except Exception as _e131:
     chk(False, "131 断言异常：%r" % _e131)
+
+# ==== 132) 真机验收修出的 4 个问题（2027-01-03）====================
+try:
+    _src132 = io.open(os.path.join(_root, "app.py"), encoding="utf-8").read()
+    chk('setToolTip("设置 / 显示悬浮窗 / 电源计划")' in _src132
+        and 'setToolTip("设置 / 显示悬浮窗 / 电源计划 / 退出")' not in _src132,
+        "#132 头像块 tooltip 不再含「退出」（与菜单三项一致）")
+
+    import tempfile as _tf132
+    import services.snapshot as _SN132
+    with _tf132.TemporaryDirectory() as _td132:
+        _o = (_SN132.SNAP_DIR, _SN132.disabled_records, _SN132._power_snapshot,
+              _SN132._optimize_snapshot)
+        try:
+            _SN132.SNAP_DIR = _td132
+            _SN132.disabled_records = lambda: []
+            _SN132._power_snapshot = lambda: ""
+            _SN132._optimize_snapshot = lambda: {}
+            _ok1, _id1, _ = _SN132.snapshot_capture("t1")
+            _ok2, _id2, _ = _SN132.snapshot_capture("t2")
+            _files = sorted(os.listdir(_td132))
+            chk(_ok1 and _ok2 and _id1 != _id2 and len(_files) == 2
+                and _SN132.snapshot_delete(_id1)[0] and len(os.listdir(_td132)) == 1,
+                "#132 同秒连拍两张快照不撞名/不覆盖，且删除按完整 id 生效（%s / %s）"
+                % (_id1, _id2))
+        finally:
+            (_SN132.SNAP_DIR, _SN132.disabled_records, _SN132._power_snapshot,
+             _SN132._optimize_snapshot) = _o
+
+    _hl132 = io.open(os.path.join(_root, "services", "healthloop.py"),
+                     encoding="utf-8").read()
+    chk('skipped.append({"name": it.get("name") or "", "why": "暂不支持自动修复"})' in _hl132,
+        "#132 healthloop：无 fix.kind 的问题进 skipped（不再静默消失）")
+    _loc132 = io.open(os.path.join(_root, "locale_en.json"), encoding="utf-8").read()
+    chk('"暂不支持自动修复": "Auto-fix is not supported yet"' in _loc132,
+        "#132 新文案「暂不支持自动修复」有英文翻译")
+    _sc_src132 = io.open(os.path.join(_root, "services", "scenes.py"),
+                         encoding="utf-8").read()
+    chk('"batch_id": _bid' in _sc_src132 and "_mark_undone(_bid)" in _sc_src132,
+        "#132 场景退出后把套用写入的撤销批次标「已还原」（不留在撤销中心当可点旧账）")
+
+    import services.scenes as _SC132
+
+    class _FakeSrv132:
+        @staticmethod
+        def cpu_plans():
+            return [{"name": "Silent", "guid": "s"}, {"name": "Performance", "guid": "p"},
+                    {"name": "Turbo", "guid": "t"}, {"name": "平衡", "guid": "b"}]
+
+    _o_fake = _SC132._srv
+    try:
+        _SC132._srv = lambda: _FakeSrv132
+        _ph = _SC132._pick_plan("high")
+        _pb = _SC132._pick_plan("balanced")
+        _chk = _SC132._pick_plan("saver")
+        chk((_ph or {}).get("name") == "Performance" and (_pb or {}).get("name") == "平衡"
+            and _chk is None,
+            "#132 场景电源计划按 OEM 英文名匹配（high→Performance / balanced→平衡 / saver→无）")
+    finally:
+        _SC132._srv = _o_fake
+except Exception as _e132:
+    chk(False, "132 断言异常：%r" % _e132)
 
 print("结果：%s" % ("全部通过" if not FAIL else "失败 %d 项" % len(FAIL)))
 if FAIL:
