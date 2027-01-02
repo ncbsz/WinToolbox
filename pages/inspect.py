@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""一键验机报告页（R03，砍交互测试版）。
+"""验机报告页（R03，砍交互测试版）。
 
 只做：静态硬件核对（读 `services/inspect.py::collect()`）+ 电池健康 + 三档结论 +
 HTML/MD 导出。**不做**：坏点轮播、104 键可视化（用户拍板砍掉）—— 页面上
@@ -34,9 +34,9 @@ def _fmt(v, indent=0):
 
 
 class InspectPage(Page):
-    """一键验机报告页。"""
+    """验机报告页。"""
 
-    title = "一键验机"
+    title = "验机"
 
     def __init__(self, win):
         super().__init__(win)

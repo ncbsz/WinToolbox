@@ -107,9 +107,9 @@ class OptimizePage(Page):
         hb_gm = QHBoxLayout()
         self.gm_pill = pill("未开启", "")
         hb_gm.addWidget(self.gm_pill)
-        self.btn_gm_enter = btn("一键开启游戏模式", "Primary",
+        self.btn_gm_enter = btn("开启游戏模式", "Primary",
                                 on_click=self._game_mode_enter,
-                                tip="一键应用一组高性能设置（Boost 激进 + 时间片 3:1 + 核心不停泊 + 禁 CPU 空闲 + HAGS + MMCSS + 防睡眠 + 计时器 1ms），退出时自动还原")
+                                tip="应用一组高性能设置（Boost 激进 + 时间片 3:1 + 核心不停泊 + 禁 CPU 空闲 + HAGS + MMCSS + 防睡眠 + 计时器 1ms），退出时自动还原")
         self.btn_gm_exit = btn("退出游戏模式", "Danger", on_click=self._game_mode_exit,
                               tip="还原到进入游戏模式前的各项设置")
         self.btn_gm_exit.setVisible(False)
@@ -906,7 +906,7 @@ class OptimizePage(Page):
         self._upd_blocked = bool(up.get("blocked"))
         self._upd_reasons = list(up.get("reasons") or [])
         # ⚠️ 整个 status 原样留着：pill 与按钮都要读 paused_long / paused_until
-        # 来区分「暂停到 2099」（本工具的关闭态，可一键恢复）和「被禁用/策略关闭」。
+        # 来区分「暂停到 2099」（本工具的关闭态，可恢复）和「被禁用/策略关闭」。
         self._upd_status = dict(up or {})
         self._def_enabled = None if df.get("enabled") is None else bool(df.get("enabled"))
         # 整个 status 留着：篡改防护状态要在提示里用（它会把我们的写入改回去）
@@ -1102,7 +1102,7 @@ class OptimizePage(Page):
             warn(self, "打不开设置页", msg)
 
     def show_def_list(self):
-        """弹窗：Defender 状态（左 ✔/✘ 列表）+ 一键禁用/恢复（右两个大按钮）。
+        """弹窗：Defender 状态（左 ✔/✘ 列表）+ 禁用/恢复（右两个大按钮）。
 
         卡片本身排版不变，只是把「查看完整服务清单」这个弹窗，换成
         参考「Windows 轻松设置」的状态 + 操作视图。
@@ -1150,8 +1150,8 @@ class OptimizePage(Page):
         def _close_and_act():
             action["go"] = True
             dlg.accept()
-        b_off = btn("✘ 一键禁用 WD", "Danger", on_click=_close_and_act)
-        b_on = btn("✔ 一键恢复 WD", "Primary", on_click=_close_and_act)
+        b_off = btn("✘ 禁用 WD", "Danger", on_click=_close_and_act)
+        b_on = btn("✔ 恢复 WD", "Primary", on_click=_close_and_act)
         for _b in (b_off, b_on):
             _b.setMinimumHeight(38)
         b_off.setEnabled(self.win.admin_mode and not suppressed)
@@ -1354,7 +1354,7 @@ class OptimizePage(Page):
         self.save_state()
 
     def save_state(self):
-        # 不再持久化勾选：每次启动全部不勾选，杜绝"上次勾选静默恢复后被一键应用"
+        # 不再持久化勾选：每次启动全部不勾选，杜绝"上次勾选静默恢复后被应用"
         self.win.settings.pop("optimize_sel", None)
 
     # ---------- 大类列表 ----------
@@ -1652,7 +1652,7 @@ class OptimizePage(Page):
         except Exception:
             pass        # 刻意静默：记账失败不能拦住功能
         self._fsx_refresh()
-        info(self, "已关闭全屏优化", "%s\n\n撤销中心里可一键还原。" % os.path.basename(path))
+        info(self, "已关闭全屏优化", "%s\n\n撤销中心里可还原。" % os.path.basename(path))
 
     def _fsx_remove(self, path):
         if not self.win.admin_mode:
@@ -1731,7 +1731,7 @@ class OptimizePage(Page):
         return [k for k, v in self._effective_checked().items() if v]
 
     def verify_applied(self):
-        """一键验证：重新读回勾选项的实时注册表值，列出「没生效」的项。
+        """验证：重新读回勾选项的实时注册表值，列出「没生效」的项。
 
         解决「新增了很多设置选项，不可能一个个手测」—— 点一下就知道：
         勾了 N 项，当前真正生效 M 项，没生效 K 项（含原因：需重启 / 值被改回）。

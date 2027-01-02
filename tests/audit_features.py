@@ -490,7 +490,7 @@ _AUDIT_DNS_DOMAIN = "wtb-audit-probe.invalid"   # 计数桩只认这个域名，
 
 def _counting_probe(ip, domain, timeout=1.5, measured=3, comm=False):
     if domain != _AUDIT_DNS_DOMAIN:
-        # 概览页后台「一键体检」会在另一线程并发调 dns_test("local")，域名是默认的
+        # 概览页后台「体检」会在另一线程并发调 dns_test("local")，域名是默认的
         # www.baidu.com；不过滤会撞进下面的 calls 计数（实测 7 台变 13/14 次）。
         return {"ok": True, "ms": 10.0, "answer": "1.2.3.4"}
     with _lk:
@@ -691,7 +691,7 @@ try:
     _want_ips = ({s["ip"] for s in local}
                  | {s["ip"] for s in S.DNS_SERVERS["domestic"]}
                  | {s["ip"] for s in S.DNS_SERVERS["foreign"]})
-    # 用集合包含断言：概览页后台「一键体检」也会并发调 dns_test("local")，
+    # 用集合包含断言：概览页后台「体检」也会并发调 dns_test("local")，
     # 它的 ping 桩调用会混进 PING_CALLS（总数断言 7→13/98 那类偶发 FAIL）。
     chk(set(PING_CALLS) >= _want_ips,
         "本机模式每台都走 ICMP ping 探测（%d 台）" % len(_want_ips))
@@ -2087,9 +2087,9 @@ try:
 except Exception as _e:
     chk(False, "游戏规则审计异常：%r" % (_e,))
 
-# ---- 1.6 / R03 一键验机：judge 纯函数 + 只读边界 ----
+# ---- 1.6 / R03 验机：judge 纯函数 + 只读边界 ----
 print()
-print("② 一键验机（R03）判定引擎")
+print("② 验机（R03）判定引擎")
 _jud_cases = [({}, "正常"),
               ({"battery_wear_pct": 32, "battery_design": 51.0, "battery_full": 34.5}, "建议退换"),
               ({"battery_wear_pct": 25, "battery_design": 51.0, "battery_full": 38.0}, "注意"),
@@ -2949,8 +2949,8 @@ _rt_scan = _app_src[_app_src.find("class RegistryToolsPage"):]
 _rt_scan = _rt_scan[:_rt_scan.find("\nclass ")]
 chk(bool(_rt_scan), "切到注册表工具页源码段")
 chk("lb_issue_trunc" in _rt_scan, "结果区有「读没读全」提示位")
-chk("per_cat=0" in _rt_scan, "一键扫描不截断（per_cat=0，不再有「每类最多列出」下拉）")
-chk("REG_CAT_NAMES" in _rt_scan, "一键扫描扫全 18 类（含低置信类别，weak 默认不勾）")
+chk("per_cat=0" in _rt_scan, "扫描不截断（per_cat=0，不再有「每类最多列出」下拉）")
+chk("REG_CAT_NAMES" in _rt_scan, "扫描扫全 18 类（含低置信类别，weak 默认不勾）")
 _st2 = S.registry_issue_stats(_r_cat)
 chk(_st2 and _st2[0][0] == "com_ref" and _st2[0][2] == len(_r_cat),
     "分类汇总条数正确：%s" % (_st2[:1],))
@@ -2997,7 +2997,7 @@ for _frag, _why in (("_render_issues", "有渲染结果表"),
     chk(_frag in _rt_seg, "无效项清理：%s" % _why)
 chk("issue_cats" not in _rt_seg and "cb_fold" not in _rt_seg
     and "mp_issue_cat" not in _rt_seg,
-    "注册表清理已简化为「一键扫描 / 一键清理」（去掉 18 类勾选 / 折叠 / 分类过滤）")
+    "注册表清理已简化为「扫描 / 清理」（去掉 18 类勾选 / 折叠 / 分类过滤）")
 chk("REG_CAT_NAMES" in _rt_seg,
     "扫描扫全 18 类（REG_CAT_NAMES；weak 类别也扫、默认不勾）")
 chk("_checked" in _rt_seg and "item.data(Qt.UserRole)" in _rt_seg,
@@ -3445,9 +3445,9 @@ for _frag, _why in (("set_items", "能重建选项"),
     chk(_frag in _mp_seg, "MultiPick %s（%s）" % (_why, _frag))
 chk("MultiPick" in _cx_src, "MultiPick 控件仍在（其它页使用）")
 chk("issue_cat_preset" not in _rt_seg and "_fill_issue_cat" not in _rt_seg,
-    "注册表清理不再有分类勾选 / 过滤下拉（已简化为市面式一键扫描+清理）")
+    "注册表清理不再有分类勾选 / 过滤下拉（已简化为市面式扫描+清理）")
 chk("REG_CAT_NAMES" in _rt_seg and "per_cat=0" in _rt_seg,
-    "一键扫描：扫全 18 类 + 不截断")
+    "扫描：扫全 18 类 + 不截断")
 
 print()
 print("㉛ Defender：**全关闭**（8 服务/驱动 + 策略 + 4 计划任务）")
@@ -4974,7 +4974,7 @@ try:
     _rp66.setAttribute(_Qt2.WA_DontShowOnScreen, True)
     chk(hasattr(_rp66, "btn_issue_scan") and hasattr(_rp66, "btn_issue_clean")
         and not hasattr(_rp66, "issue_cats"),
-        "注册表清理页：一键扫描 / 一键清理，无分类勾选框")
+        "注册表清理页：扫描 / 清理，无分类勾选框")
     _rp66.deleteLater()
 except Exception as _e66:
     chk(False, "66 组异常：%r" % (_e66,))
@@ -5772,7 +5772,7 @@ _write_calls = [n for n in ("oem_apply(", "context_shell_toggle(", "clean_junk("
                 if n in _hs_src]
 chk(not _write_calls, "health_scan 只读（不调用写函数：%s）" % (_write_calls or "无"))
 
-# 一键体检权重可调：weights 只折算扣分，不改变 issue 生成
+# 体检权重可调：weights 只折算扣分，不改变 issue 生成
 chk(hasattr(_S4, "HEALTH_WEIGHT_DEFAULTS"), "HEALTH_WEIGHT_DEFAULTS 常量存在")
 _wdef = getattr(_S4, "HEALTH_WEIGHT_DEFAULTS", {})
 chk(set(_wdef.keys()) == {"disk", "startup", "junk", "network", "dns", "security"}
@@ -6565,7 +6565,7 @@ except Exception as _e:
 
 print()
 print("=" * 62)
-print("86 自定义清理项（用户目录纳入一键清理）")
+print("86 自定义清理项（用户目录纳入清理）")
 print("=" * 62)
 try:
     chk(callable(getattr(S, "custom_junk_load", None)), "server.custom_junk_load 存在")
@@ -7558,8 +7558,8 @@ try:
         "registry_issues_scan：管理员下标记受系统保护项（protected）")
     _rt100 = io.open(os.path.join(_root, "pages", "regtool.py"), encoding="utf-8").read()
     chk('x["_checked"] = not bool(x.get("weak")) and not bool(x.get("protected"))' in _rt100
-        and "已自动跳过" in _rt100 and "一键清理" in _rt100,
-        "注册表清理：受保护项默认不勾 + 一键清理结果汇总（系统保护/已不存在自动跳过）")
+        and "已自动跳过" in _rt100 and "清理" in _rt100,
+        "注册表清理：受保护项默认不勾 + 清理结果汇总（系统保护/已不存在自动跳过）")
 except Exception as _e:
     chk(False, "100 注册表清理体验断言异常：%r" % _e)
 
@@ -8803,7 +8803,7 @@ try:
     _tiles110 = getattr(_sh, "TILES", ())
     chk([t[0] for t in _tiles110] == ["optimize", "snapshot", "undocenter",
                                       "sysrepair", "healthcheck"],
-        "5 个格子按调用顺序排：优化 / 快照 / 撤销中心 / 系统修复 / 一键体检")
+        "5 个格子按调用顺序排：优化 / 快照 / 撤销中心 / 系统修复 / 体检")
     chk(len(getattr(_sh, "_hub_cards", [])) == 5,
         "5 张卡片已建（实际 %d）" % len(getattr(_sh, "_hub_cards", [])))
     chk(all(t[2] and t[3] for t in _tiles110), "每张卡片都有名称与一句话说明")
@@ -9161,7 +9161,7 @@ try:
 except Exception as _e115:
     chk(False, "115 断言异常：%r" % _e115)
 
-print("116 功能补全：快照纳入优化项 / 隔离一键还原 / ACE 动态服务名 / 重启续清（2026-12-31）")
+print("116 功能补全：快照纳入优化项 / 隔离还原 / ACE 动态服务名 / 重启续清（2026-12-31）")
 try:
     # 任务1：快照纳入优化项
     _snap_src = io.open(os.path.join(_root109, "services", "snapshot.py"),
@@ -9171,7 +9171,7 @@ try:
         "快照捕获纳入优化项注册表值（_optimize_snapshot）")
     chk('"kind": "optimize"' in _snap_src and 'snap.get("optimize")' in _snap_src,
         "快照回滚把优化项写回快照时刻的值")
-    # 任务2：隔离一键还原
+    # 任务2：隔离还原
     chk(callable(getattr(S, "anticheat_quarantine_restore", None)),
         "server 导出 anticheat_quarantine_restore")
     _ac_src = io.open(os.path.join(_root109, "services", "anticheat.py"),
@@ -9588,7 +9588,7 @@ try:
         "残留表头补齐：时间 / 名称 / 隔离内容")
 
     _reg124 = _I124.translate(
-        "一键扫描全部 18 类无效注册表项（COM / 文件关联 / 启动项 / 服务 / 防火墙 / 历史等）；"
+        "扫描全部 18 类无效注册表项（COM / 文件关联 / 启动项 / 服务 / 防火墙 / 历史等）；"
         "低置信项默认不勾，清理前自动备份 .reg。")
     chk(not _HAN124.search(_reg124) and _reg124.startswith("Scan all 18 categories"),
         "注册表 notice 整句英文（不再被松散替换拼碎）")

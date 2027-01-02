@@ -75,7 +75,7 @@ def running(page, label):
 
 
 # 入场动画
-def fade_in(widget, delay_ms=0, dur=320):
+def fade_in(widget, delay_ms=0, dur=200):
     """入场淡入。错峰调用即得到一次编排好的入场序列。
     """
     eff = QGraphicsOpacityEffect(widget)

@@ -252,13 +252,13 @@ class MainWindow(FramelessWindow):
            ("power", "电源管理", "pages.power:PowerPage"),
            ("gpu", "显卡伪装", "pages.gpu:GpuPage"),
            ("performance", "内存与性能", "pages.performance:PerfPage"),
-           ("inspect", "一键验机", "pages.inspect:InspectPage"),
+           ("inspect", "验机", "pages.inspect:InspectPage"),
            ("oem", "OEM 信息", "pages.oem:OemPage"),
            ("float", "桌面悬浮窗", "pages.floatpage:FloatPage"),
            # ---- 系统调试（syshub + 5 个子页）----
            ("syshub", "系统调试", "pages.syshub:SysHubPage"),
            ("optimize", "系统优化", "pages.optimize:OptimizePage"),
-           ("healthcheck", "一键体检", "pages.healthcheck:HealthCheckPage"),
+           ("healthcheck", "体检", "pages.healthcheck:HealthCheckPage"),
            # ---- 清理与诊断（hub + 10 个子页）----
            ("hub", "清理与诊断", "pages.hub:ToolHubPage"),
            ("cleanup", "垃圾清理", "pages.cleanup:CleanupPage"),
@@ -1480,7 +1480,7 @@ class MainWindow(FramelessWindow):
         pair = getattr(self, "_refit_pair", None)
         if pair is None:
             pair = []
-            for delay in (40, 160):
+            for delay in (70,):
                 t = QTimer(self)
                 t.setSingleShot(True)
                 t.timeout.connect(self._refit_fonts)
@@ -2037,12 +2037,12 @@ class MainWindow(FramelessWindow):
             pass
         # 新页从右侧 12px 微滑入 → 0（PPT 推入感，但只动新页一个 scroll）
         try:
-            w.move(12, 0)
+            w.move(6, 0)
         except RuntimeError:
             pass
         ap = QPropertyAnimation(w, b"pos", w)
-        ap.setDuration(120)
-        ap.setStartValue(QPoint(12, 0)); ap.setEndValue(QPoint(0, 0))
+        ap.setDuration(80)
+        ap.setStartValue(QPoint(6, 0)); ap.setEndValue(QPoint(0, 0))
         ap.setEasingCurve(QEasingCurve.OutCubic)
 
         def _done():

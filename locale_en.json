@@ -7270,7 +7270,7 @@
 "时间": "Time",
 "名称": "Name",
 "隔离内容": "Quarantined content",
-"一键扫描全部 18 类无效注册表项（COM / 文件关联 / 启动项 / 服务 / 防火墙 / 历史等）；低置信项默认不勾，清理前自动备份 .reg。": "Scan all 18 categories of invalid registry entries (COM / file associations / startup items / services / firewall / history, etc.); low-confidence items are unchecked by default, and a .reg backup is made before cleaning.",
+"扫描全部 18 类无效注册表项（COM / 文件关联 / 启动项 / 服务 / 防火墙 / 历史等）；低置信项默认不勾，清理前自动备份 .reg。": "Scan all 18 categories of invalid registry entries (COM / file associations / startup items / services / firewall / history, etc.); low-confidence items are unchecked by default, and a .reg backup is made before cleaning.",
 "1 颗：{0}（{1} 核 {2} 线程）": "CPU: {0} ({1} cores, {2} threads)",
 "CPU {0}：{1}": "CPU {0}: {1}",
 "CPU {0}：{1}（{2} 核 {3} 线程）": "CPU {0}: {1} ({2} cores, {3} threads)",

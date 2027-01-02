@@ -3,9 +3,9 @@
 """
 
 # ---------------- 圆角档位 ----------------
-R_SHELL = 10        # 窗口外框 / 标题栏顶角
-R_CARD = 8          # 卡片 / 表格 / 列表 / 标签页面板
-R_CTL = 6           # 按钮 / 输入框 / 导航项 / 菜单项
+R_SHELL = 12        # 窗口外框 / 标题栏顶角
+R_CARD = 10          # 卡片 / 表格 / 列表 / 标签页面板
+R_CTL = 8           # 按钮 / 输入框 / 导航项 / 菜单项
 R_NOTICE = 8        # 提示条
 R_MENU = 6          # 菜单 / 工具提示
 R_LOGO = 8          # 品牌方块
@@ -757,15 +757,13 @@ QPushButton#SegBtn:checked {{
 /* cards：顶部极轻的提亮渐变，让卡片在深色底上有「抬升」感（效果图的层次）。
    底边用 BORDER_BOTTOM 发丝线 —— 比四周的 LINE 深一档，卡片立体感来自这里。 */
 QFrame#Card {{
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                                stop:0 {lighten(bg("CARD"), 0.035)}, stop:1 {bg("CARD")});
-    border: {s(1)} solid {bgl("LINE")}; border-bottom-color: {bgl("BORDER_BOTTOM")};
+    background: {bg("CARD")};
+    border: {s(1)} solid {bgl("LINE")}; 
     border-radius: {s(R_CARD)};
 }}
 QFrame#HubCard {{
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                                stop:0 {lighten(bg("CARD"), 0.035)}, stop:1 {bg("CARD")});
-    border: {s(1)} solid {bgl("LINE")}; border-bottom-color: {bgl("BORDER_BOTTOM")};
+    background: {bg("CARD")};
+    border: {s(1)} solid {bgl("LINE")}; 
     border-radius: {s(R_CARD)};
 }}
 QFrame#HubCard:hover {{

@@ -42,8 +42,7 @@ class _PilePage(Page):
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 18, 20, 18)
         root.setSpacing(12)
-        root.addWidget(notice(self.NOTICE, "info"))
-
+        
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(10)
@@ -149,7 +148,7 @@ class HardHubPage(_PilePage):
         ("performance", "memory", "内存与性能",
          "进程列表实时刷新与内存整理",
          "只读监测 · 整理才写系统"),
-        ("inspect", "goal", "一键验机",
+        ("inspect", "goal", "验机",
          "硬件核对 + 电池健康 + 三档结论报告",
          "只读 · 可导出 HTML / Markdown"),
         ("oem", "system", "OEM 信息",
@@ -159,9 +158,9 @@ class HardHubPage(_PilePage):
          "悬浮窗位置、置顶、透明度与显示项",
          "设置页 · 托盘菜单可开关悬浮窗"),
     )
-    _TINT = {"cputune": "ACCENT_CPU", "power": "WARN", "gpu": "ACCENT_GPU",
-             "performance": "ACCENT_MEM", "inspect": "OK", "oem": "ACCENT_GPU",
-             "float": "OK"}
+    _TINT = {"cputune": "TEXT2", "power": "TEXT2", "gpu": "TEXT2",
+             "performance": "TEXT2", "inspect": "TEXT2", "oem": "TEXT2",
+             "float": "TEXT2"}
 
 
 class NetHubPage(_PilePage):
@@ -181,8 +180,8 @@ class NetHubPage(_PilePage):
          "查看监听端口与占用进程",
          "可结束进程 · 关键系统进程拒绝"),
     )
-    _TINT = {"network": "ACCENT_NET", "netinfo": "ACCENT_NET",
-             "dns": "ACCENT_NET", "ports": "ACCENT_NET"}
+    _TINT = {"network": "TEXT2", "netinfo": "TEXT2",
+             "dns": "TEXT2", "ports": "TEXT2"}
 
 
 class SafeHubPage(_PilePage):
@@ -202,8 +201,8 @@ class SafeHubPage(_PilePage):
          "探测每项功能在本机是否可用",
          "只读 · 不写系统"),
     )
-    _TINT = {"anticheat": "ERR", "clipboard": "OK", "tools": "ACCENT_DISK",
-             "probe": "OK"}
+    _TINT = {"anticheat": "TEXT2", "clipboard": "TEXT2", "tools": "TEXT2",
+             "probe": "TEXT2"}
 
 
 class AppHubPage(_PilePage):
@@ -217,4 +216,4 @@ class AppHubPage(_PilePage):
          "管理开机自启、Windows 服务与计划任务",
          "启动项等级标注 · 停用记快照可还原"),
     )
-    _TINT = {"software": "ACCENT_MEM", "startup": "ACCENT_MEM"}
+    _TINT = {"software": "TEXT2", "startup": "TEXT2"}

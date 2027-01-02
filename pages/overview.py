@@ -160,7 +160,7 @@ class OverviewPage(Page):
 
         # 点卡片直达对应功能页（hero 文案承诺的「点指标卡可跳」）。
         self._card_goto = {}     # {id(卡片frame): 功能页 key}，eventFilter 里查
-        self._card_goto[id(hero)] = "healthcheck"   # 点健康分卡 → 一键体检页看扣分明细
+        self._card_goto[id(hero)] = "healthcheck"   # 点健康分卡 → 体检页看扣分明细
         self._card_goto[id(self._feat_frame)] = "probe"  # 点功能自检条 → 自检页看每项能不能用
         grid = QGridLayout(); grid.setSpacing(6)
         self._grid = grid
@@ -492,8 +492,8 @@ class OverviewPage(Page):
         memcv.addWidget(self.memc_lab)
         memcv.addWidget(self.memc_bar)
         # 按钮层级：右栏卡片里的动作不算「本页主操作」，用默认样式，
-        # 免得和页面级的 Primary（如「应用所选」「一键整理」）抢视觉
-        memcv.addWidget(btn("一键释放内存", on_click=self.free_mem_all))
+        # 免得和页面级的 Primary（如「应用所选」「整理」）抢视觉
+        memcv.addWidget(btn("释放内存", on_click=self.free_mem_all))
         memc_card.setToolTip("释放后台进程的工作集（EmptyWorkingSet）。\n"
                              "会跳过前台程序 / 系统关键进程 / 8MB 以下小进程，\n"
                              "正在用的东西不受影响；被换出的数据下次访问要从磁盘读回。")
@@ -625,7 +625,7 @@ class OverviewPage(Page):
             self.loaded = True
             self.refresh()
             for i, w in enumerate(self._anim_parts):
-                fade_in(w, i * 70)
+                fade_in(w, 0, 200)
 
     def _sec_unread(self):
         """状态读取失败：可见反馈（药丸变「读取不到」），不算静默失败点。"""
@@ -799,7 +799,7 @@ class OverviewPage(Page):
         return super().eventFilter(obj, ev)
 
     def free_mem_all(self):
-        """一键释放内存：释放所有可访问进程的工作集。
+        """释放内存：释放所有可访问进程的工作集。
 
         与大页面同一后端：S.release_working_set_all（「CPU 调校」页
         「释放全部进程工作集」调的就是它），不另写一套逻辑。
@@ -807,7 +807,7 @@ class OverviewPage(Page):
         系统关键进程、<8MB 小进程 —— 保证「正在用的东西不受影响」。
         先 tick() 刷新数字再弹模态 —— 模态会阻塞事件循环，反过来就看不到新数值。
         """
-        if not confirm(self, "一键释放内存",
+        if not confirm(self, "释放内存",
                        "将释放后台进程的工作集，跳过前台程序、系统关键进程和 8MB 以下的小进程。\n\n"
                        "说明：内存数字会立刻下降，但换出的数据下次访问要从磁盘读回，可能短暂变慢。"):
             return
@@ -1478,12 +1478,12 @@ footer{color:#9CA3AF;font-size:11px;margin-top:22px;text-align:center}
             self.hero_score.setText(str(int(last["score"])))
             n = len(last.get("issues") or [])
             self.hero_desc.setText(
-                "一键体检 %d 分（%s）· %s"
+                "体检 %d 分（%s）· %s"
                 % (int(last["score"]), last.get("grade") or "-",
                    ("发现 %d 个问题" % n) if n else "未发现明显问题"))
             self.hero_desc.setToolTip(
-                "显示的是最近一次「一键体检」得分（与体检页同一口径）。\n"
-                "进入「一键体检」页点「重新体检」可刷新。\n"
+                "显示的是最近一次「体检」得分（与体检页同一口径）。\n"
+                "进入「体检」页点「重新体检」可刷新。\n"
                 "点下方指标卡可跳到对应功能页。")
             return
 

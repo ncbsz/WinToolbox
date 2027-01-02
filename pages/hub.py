@@ -34,7 +34,7 @@ from ui_kit import style_menu
 def _hub_icon_pix(name, size=22, win=None, tint=None):
     """自绘图标 key → QPixmap，不是图标 key 就返回 None。
 
-    tint 是主题令牌名（"OK" / "WARN" / "ERR" / "ACCENT_MEM" …）：给了就用域色，
+    tint 是主题令牌名（"OK" / "WARN" / "ERR" / "TEXT2" …）：给了就用域色，
     没给退到 TEXT2。为什么要域色：纯灰图标和标题白字撞在一起会「糊」成一片，
     彩色能把图标和文字拉开（原来 emoji 就是靠颜色区分辨识的）。
     """
@@ -52,16 +52,16 @@ def _hub_icon_pix(name, size=22, win=None, tint=None):
 # 工具中心 7 格的图标域色（语义分组）：
 #   清理类=绿(OK) / 系统类=蓝(MEM)·青(NET)·深蓝(DISK) / 诊断类=橙(WARN)·红(ERR) / 组件=绿(GPU)
 _TOOL_TINT = {
-    "cleanup": "OK",
-    "regtool": "ACCENT_MEM",
-    "systool": "ACCENT_DISK",
-    "policies": "ACCENT_NET",
-    "bsod": "ERR",
-    "evtlog": "WARN",
-    "unlock": "ACCENT_GPU",
-    "deepclean": "OK",
-    "contextmenu": "ACCENT_MEM",
-    "driveruninstall": "ACCENT_GPU",
+    "cleanup": "TEXT2",
+    "regtool": "TEXT2",
+    "systool": "TEXT2",
+    "policies": "TEXT2",
+    "bsod": "TEXT2",
+    "evtlog": "TEXT2",
+    "unlock": "TEXT2",
+    "deepclean": "TEXT2",
+    "contextmenu": "TEXT2",
+    "driveruninstall": "TEXT2",
 }
 
 
@@ -83,8 +83,6 @@ class ToolHubPage(Page):
         # 两栏骨架（v1.6 对齐效果图）：左 = hub 格，右 = 最近操作 + 说明
         cols = QHBoxLayout(); cols.setSpacing(12)
         left = QVBoxLayout(); left.setSpacing(12)
-        left.addWidget(notice(
-            "点格子进入对应工具；返回点左侧「清理与诊断」。", "info"))
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(10)

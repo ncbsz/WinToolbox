@@ -8,7 +8,7 @@
   · 系统快照（snapshot）      — 服务 / 启动项 / 计划任务禁用状态 + 电源计划 时间点
   · 撤销中心（undocenter）    — 按批次回退历史写操作
   · 系统修复（sysrepair）     — 更新 / 系统文件 / 打印·网络·字体·关联 修复
-  · 一键体检（healthcheck）   — 健康度评分与问题清单
+  · 体检（healthcheck）   — 健康度评分与问题清单
 
 子页通过 HUB_OF（app.py）挂回本页：侧栏高亮停在「系统调试」，
 进入后顶栏出现「← 返回系统调试」，面包屑为「系统调试 › 页名」。
@@ -36,17 +36,17 @@ TILES = (
     ("sysrepair", "system", "系统修复",
      "更新修复 / DISM→SFC / 打印·音频·网络·字体·文件关联修复",
      "逐项回读复核 · 需要重启的会注明"),
-    ("healthcheck", "probe", "一键体检",
+    ("healthcheck", "probe", "体检",
      "系统健康度评分与问题清单（磁盘 / 启动 / 垃圾 / 网络 / 安全）",
      "只读检查 · 修复前二次确认"),
 )
 
 _TINT = {
-    "optimize": "OK",
-    "snapshot": "OK",
-    "undocenter": "WARN",
-    "sysrepair": "WARN",
-    "healthcheck": "OK",
+    "optimize": "TEXT2",
+    "snapshot": "TEXT2",
+    "undocenter": "TEXT2",
+    "sysrepair": "TEXT2",
+    "healthcheck": "TEXT2",
 }
 
 
@@ -73,10 +73,6 @@ class SysHubPage(Page):
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 18, 20, 18)
         root.setSpacing(12)
-        root.addWidget(notice(
-            "系统调优、留后路、回退、修复都在这一页：点格子进入。"
-            "改系统前先到「系统快照」存一个时间点；优化项写错了用「撤销中心」按批次退回。",
-            "info"))
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
