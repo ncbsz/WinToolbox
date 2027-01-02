@@ -687,14 +687,12 @@ QPushButton#NavItem[domain="ACCENT_NET"]:checked {{
     background: {bg("ACCENT_NET_SOFT")}; border-left: {s(3)} solid {P["ACCENT_NET"]};
 }}
 
-/* ---------- 参考 A：侧栏（2027-01-02 · Win11 设置式，‹ 设置 / 无图标 / 底部用户块） ---------- */
-QPushButton#NavBack {{
-    text-align: left; border: none; background: transparent;
-    color: {P["TEXT"]}; font-size: {f(14)}; padding: {s(10)} {s(12)};
-    border-radius: {s(5)};
+/* ---------- 参考 A：侧栏（2027-01-02 · Win11 设置式，无图标 / 底部用户块点开菜单） ---------- */
+QPushButton#NavUser {{
+    background: transparent; border: none; text-align: left; padding: 0;
+    border-radius: {s(6)};
 }}
-QPushButton#NavBack:hover {{ background: {bg("CARD2")}; }}
-QWidget#NavUser {{ background: transparent; }}
+QPushButton#NavUser:hover {{ background: {bg("CARD2")}; }}
 QLabel#NavAvatar {{
     background: {P["BLUE"]}; color: {P["ON_ACCENT"]}; border-radius: 14px;
     font-size: {f(12)}; font-weight: 700;

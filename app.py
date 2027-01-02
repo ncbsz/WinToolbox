@@ -28,7 +28,7 @@ warnings.filterwarnings("ignore", category=DeprecationWarning)
 from PySide6.QtCore import (
     Qt, QThread, Signal, QTimer, QPointF, QRect, QFileInfo, QEvent,
     QPropertyAnimation, QVariantAnimation, QEasingCurve, QObject, Property,
-    QSize,
+    QSize, QPoint,
 )
 from PySide6.QtGui import (QPainter, QColor, QPen, QFont, QIcon, QPixmap, QPolygonF,
                            QBrush, QRegion, QPainterPath, QAction, QRadialGradient,
@@ -653,17 +653,10 @@ class MainWindow(FramelessWindow):
         self._nav_top_w = QWidget()
         self._nav_top_w.setObjectName("NavTop")
         self._nav_top_w.setLayout(self._nav_top_row)
-        nv.addWidget(self._nav_top_w)                       # 0
-        # 参考 A（2027-01-02）：顶部改成「‹ 设置」返回行；≡ 折叠按钮与顶部品牌收起
+        nv.addWidget(self._nav_top_w)                       # 0（≡ 折叠按钮；参考 A 收起隐藏）
         self._nav_top_w.setVisible(False)
-        self._nav_back = QPushButton("‹ 设置")
-        self._nav_back.setObjectName("NavBack")
-        self._nav_back.setCursor(Qt.PointingHandCursor)
-        self._nav_back.setToolTip("打开设置")
-        self._nav_back.clicked.connect(lambda: self.goto("settings"))
-        nv.insertWidget(0, self._nav_back)
-        nv.addWidget(bw)                                    # 1
-        nv.addSpacing(12)                                   # 2
+        nv.addWidget(bw)                                    # 1（品牌块；参考 A 移到侧栏底部用户块 → 顶部隐藏）
+        nv.addSpacing(6)                                    # 2
         # R16：「常用」置顶区标题（有置顶项时才入布局显示）
         self._nav_pin_lb = QLabel("常用")
         self._nav_pin_lb.setObjectName("NavGroup")
@@ -745,9 +738,13 @@ class MainWindow(FramelessWindow):
         self.admin_lb = QLabel("权限检测中…"); self.admin_lb.setObjectName("Muted3")
         self.admin_lb.setWordWrap(True)
         nv.addWidget(self.admin_lb)
-        # 参考 A：底部用户块（蓝色 W 圆 + WinToolbox / v1.8），admin_lb 保留但隐藏
+        # 参考 A：底部用户块（蓝色 W 圆 + WinToolbox / v1.8），点它弹出「任务栏右键同款」菜单
         self.admin_lb.setVisible(False)
-        self._nav_user = QWidget(); self._nav_user.setObjectName("NavUser")
+        self._nav_user = QPushButton(); self._nav_user.setObjectName("NavUser")
+        self._nav_user.setFlat(True)
+        self._nav_user.setCursor(Qt.PointingHandCursor)
+        self._nav_user.setToolTip("设置 / 显示悬浮窗 / 电源计划 / 退出")
+        self._nav_user.clicked.connect(self._popup_user_menu)
         _uh = QHBoxLayout(self._nav_user)
         _uh.setContentsMargins(8, 8, 8, 8); _uh.setSpacing(10)
         _av = QLabel("W"); _av.setObjectName("NavAvatar")
@@ -757,9 +754,12 @@ class MainWindow(FramelessWindow):
         _uver = QLabel("v" + APP_VER); _uver.setObjectName("NavUserVer")
         _uv.addWidget(_un); _uv.addWidget(_uver)
         _uh.addWidget(_av); _uh.addLayout(_uv); _uh.addStretch(1)
+        for _w in (_av, _un, _uver):
+            _w.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self._nav_user.setFixedHeight(46)   # QPushButton 的 sizeHint 不看内部 layout，得手动给高
         nv.addWidget(self._nav_user)
         self._nav_vbox = nv                 # R16：重排/折叠要用
-        self._nav_dyn_at = 4                # 动态区起点：0=‹设置 1=顶行(≡隐藏) 2=品牌(隐藏) 3=间距
+        self._nav_dyn_at = 3                # 动态区起点：0=顶行(≡隐藏) 1=品牌(隐藏) 2=间距（概览在最上）
         self._nav_apply_mode()
         h.addWidget(nav)
 
@@ -1030,9 +1030,28 @@ class MainWindow(FramelessWindow):
         self.tray.show()
 
     # ---------- 电源计划：托盘菜单 + 快捷键（C10） ----------
-    def _fill_tray_plans(self):
-        """托盘「电源计划」子菜单：列出所有计划（当前生效打 ✓），点选切换。"""
-        m = getattr(self, "_tray_plans", None)
+    def _popup_user_menu(self):
+        """侧栏底部用户块点击 → 与托盘/任务栏右键同款菜单（设置 / 悬浮窗 / 电源计划 / 退出）。"""
+        m = QMenu(self)
+        style_menu(m, self.dark)
+        m.addAction("设置", self._open_settings)
+        act = m.addAction("显示悬浮窗")
+        act.setCheckable(True)
+        act.setChecked(bool((self.settings or {}).get("float_on")))
+        act.toggled.connect(self._toggle_float)
+        sub = m.addMenu("电源计划")
+        sub.aboutToShow.connect(lambda _m=sub: self._fill_tray_plans(_m))
+        m.addSeparator()
+        m.addAction("退出", self._real_close)
+        try:
+            pos = self._nav_user.mapToGlobal(QPoint(0, -m.sizeHint().height()))
+            m.exec(pos)
+        except Exception:
+            m.exec()
+
+    def _fill_tray_plans(self, menu=None):
+        """托盘 / 用户块「电源计划」子菜单：列出所有计划（当前生效打 ✓），点选切换。"""
+        m = menu if menu is not None else getattr(self, "_tray_plans", None)
         if m is None:
             return
         m.clear()
