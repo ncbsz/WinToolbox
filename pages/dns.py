@@ -148,8 +148,8 @@ class DNSPage(Page):
         vd.addWidget(self.table)
         root.addWidget(f_dns)
 
-        # ---- 一键切换 DNS ----
-        f_switch, vs = card("一键切换 DNS")
+        # ---- 切换 DNS ----
+        f_switch, vs = card("切换 DNS")
         h_ad = QHBoxLayout()
         h_ad.setSpacing(8)
         h_ad.addWidget(QLabel("网卡："))
@@ -195,7 +195,7 @@ class DNSPage(Page):
         if not v:
             self.ping_detail.setRowCount(0)
 
-    # ---------- 一键切换 DNS ----------
+    # ---------- 切换 DNS ----------
     def _dns_refresh_adapters(self):
         cur = self.cb_dns_adapter.currentText()
         self.cb_dns_adapter.clear()

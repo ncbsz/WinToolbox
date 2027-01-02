@@ -1374,7 +1374,7 @@ class PowerPage(Page):
         if not confirm(self, "禁用 C-State",
                        "将<b>禁用处理器空闲（C-State）</b>，让核心常开待命以降低突发卡顿。\n\n"
                        "代价：CPU 更耗电、温度更高（笔记本不建议）。\n"
-                       "原值会自动备份、可一键还原。确认执行？", danger=True):
+                       "原值会自动备份、可还原。确认执行？", danger=True):
             return
         self.win.busy("正在禁用 C-State…")
 
@@ -1550,7 +1550,7 @@ class PowerPage(Page):
             return self.win._warn_readonly()
         if not confirm(self, "保持唤醒（从不睡眠）",
                        "将把系统睡眠超时设为<b>从不</b>（AC/DC 都 0）。\n\n"
-                       "原睡眠超时会自动备份、可一键还原。确认执行？", danger=False):
+                       "原睡眠超时会自动备份、可还原。确认执行？", danger=False):
             return
         self.win.busy("正在设置保持唤醒…")
 

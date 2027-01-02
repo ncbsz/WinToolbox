@@ -32,7 +32,7 @@ class SnapshotPage(Page):
 
         root.addWidget(notice(
             "快照记下「服务 / 启动项 / 计划任务禁用状态 + 电源计划 + 优化项注册表值」。"
-            "折腾前存一个，出问题一键回滚。", "info"))
+            "折腾前存一个，出问题回滚。", "info"))
 
         bar = QHBoxLayout()
         bar.setSpacing(8)

@@ -157,7 +157,7 @@ class DriverUninstallPage(Page):
             "深度卸载前请断网，否则 Windows Update 会立刻重装驱动。"
             "开始前强制建还原点 + 备份全部驱动包。", "warn"))
         h2c = QHBoxLayout()
-        h2c.addWidget(btn("一键卸载全部", "Danger", on_click=self.nv_start))
+        h2c.addWidget(btn("卸载全部", "Danger", on_click=self.nv_start))
         h2c.addWidget(btn("中止配套软件卸载", on_click=self._stop_companion))
         h2c.addStretch(1)
         tv2.addLayout(h2c)
@@ -472,8 +472,8 @@ class DriverUninstallPage(Page):
         names = "\n".join("· %s（%d 项）" % (g.get("name"), g.get("count") or 0)
                           for g in self._nv_groups)
         # 一次性危险确认（最低安全底线）：说明范围 + 自动还原点/备份 + 断网提示。
-        if not confirm(self, "%s 一键卸载" % label,
-                       "将一键清理 %s 的全部 %d 组残留：\n%s\n\n"
+        if not confirm(self, "%s 卸载" % label,
+                       "将清理 %s 的全部 %d 组残留：\n%s\n\n"
                        "开始前会自动强制创建还原点 + 备份全部驱动包（不可跳过）。\n"
                        "卸载显卡驱动可能导致黑屏，请先断开网络并保存工作。确认执行？"
                        % (label, len(gids), names), danger=True):

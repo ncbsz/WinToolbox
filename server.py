@@ -455,7 +455,7 @@ from services.history import (
     undo_all,
 )
 
-# 一键验机报告（1.6 / R03）：只读采集 + 电池 + 三档结论 + 导出。
+# 验机报告（1.6 / R03）：只读采集 + 电池 + 三档结论 + 导出。
 from services.inspect import (
     collect as inspect_collect,
     judge as inspect_judge,
@@ -6206,7 +6206,7 @@ def _glob_dirs(pattern):
         return []
 
 
-# ---- 垃圾目录体积缓存（启动后台扫描 / 一键体检 / 清理页会重复扫同一批目录）----
+# ---- 垃圾目录体积缓存（启动后台扫描 / 体检 / 清理页会重复扫同一批目录）----
 # wu_cache 这类大目录单次遍历要 20 秒（12.5 万文件 / 14.7 万目录），启动后台扫描
 # 和概览页自动体检各扫一遍就是 40 秒。只缓存 **无年龄过滤（age<=0）** 的目录项：
 # 结果只取决于目录内容，用「TTL 30 分钟 + 顶层目录 mtime 未变」判定有效。
@@ -10945,9 +10945,9 @@ def gpu_current_wmi_names():
 
 
 # ---- GPU 性能开关（硬件加速 GPU 调度 HAGS / 全屏优化 FSE）----------------
-# 两个都是「读三态 + 一键切换 + 回读复核 + 重启/注销提示」的注册表开关。
+# 两个都是「读三态 + 切换 + 回读复核 + 重启/注销提示」的注册表开关。
 # 键不存在 = 系统默认（第三态，**别当「关」**）。写之前先把原值备份进
-# `WinToolbox_Data\state\gpu_switch.json`，回读一致才算成功，可一键还原。
+# `WinToolbox_Data\state\gpu_switch.json`，回读一致才算成功，可还原。
 _GPU_HAGS_KEY = r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers"
 _GPU_HAGS_VALUE = "HwSchMode"            # 2=开 1=关 缺省=系统默认
 _GPU_FSE_KEY = r"System\GameConfigStore"
@@ -12193,7 +12193,7 @@ def game_mode_status():
 
 
 def game_mode_enter(selected=None):
-    """一键进入游戏模式：应用一组高性能设置。逐项执行，失败不阻断其余项。
+    """进入游戏模式：应用一组高性能设置。逐项执行，失败不阻断其余项。
 
     selected 是要执行的项名列表（对应 _game_mode_steps 的 name），None = 全部。
     """
@@ -12524,7 +12524,7 @@ def tcp_autotuning_restore():
             % _TCP_AUTOTUNING_LABELS.get(old, old)}
 
 
-# ---- 一键切换 DNS（netsh interface ip set dns）----
+# ---- 切换 DNS（netsh interface ip set dns）----
 _DNS_STATE = os.path.join(DATA, "dns_backup.json")
 _DNS_PRESETS = [
     ("cloudflare", "Cloudflare", "1.1.1.1", "1.0.0.1"),
@@ -13590,7 +13590,7 @@ def oem_open_sysprops():
 
 
 # =====================================================================
-# 一键体检（功能 1）：只读聚合 6 类检查 + 按 kind 分发修复
+# 体检（功能 1）：只读聚合 6 类检查 + 按 kind 分发修复
 # =====================================================================
 # 6 类等权、每类约 16 分；severity 倍率先写死（可调后置）。各 issue 的
 # `deduct` 已经是**按倍率折算后的最终扣分**，`score_health` 只做求和。
@@ -13607,7 +13607,7 @@ _HEALTH_WEIGHT_MIN = 0.5
 _HEALTH_WEIGHT_MAX = 2.0
 
 # 最近一次体检结果（进程级缓存）。概览页顶部「系统健康分」统一用它显示体检得分，
-# 与一键体检页的得分同一口径，避免两套算法打架（2026-11-19 用户反馈「结果没同步」）。
+# 与体检页的得分同一口径，避免两套算法打架（2026-11-19 用户反馈「结果没同步」）。
 _LAST_HEALTH = None
 
 
@@ -13772,7 +13772,7 @@ def health_scan(on_progress=None, weights=None):
                 {"kind": "dns_apply", "target": ["223.5.5.5", "119.29.29.29"]}))
     push("dns", "DNS", dns_items)
 
-    # 6 安全设置（防火墙/更新一键修复；Defender 只提示不自动开启）
+    # 6 安全设置（防火墙/更新修复；Defender 只提示不自动开启）
     step("security", 6)
     sec_items = []
     fw = firewall_status()
@@ -13956,7 +13956,7 @@ def deepclean_scan(on_progress=None):
     reversible, risk, detail, cmd, path}]}`（path 为对应真实目录，可定位）。
 
     B1 增量：把原「DISM / 交付优化缓存」拆成 `delivery_opt` + `dism_logs` 两组，
-    使「一键更新清理」能精确只勾低风险项；每组新增 `risk`（低/中/不可逆）。
+    使「更新清理」能精确只勾低风险项；每组新增 `risk`（低/中/不可逆）。
     """
     win = os.environ.get("SystemRoot", r"C:\Windows")
     groups = []

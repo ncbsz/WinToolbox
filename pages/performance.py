@@ -82,8 +82,8 @@ class PerfPage(Page):
         b = QHBoxLayout()
         b.addStretch(1)
         b.addWidget(btn("整理所选进程", on_click=self.trim_one))
-        # 进程表已每秒自动刷新（见 _auto_procs），手动刷新按钮换成「一键整理」
-        b.addWidget(btn("一键整理", "Primary", on_click=self.trim_all))
+        # 进程表已每秒自动刷新（见 _auto_procs），手动刷新按钮换成「整理」
+        b.addWidget(btn("整理", "Primary", on_click=self.trim_all))
         v4.addLayout(b)
         self.table = make_table(["进程", "PID", "内存占用", "CPU", "GPU"], sortable=True,
                                 multi=True)
@@ -390,8 +390,8 @@ class PerfPage(Page):
         Tasks.run(self, lambda: S.procs_fast(60), done, on_fail=fail)
 
     def trim_all(self):
-        """一键整理：对所有占用 >8MB 的进程释放工作集（同概览页「一键整理内存」）。"""
-        if not confirm(self, "一键整理内存",
+        """整理：对所有占用 >8MB 的进程释放工作集（同概览页「整理内存」）。"""
+        if not confirm(self, "整理内存",
                        "将对所有占用 >8MB 的进程执行 SetProcessWorkingSetSize(-1,-1)，把工作集换出。\n\n"
                        "说明：内存数字会立刻下降，但换出的数据下次访问要从磁盘读回，可能反而变慢。"):
             return

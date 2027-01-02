@@ -129,7 +129,7 @@ class CleanupPage(Page):
         v_sh.addLayout(r_sh)
         root.addWidget(f_sh)
 
-        # ---- 自定义清理项（用户自己的目录，纳进一键清理） ----
+        # ---- 自定义清理项（用户自己的目录，纳进清理） ----
         f_cu, v_cu = card("自定义清理项")
         v_cu.addWidget(notice(
             "添加你自己的缓存 / 日志目录，纳入上面的扫描与清理。清理会递归删目录内文件、"
@@ -166,7 +166,7 @@ class CleanupPage(Page):
                 w.deleteLater()
         items = S.custom_junk_load()
         if not items:
-            lb = QLabel("还没有自定义项。上面输入目录路径点「添加」即可纳入一键清理。")
+            lb = QLabel("还没有自定义项。上面输入目录路径点「添加」即可纳入清理。")
             lb.setObjectName("Muted3")
             lb.setWordWrap(True)
             self.custom_box.addWidget(lb)

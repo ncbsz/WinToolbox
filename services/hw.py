@@ -818,7 +818,7 @@ def gpu_vram():
 #
 # 原理：设备管理器与多数程序读的是显卡**驱动实例**键里的 DriverDesc /
 # HardwareInformation.* —— 改写它们即可让系统「显示成」另一款卡。
-# 原值会先写入备份文件，支持一键还原。注意：只改名字，不改硬件能力；
+# 原值会先写入备份文件，支持还原。注意：只改名字，不改硬件能力；
 # 部分反作弊 / 跑分工具会校验，改完可能报错 —— 界面里要明确提示。
 _GPU_CLASS = (r"SYSTEM\CurrentControlSet\Control\Class"
               r"\{4d36e968-e325-11ce-bfc1-08002be10318}")

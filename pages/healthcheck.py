@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""一键体检页面。
+"""体检页面。
 """
 
 import os
@@ -31,7 +31,7 @@ _HEALTH_WEIGHT_HINTS = {
 
 
 class HealthCheckPage(Page):
-    title = "一键体检"
+    title = "体检"
     progress = Signal(str, int, int)
 
     def __init__(self, win):

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""WinToolbox 一键构建脚本。
+"""WinToolbox 构建脚本。
 
 用法：
     python build_exe.py              # 构建 exe，输出到 WinToolbox\\ 与项目根目录

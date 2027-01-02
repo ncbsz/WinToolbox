@@ -1273,7 +1273,7 @@ _CLSID_ROOTS = ("CLSID", r"WOW6432Node\CLSID")
 
 
 def disable_component(clsid, enable=False):
-    """禁用/启用一个 COM 组件：**移到 HKCU 影子区**（不是删），可一键还原。
+    """禁用/启用一个 COM 组件：**移到 HKCU 影子区**（不是删），可还原。
     """
     shadow_root = r"Software\WinToolbox\DisabledComponents"
     shadow = "%s\\%s" % (shadow_root, clsid)
@@ -1310,7 +1310,7 @@ def disable_component(clsid, enable=False):
     except Exception as e:
         reg_delete("HKCU" + shadow, None)             # 回滚影子区
         return {"ok": False, "msg": "移除原键失败：%s" % str(e)[:60]}
-    return {"ok": True, "msg": "已禁用（原键已备份到 HKCU 影子区，可一键还原）"}
+    return {"ok": True, "msg": "已禁用（原键已备份到 HKCU 影子区，可还原）"}
 
 
 def _copy_tree(hive, src, dhive, dst):

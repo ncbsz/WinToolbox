@@ -157,7 +157,7 @@ class RegistryToolsPage(Page):
         self.lb_issue_trunc.setVisible(False)
         v.addWidget(self.lb_issue_trunc)
         v.addWidget(notice(
-            "一键扫描全部 18 类无效注册表项（COM / 文件关联 / 启动项 / 服务 / 防火墙 / 历史等）；"
+            "扫描全部 18 类无效注册表项（COM / 文件关联 / 启动项 / 服务 / 防火墙 / 历史等）；"
             "低置信项默认不勾，清理前自动备份 .reg。", "info"))
         f, box = card("无效注册表项")
         self.tb_issue = make_table(["", "分类", "类型", "位置", "值", "说明"],
@@ -169,7 +169,7 @@ class RegistryToolsPage(Page):
         box.addWidget(self.tb_issue, 1)
         v.addWidget(f, 1)
         hb = QHBoxLayout()
-        self.btn_issue_clean = btn("一键清理", "Danger", on_click=self.clean_issues)
+        self.btn_issue_clean = btn("清理", "Danger", on_click=self.clean_issues)
         self.btn_issue_clean.setEnabled(False)
         hb.addWidget(self.btn_issue_clean)
         # 选择预设（2027-01-01 用户要求）：推荐清理（非低置信、未受保护）/ 全部
@@ -194,7 +194,7 @@ class RegistryToolsPage(Page):
         return w
 
     def scan_issues(self):
-        # 一键扫描：扫全部 18 类（含低置信类别，weak 项默认不勾）。
+        # 扫描：扫全部 18 类（含低置信类别，weak 项默认不勾）。
         # 用户反馈「扫不干净、少了很多东西」—— 之前只扫 12 个默认类，
         # 「无效安装信息 / 无效服务驱动 / 无效防火墙规则 / MUI 缓存 / 历史记录 / COM 接口」
         # 这 6 类根本没扫到。
@@ -408,7 +408,7 @@ class RegistryToolsPage(Page):
                 for x in fail[:2]:
                     msg += "\n· %s（%s）" % ((x.get("why") or "")[:44],
                                             x.get("note") or "")
-            info(self, "清理结果", msg + "\n\n备份可在「备份还原中心」一键还原。")
+            info(self, "清理结果", msg + "\n\n备份可在「备份还原中心」还原。")
 
         Tasks.run(self, lambda: S.registry_issue_clean(sel), done,
                   on_fail=lambda m: (self.win.idle(), warn(self, "清理失败", m))[1])
@@ -713,7 +713,7 @@ footer{color:#9CA3AF;font-size:11px;margin-top:22px;text-align:center}
             return info(self, "没有勾选任何项。")
         if not confirm(self, "禁用右键菜单项",
                        "将禁用 %d 个右键菜单项：\n%s\n\n"
-                       "只是搬到备份区（可一键还原），不会删除任何程序。"
+                       "只是搬到备份区（可还原），不会删除任何程序。"
                        % (len(sel), "\n".join("· " + x["name"] for x in sel[:12])), danger=True):
             return
         self.win.busy("正在禁用…")

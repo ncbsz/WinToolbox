@@ -39,7 +39,7 @@ from services.sysctl import disabled_record_add, disabled_record_del
 SNAP_FILE = os.path.join(DATA, "anticheat_snapshot.json")
 QUAR_ROOT = os.path.join(DATA, "anticheat_quarantine")
 RESUME_FILE = os.path.join(DATA, "anticheat_resume.json")
-MANIFEST_NAME = "manifest.json"        # 每个隔离批次里的原始路径映射（供一键还原）
+MANIFEST_NAME = "manifest.json"        # 每个隔离批次里的原始路径映射（供还原）
 
 # 「彻底卸载」已知的厂商专属目录与系统目录下的驱动/程序文件名模式。
 # 只删这些明确属于反作弊的位置；游戏本体、共享平台目录（如完美世界竞技平台）
@@ -79,7 +79,7 @@ VENDOR_FILE_GLOBS = {
 
 # 身份核验：厂商 → 预期签名者关键字（小写子串匹配，宽松覆盖各家证书 CN 写法）。
 # 名字可以撞，签名者撞不了 —— 只有「文件存在 + 有效签名 + 签名者匹配」才允许
-# 一键停用；其余标「身份未核验」仅查看（思路来自 anticheat-switchboard）。
+# 停用；其余标「身份未核验」仅查看（思路来自 anticheat-switchboard）。
 VENDOR_SIGNERS = {
     "腾讯 ACE": ("tencent", "腾讯", "anticheatexpert", "aceville"),
     "完美世界": ("perfect world", "perfectworld", "wanmei", "wmgp",
@@ -678,7 +678,7 @@ def anticheat_disable(name, kill_procs=False):
     snap = _snap_load()
     rec = snap.get(low)
     if start in (0, 1) and not rec:
-        return {"ok": False, "msg": "引导 / 系统启动组件仅查看，不提供一键停用（请用官方退出 / 卸载流程）"}
+        return {"ok": False, "msg": "引导 / 系统启动组件仅查看，不提供停用（请用官方退出 / 卸载流程）"}
     if start == 4 and rec:
         return {"ok": True, "msg": "已经是禁用状态（原始状态已记录，可点「恢复所选」还原）"}
     ident = _file_identity(c, info.get("img"), None)
@@ -999,7 +999,7 @@ def anticheat_uninstall(names, rows=None):
                 "pending": [], "remaining": []}
     stamp = time.strftime("%Y%m%d_%H%M%S")
     qdir = os.path.join(QUAR_ROOT, stamp)
-    manifest = []          # 记录每个移入隔离区的文件的原始路径（供一键还原）
+    manifest = []          # 记录每个移入隔离区的文件的原始路径（供还原）
     results, pending = [], []
     svc_ok = svc_pend = svc_fail = 0
     file_ok = file_pend = file_fail = 0
@@ -1122,8 +1122,8 @@ def anticheat_uninstall(names, rows=None):
     elif svc_pend or file_pend:
         msg += "；重启后再点一次「彻底卸载」清理残余"
     if file_ok:
-        msg += "；隔离区：%s（未永久删除，可一键还原）" % qdir
-    # 落盘原始路径映射（供「一键还原」把文件放回原处）
+        msg += "；隔离区：%s（未永久删除，可还原）" % qdir
+    # 落盘原始路径映射（供「还原」把文件放回原处）
     if manifest:
         try:
             os.makedirs(qdir, exist_ok=True)
@@ -1365,7 +1365,7 @@ def anticheat_resume_run():
                    % (done, ("，%d 项仍待处理" % skipped) if skipped else "")}
 
 
-# ------------------------------------------------------------------ 隔离区一键还原（任务2）
+# ------------------------------------------------------------------ 隔离区还原（任务2）
 def _manifest_load(qdir):
     try:
         with open(os.path.join(qdir, MANIFEST_NAME), "r", encoding="utf-8") as f:

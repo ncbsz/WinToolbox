@@ -3,7 +3,7 @@
 
 思路参考开源项目 anticheat-switchboard（MIT）：只用 Windows SCM 标准接口
 （sc stop / sc config），不删服务、不删文件、不改驱动、不绕过保护；改动前
-把原始启动类型 / 延迟自启 / 运行状态记入自有快照，可一键还原；引导启动的
+把原始启动类型 / 延迟自启 / 运行状态记入自有快照，可还原；引导启动的
 驱动只读（请走官方退出 / 卸载流程）。
 """
 
@@ -42,12 +42,12 @@ class AntiCheatPage(Page):
 
         root.addWidget(notice(
             "停用反作弊后对应游戏/平台可能无法启动或进不了线上模式，也可能违反平台条款；"
-            "本页只改服务启动类型，可一键恢复。", "warn"))
+            "本页只改服务启动类型，可恢复。", "warn"))
 
         self.ac_hint = QLabel(
             "识别范围：EAC / BattlEye / Vanguard / 腾讯 ACE / 完美世界 / FACEIT / mhyprot / "
             "GameGuard / XignCode / PunkBuster（按注册表精确服务名）。身份核验：镜像文件存在 + "
-            "有效数字签名 + 签名者匹配厂商 才允许一键停用，未通过标「未核验」仅查看。只用 "
+            "有效数字签名 + 签名者匹配厂商 才允许停用，未通过标「未核验」仅查看。只用 "
             "Windows 标准服务控制（停止 + 禁用自启），不删文件、不改驱动、不绕过保护；引导启动"
             "的驱动只读（请走官方退出 / 卸载流程）。停用前自动记录原启动类型与运行状态，可用"
             "「恢复所选」按原样还原；可勾选「停用后同时结束关联进程」。")
@@ -155,7 +155,7 @@ class AntiCheatPage(Page):
         self.paint_ac()
 
     def _need_admin(self):
-        """非管理员时的统一引导：可一键提权重启。"""
+        """非管理员时的统一引导：可提权重启。"""
         if self.win.admin_mode:
             return False
         if confirm(self, "需要管理员权限",

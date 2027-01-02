@@ -70,7 +70,7 @@ class DeepCleanPage(Page):
         h2.addWidget(self.lb_sel)
         h2.addStretch(1)
         h2.addWidget(select_all_button(self.tb, on_changed=self._sync_sel))
-        h2.addWidget(btn("一键更新清理", on_click=self.clean_update_cache))
+        h2.addWidget(btn("更新清理", on_click=self.clean_update_cache))
         h2.addWidget(btn("清理所选", "Danger", on_click=self.clean_selected))
         v2.addLayout(h2)
         self.lb_log = QLabel("")
@@ -268,11 +268,11 @@ class DeepCleanPage(Page):
         self._run_clean(ids, expert=expert)
 
     def clean_update_cache(self):
-        """一键更新清理：只勾选 wu_cache + delivery_opt 两个低风险项并执行。"""
+        """更新清理：只勾选 wu_cache + delivery_opt 两个低风险项并执行。"""
         if not self.win.admin_mode:
             return self.win._warn_readonly()
         if not self._groups:
-            return info(self, "请先点「重新扫描」再一键清理。")
+            return info(self, "请先点「重新扫描」再清理。")
         targets = [g for g in self._groups
                    if g.get("id") in ("wu_cache", "delivery_opt")]
         if not targets:
@@ -290,7 +290,7 @@ class DeepCleanPage(Page):
         names = "\n".join("· %s（%s，风险：%s）" % (
             g["name"], fmt_bytes(int(g.get("size") or 0)),
             g.get("risk") or "低") for g in targets)
-        if not confirm(self, "一键更新清理",
+        if not confirm(self, "更新清理",
                        "将只清理 %d 个低风险更新缓存项：\n%s\n\n"
                        "这些项删除后系统会在下次更新时重新下载，风险低。继续？"
                        % (len(targets), names), danger=False):

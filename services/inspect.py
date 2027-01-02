@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""一键验机报告（R03）：静态硬件核对 + 电池健康 + 三档结论 + HTML/MD 导出。
+"""验机报告（R03）：静态硬件核对 + 电池健康 + 三档结论 + HTML/MD 导出。
 
 ════════ 本模块只做四件事，全部复用既有函数 ════════
 1. `collect()` —— 拼 `disk_smart` / `monitors` / `memory_modules` / `baseboard` /
@@ -727,7 +727,7 @@ def report_html(d):
     secs = d.get("sections") or {}
     parts = ["<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">",
              "<title>win系统工具箱 验机报告</title><style>%s</style></head><body>" % R._CSS,
-             "<div class=\"wrap\"><h1>一键验机报告</h1>",
+             "<div class=\"wrap\"><h1>验机报告</h1>",
              "<div class=\"sub\">%s · 结论：<b>%s</b> · 全部为只读探测，未改动系统"
              "</div>" % (R._e(d.get("ts")), R._e(v.get("level") or "未知"))]
     if v.get("reasons"):
@@ -748,7 +748,7 @@ def report_md(d):
     """Markdown（贴聊天 / 文档里都行）。"""
     v = d.get("verdict") or {}
     secs = d.get("sections") or {}
-    lines = ["# 一键验机报告", "", "- 时间：%s" % (d.get("ts") or ""),
+    lines = ["# 验机报告", "", "- 时间：%s" % (d.get("ts") or ""),
              "- 结论：**%s**" % (v.get("level") or "未知"), ""]
     if v.get("reasons"):
         lines += ["## 结论依据"] + ["- " + x for x in v["reasons"]] + [""]

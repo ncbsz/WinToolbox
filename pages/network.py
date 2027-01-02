@@ -135,7 +135,7 @@ class NetworkPage(Page):
         self._lt_timer = QTimer(self)
         self._lt_timer.setInterval(200)
         self._lt_timer.timeout.connect(self._lt_drain)
-        f2, v2 = card("一键修复")
+        f2, v2 = card("修复")
         v2.addWidget(notice("会改写系统网络配置，执行后需重启；建议先建还原点。", "warn"))
         self.boxes = {}
         # 复选框文本长（"名称 —— 描述" 一条 454px），2 列并排就要 900+，

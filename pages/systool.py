@@ -43,7 +43,7 @@ class SysToolsPage(Page):
     """3 个页签：程序组件(COM) / 浏览器扩展 / 文件校验。
 
     统一「只读扫描 → 勾选 → 确认 → 执行」。组件禁用是写操作，走二次确认，
-    且搬到影子区（可一键还原）而非删除。
+    且搬到影子区（可还原）而非删除。
 
     系统还原点已迁到「注册表清理 → 备份与还原」（那里才是备份/还原语义）。
     """
@@ -59,7 +59,7 @@ class SysToolsPage(Page):
         t = T.get_color("TEXT", win.dark)
         dim = T.get_color("TEXT3", win.dark)
         root.addWidget(QLabel("程序组件、浏览器扩展与文件签名校验。"
-                              "扫描全部只读；禁用组件会先备份到 HKCU 影子区，可一键还原。"))
+                              "扫描全部只读；禁用组件会先备份到 HKCU 影子区，可还原。"))
 
         self.tabs = QTabWidget()
         # 允许压缩：QTabWidget 的内容最小宽会随标签页里的表格/长文本变大，
@@ -249,7 +249,7 @@ class SysToolsPage(Page):
             "重置更新组件（服务 / 缓存目录 / 代理 / DLL 重新注册）。适用于检查更新报错"
             "或一直转圈。<b>需管理员</b>，完成后建议重启。", "warn"))
         h_wu = QHBoxLayout()
-        self.btn_wu_repair = btn("一键修复 Windows 更新", "Primary",
+        self.btn_wu_repair = btn("修复 Windows 更新", "Primary",
                                  on_click=self._wu_repair)
         h_wu.addWidget(self.btn_wu_repair)
         h_wu.addStretch(1)

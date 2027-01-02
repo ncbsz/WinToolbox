@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""一键体检的**纯函数**层（不碰系统、不碰注册表，只算分与拼报告）。
+"""体检的**纯函数**层（不碰系统、不碰注册表，只算分与拼报告）。
 
 体检的采集/修复都住在 `server.py`；这里只放「给定 checks 算分数/等级」和
 「把结果转成文本 / Markdown 报告」这类可单测的纯逻辑。
@@ -49,7 +49,7 @@ def health_report_text(result):
     """把体检结果转成纯文本报告。"""
     r = result or {}
     lines = []
-    lines.append("一键体检报告")
+    lines.append("体检报告")
     lines.append("总分：%d 分（%s），耗时 %s 秒"
                  % (int(r.get("score") or 0), r.get("grade") or "-",
                     r.get("time") or "-"))
@@ -70,7 +70,7 @@ def health_report_text(result):
 def health_report_md(result):
     """把体检结果转成 Markdown 报告。"""
     r = result or {}
-    lines = ["# 一键体检报告", ""]
+    lines = ["# 体检报告", ""]
     lines.append("- 总分：**%d 分（%s）**，耗时 %s 秒"
                  % (int(r.get("score") or 0), r.get("grade") or "-",
                     r.get("time") or "-"))

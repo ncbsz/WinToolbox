@@ -147,8 +147,8 @@ class GpuPage(Page):
         root.addWidget(f2, 1)
 
         # ---- 3. 性能开关（HAGS / 全屏优化）----
-        # 两个注册表开关：读三态（开/关/未设置）+ 一键切换 + 回读复核 +
-        # 原值自动备份（WinToolbox_Data\state\gpu_switch.json）可一键还原。
+        # 两个注册表开关：读三态（开/关/未设置）+ 切换 + 回读复核 +
+        # 原值自动备份（WinToolbox_Data\state\gpu_switch.json）可还原。
         self._switch_cfg = {
             "hags": {
                 "name": "硬件加速 GPU 调度（HAGS）",
@@ -192,7 +192,7 @@ class GpuPage(Page):
         self._gpu_switches = {}
         f3, v3 = card("性能开关")
         v3.addWidget(notice(
-            "切换会改动系统状态；原值自动备份（gpu_switch.json），可一键还原。"
+            "切换会改动系统状态；原值自动备份（gpu_switch.json），可还原。"
             "「未设置」= 系统默认，与「关」不同。", "warn"))
         for key, cfg in self._switch_cfg.items():
             row = QHBoxLayout()
@@ -748,7 +748,7 @@ class GpuPage(Page):
             restyle(w["pill"], "PillBlue")
 
     def _toggle_switch(self, key):
-        """一键切换：未设置/关 → 开，开 → 关。写前备份原值，写后回读复核。"""
+        """切换：未设置/关 → 开，开 → 关。写前备份原值，写后回读复核。"""
         if not self.win.admin_mode:
             return self.win._warn_readonly()
         cfg = self._switch_cfg[key]
@@ -757,7 +757,7 @@ class GpuPage(Page):
         target_label = cfg["on"] if target else cfg["off"]
         if not confirm(self, "切换 %s" % cfg["name"],
                        "将把「%s」切换为：<b>%s</b>。\n\n%s\n\n"
-                       "这是注册表改动：原值会自动备份、可一键还原。确认执行？"
+                       "这是注册表改动：原值会自动备份、可还原。确认执行？"
                        % (cfg["name"], target_label, cfg["effect"]), danger=True):
             return
         setter = {"hags": S.gpu_hags_set, "fse": S.gpu_fse_set,
